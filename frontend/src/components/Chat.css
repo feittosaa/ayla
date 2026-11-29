@@ -280,3 +280,4 @@
 
 .message-created { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .diagram .edgeLabel, .diagram .edgeLabel p { border-radius: 999px; }
+.conversation-private { display: inline-flex; vertical-align: -2px; margin-right: 6px; color: var(--ayla-text-faint); }

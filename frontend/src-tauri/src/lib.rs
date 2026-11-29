@@ -431,6 +431,8 @@ pub fn run() {
             core::services::athena_trash_folder,
             core::services::media_open,
             core::services::media_path,
+            core::services::extensoes::extras_call,
+            core::services::extensoes::open_private,
             desktop::appearance_icon,
             core::services::save_appearance,
             core::services::athena_move_file,

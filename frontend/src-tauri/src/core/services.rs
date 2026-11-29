@@ -1,4 +1,5 @@
 pub mod hand;
+pub mod extensoes;
 pub mod hand_sistema;
 pub mod rotinas;
 pub mod design_doc;
@@ -2770,6 +2771,8 @@ fn send_kept(events: &Channel<Value>, extras: &std::sync::Mutex<Value>, event: V
             Some("images") => kept["images"] = json!({"query": event["query"], "kind": event["kind"], "items": event["items"], "links": event["links"]}),
             Some("designs") => kept["designs"] = event["items"].clone(),
             Some("ficha") => kept["ficha"] = event["item"].clone(),
+            // Cartão de uma extensão local.
+            Some("extra") => kept["extra"] = event["item"].clone(),
             // Cartão do Hand (captura, busca, plano, programa ou comando).
             Some("hand") => kept["hand"] = event["item"].clone(),
             // Ficha criada pela resposta (não aparece; lembra qual é para o próximo pedido).
@@ -5281,6 +5284,22 @@ pub async fn chat(
             metric_model="lembretes".into();first=Some(start.elapsed().as_millis() as u64);chunks+=1;partial.push_str(&reply);
             let _=events.send(json!({"type":"token","text":reply}));
             return Ok(());
+        }
+        // Extensões locais (`extensoes`): atendidas sempre neste computador, em qualquer modo; a
+        // resposta fica com a origem `privado` (fora da nuvem e das memórias).
+        if !project_context && request.attachments.is_empty() {
+            let status = |text: &str| { let _ = events.send(json!({"type":"status","text":text})); };
+            if let Some(resposta) = extensoes::atender(&state, &request.message, &status).await {
+                origin = Some(extensoes::ORIGEM);
+                metric_model = "privado".into();
+                let _ = events.send(json!({"type":"origin","origin":extensoes::ORIGEM}));
+                let resposta = resposta?;
+                if let Some(aviso) = resposta.aviso { let _ = events.send(json!({"type":"routing","text":aviso})); }
+                if let Some(cartao) = resposta.cartao { send_kept(&events, &extras, json!({"type":"extra","item":cartao})); }
+                first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&resposta.texto);
+                let _ = events.send(json!({"type":"token","text":resposta.texto}));
+                return Ok(());
+            }
         }
         // Buscas externas (imagens e trabalhos acadêmicos): só num pedido explícito, nunca num pedido
         // sensível, e só os termos saem do computador.

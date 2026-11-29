@@ -72,7 +72,9 @@ pub fn cloud_history(turns: &[super::store::HistoryTurn]) -> (Vec<(String, Strin
         index += pair.len();
         let cloud = pair.iter().any(|t| t.role == "assistant" && t.origin.as_deref().is_some_and(|o| o.starts_with("cloud")));
         // O que já foi compartilhado com a nuvem continua podendo ir.
-        let public = cloud || pair.iter().all(|t| !t.files && !private_extras(t.extras.as_deref()) && !personal_turn(&t.content));
+        // Resposta de uma extensão local: nunca acompanha um envio à nuvem.
+        let privado = pair.iter().any(|t| t.origin.as_deref() == Some(super::services::extensoes::ORIGEM));
+        let public = !privado && (cloud || pair.iter().all(|t| !t.files && !private_extras(t.extras.as_deref()) && !personal_turn(&t.content)));
         if public { sent.extend(pair.iter().map(|t| (t.role.clone(), t.content.clone()))); } else { held += 1; }
     }
     (sent, held)
@@ -166,6 +168,10 @@ pub async fn automatic_check(state: tauri::State<'_, super::services::Core>, mes
     let prefs = state.prefs()?;
     let token = tokio_util::sync::CancellationToken::new();
     if super::understand::guard(&message) {
+        return Ok(json!({"route": "local", "search": false}));
+    }
+    // Extensão local: sempre neste computador.
+    if super::services::extensoes::local(&message) {
         return Ok(json!({"route": "local", "search": false}));
     }
     // Pedido ao Hand ("tira um print", "organiza meus Downloads"): feito neste computador, sem modelo.
@@ -323,6 +329,15 @@ mod tests {
 
     fn turn(role: &str, content: &str, origin: Option<&str>) -> crate::core::store::HistoryTurn {
         crate::core::store::HistoryTurn { role: role.into(), content: content.into(), origin: origin.map(str::to_string), extras: None, files: false }
+    }
+
+    #[test]
+    fn resposta_privada_nunca_acompanha_a_nuvem() {
+        let turns = vec![turn("user", "pedido privado", None), turn("assistant", "Encontrei 3 resultados", Some(crate::core::services::extensoes::ORIGEM)),
+            turn("user", "qual a capital da França?", None), turn("assistant", "Paris", Some("cloud"))];
+        let (sent, held) = cloud_history(&turns);
+        assert_eq!((sent.len(), held), (2, 1));
+        assert!(sent.iter().all(|(_, c)| !c.contains("privado") && !c.contains("Encontrei")));
     }
 
     #[test]
