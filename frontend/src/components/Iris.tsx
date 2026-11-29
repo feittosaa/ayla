@@ -5,7 +5,7 @@ import MediaView from './MediaView';
 import { preloadPdf } from '../services/PdfJs';
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, CursorTextIcon, ExpandIcon, FileIcon, FolderIcon, PencilIcon, PlusIcon, RefreshIcon, SidebarIcon, TrashIcon, VideoIcon } from './Icons';
 import { errorText, native } from '../services/Desktop';
-import { mediaUrl, openInSystem, revealInFolder, type MediaRef } from '../services/Media';
+import { localPath, mediaUrl, openInSystem, revealInFolder, type MediaRef } from '../services/Media';
 import { setMediaVersions } from '../services/Wiki';
 import BrandMark from './BrandMark';
 import IrisUpscale, { type UpscaleResult } from './IrisUpscale';
@@ -151,7 +151,8 @@ function LibraryFolder({ root, selected, selectFolder, actions, drop, pick }: {
 
 /** Iris: as imagens, vídeos e PDFs da Ayla num lugar só — dos cofres e notas da Athena, os
  * anexos enviados no chat, as imagens que a Ayla gerou e os arquivos adicionados direto. */
-export default function Iris({ active, external, projectTarget }: { projectTarget?: { item: ProjectSource; id: number }; active: boolean; external?: { id: number; paths: string[] } }) {
+/** `onOpenInAyla`: abre uma conversa nova com a mídia na caixa de mensagem (sem enviar). */
+export default function Iris({ active, external, projectTarget, onOpenInAyla }: { projectTarget?: { item: ProjectSource; id: number }; active: boolean; external?: { id: number; paths: string[] }; onOpenInAyla?: (path: string) => void }) {
   const [library, setLibrary] = useState<{ items: Item[]; roots: LibraryRoot[]; athenaRoots: LibraryRoot[] } | null>(null);
   const items = library?.items ?? null;
   const [tileSize, setTileSize] = useState(() => {
@@ -459,6 +460,11 @@ export default function Iris({ active, external, projectTarget }: { projectTarge
   function system(item: Item) {
     void openInSystem(mediaOf(item)).catch(e => setError(errorText(e)));
   }
+  /** Conversa nova na Ayla com este arquivo anexado (sem enviar). */
+  async function openInAyla(item: Item) {
+    if (!onOpenInAyla) return;
+    try { onOpenInAyla(await localPath(mediaOf(item))); } catch (e) { setError(errorText(e)); }
+  }
   /** Mostrar no explorador de arquivos: só arquivos de pastas (Athena ou do computador). */
   function reveal(item: Item) {
     if (item.file || !item.root || !item.path) return;
@@ -597,6 +603,7 @@ export default function Iris({ active, external, projectTarget }: { projectTarge
           : <b>{current.name}</b>}<small>{itemLocation(current)} · {day(current.date)} · {size(current.bytes)}</small></span>
         <span className="iris-viewer-count">{index + 1} de {list.length}</span>
         {!outside && <button className="icon-button" data-tip="Renomear" aria-label="Renomear" onClick={() => setRenaming(current.name.replace(/\.[^.]+$/, ''))}><CursorTextIcon size={17} /></button>}
+        {onOpenInAyla && <button className="icon-button" data-tip="Abrir na Ayla" aria-label="Abrir na Ayla (conversa nova com este arquivo)" onClick={() => void openInAyla(current)}><BrandMark name="ayla" size={18} /></button>}
         <button className="icon-button" data-tip="Abrir no visualizador do sistema" aria-label="Abrir no visualizador do sistema" onClick={() => system(current)}><ExpandIcon size={17} /></button>
         {!current.file && current.root && current.path && <button className="icon-button" data-tip="Mostrar no explorador de arquivos" aria-label="Mostrar no explorador de arquivos" onClick={() => reveal(current)}><FolderIcon size={17} /></button>}
         {current.kind === 'image' && !/\.gif$/i.test(current.name) && <button className={upscaling ? 'icon-button active' : 'icon-button'} data-tip="Upscale de imagem" aria-label="Upscale de imagem" aria-pressed={upscaling}

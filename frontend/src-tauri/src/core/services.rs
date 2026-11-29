@@ -2767,7 +2767,7 @@ pub fn bases_discard(state: tauri::State<'_, Core>, id: String) -> Result<(), St
 fn send_kept(events: &Channel<Value>, extras: &std::sync::Mutex<Value>, event: Value) {
     if let Ok(mut kept) = extras.lock() {
         match event["type"].as_str() {
-            Some("images") => kept["images"] = json!({"query": event["query"], "items": event["items"], "links": event["links"]}),
+            Some("images") => kept["images"] = json!({"query": event["query"], "kind": event["kind"], "items": event["items"], "links": event["links"]}),
             Some("designs") => kept["designs"] = event["items"].clone(),
             Some("ficha") => kept["ficha"] = event["item"].clone(),
             // Cartão do Hand (captura, busca, plano, programa ou comando).
@@ -2815,6 +2815,14 @@ impl Core {
             unsplash: self.vault_get("imagens:unsplash"), pexels: self.vault_get("imagens:pexels"), pixabay: self.vault_get("imagens:pixabay"),
         }
     }
+}
+
+/// Caminhos dos anexos quando todos são imagens (vazio sem anexos); `None` com outro tipo de
+/// arquivo, que o Hand não usa. Os anexos passam pela mesma conferência da resposta.
+fn attached_images(state: &Core, request: &ChatRequest) -> Result<Option<Vec<PathBuf>>, String> {
+    if request.attachments.is_empty() { return Ok(Some(Vec::new())); }
+    let files = state.attachments(request)?;
+    Ok(files.iter().all(|f| f.kind == super::files::Kind::Image).then(|| files.iter().map(|f| state.root.join(&f.path)).collect()))
 }
 
 /// Quais fontes de imagem têm chave guardada (nunca devolve a chave).
@@ -3217,6 +3225,15 @@ pub fn media_open(state: tauri::State<'_, Core>, file: Option<String>, root: Opt
     };
     if reveal { return super::hand::show_in_folder(&target); }
     media::open_in_system(&target)
+}
+
+/// Caminho local de uma mídia da Iris, para anexá-la numa conversa nova ("Abrir na Ayla", o mesmo
+/// fluxo do "Abrir com Ayla"). Arquivos de pastas protegidas ficam de fora.
+#[tauri::command]
+pub fn media_path(state: tauri::State<'_, Core>, file: Option<String>, root: Option<String>, path: Option<String>) -> Result<String, String> {
+    let (source, _, _) = iris_source(&state, &file, &root, &path, "Arquivos de pastas protegidas só abrem na Athena")?;
+    if !source.is_file() { return Err("Arquivo não encontrado".into()); }
+    Ok(source.to_string_lossy().into_owned())
 }
 
 fn trash_image(path: &std::path::Path) -> Result<(), String> {
@@ -5272,10 +5289,25 @@ pub async fn chat(
             // Fontes escolhidas na barra: "imagens:<fonte>" e "academico:<fonte>".
             let picked=|prefix:&str|->Vec<String>{request.bases.iter().filter_map(|b|b.strip_prefix(prefix).map(str::to_string)).collect()};
             let (image_only,academic_only)=(picked("imagens:"),picked("academico:"));
-            let image_kind=super::images::request(&request.message).or((!image_only.is_empty()).then_some(super::images::Kind::Reference));
+            let mut image_kind=super::images::request(&request.message).or((!image_only.is_empty()).then_some(super::images::Kind::Reference));
+            // Continuação da busca anterior ("procura uns numa vibe mais escura agora"): mesmo tipo,
+            // com o assunto anterior refinado pelo pedido novo.
+            let mut previous_query=None;
+            if image_kind.is_none()&&super::images::follow_up(&request.message){
+                if let Some(parent)=request.placement.parent{
+                    let kept=state.store.lock().map_err(|_|"Dados ocupados")?.message_extras(&request.conversation,parent).ok().flatten();
+                    if let Some(query)=kept.as_ref().and_then(|e|e["images"]["query"].as_str()).filter(|q|!q.trim().is_empty()){
+                        image_kind=Some(kept.as_ref().and_then(|e|e["images"]["kind"].as_str()).and_then(super::images::Kind::from_id).unwrap_or(super::images::Kind::Reference));
+                        previous_query=Some(query.to_string());
+                    }
+                }
+            }
             if let Some(kind)=image_kind{
-                let rules=super::images::terms(&request.message);
-                let (pt,en)=state.search_terms(&prefs,super::images::terms_request(&request.message,&rules),&rules,&token).await;
+                let (rules,asked)=match &previous_query{
+                    Some(query)=>(super::images::refine_terms(query,&request.message),format!("Busca anterior: {query}\nPedido novo: {}",request.message)),
+                    None=>(super::images::terms(&request.message),request.message.clone()),
+                };
+                let (pt,en)=state.search_terms(&prefs,super::images::terms_request(&asked,&rules),&rules,&token).await;
                 let _=events.send(json!({"type":"status","text":"Buscando imagens…"}));
                 let keys=state.image_keys();
                 // Fontes tiradas da barra de Bases não são consultadas.
@@ -5295,7 +5327,7 @@ pub async fn chat(
                     return Ok(());
                 }
                 let links:Vec<Value>=link_list.iter().map(|(name,url)|json!({"name":name,"url":url})).collect();
-                send_kept(&events,&extras,json!({"type":"images","query":pt,"items":items,"links":links}));
+                send_kept(&events,&extras,json!({"type":"images","query":pt,"kind":kind.id(),"items":items,"links":links}));
                 if !used.is_empty(){let _=events.send(json!({"type":"routing","text":format!("Busca externa: só os termos \"{en}\" foram enviados a {}",used.join(", "))}));}
                 let reply=super::images::reply(kind,&pt,&items,&missing,&failed,&link_list,!usable.is_empty(),wanted);
                 metric_model="imagens".into();first=Some(start.elapsed().as_millis() as u64);chunks+=1;partial.push_str(&reply);
@@ -5368,9 +5400,12 @@ pub async fn chat(
         }
         // Hand: pedidos claros ao computador ("tira um print", "organiza meus Downloads"), sem
         // modelo e sempre neste computador (nada vai para a nuvem, em qualquer modo).
-        if request.attachments.is_empty() {
+        // Com imagens anexadas (o pedido feito sobre uma imagem aberta), o Hand age só nelas
+        // ("coloca essa de wallpaper"); o que não for pedido ao computador segue para a resposta.
+        let anexos_hand = if project_context { None } else { attached_images(&state, &request)? };
+        if let Some(anexos) = &anexos_hand {
             let anteriores_hand: Vec<Value> = state.store.lock().map_err(|_| "Dados ocupados")?.recent_extras(&request.conversation, request.placement.parent, 4).unwrap_or_default();
-            if let Some(reply) = hand::hand_conversa(&state, &request.message, request.hand, &anteriores_hand, &events, &extras).await? {
+            if let Some(reply) = hand::hand_conversa(&state, &request.message, request.hand, &anteriores_hand, anexos, &events, &extras, &token).await? {
                 metric_model = "hand".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
                 let _ = events.send(json!({"type":"token","text":reply}));
                 return Ok(());
@@ -5456,9 +5491,9 @@ pub async fn chat(
         };
         // Hand: o entendimento reconheceu um pedido para fazer algo no computador (o que a leitura
         // rápida, antes, não pegou). Vira plano para aprovar, neste computador.
-        if !project_context && !use_cloud && !request.design && plan.computador && request.attachments.is_empty() {
+        if let Some(anexos) = anexos_hand.as_ref().filter(|_| !project_context && !use_cloud && !request.design && plan.computador) {
             let anteriores_hand: Vec<Value> = state.store.lock().map_err(|_| "Dados ocupados")?.recent_extras(&request.conversation, request.placement.parent, 4).unwrap_or_default();
-            if let Some(reply) = hand::hand_conversa(&state, &request.message, true, &anteriores_hand, &events, &extras).await? {
+            if let Some(reply) = hand::hand_conversa(&state, &request.message, true, &anteriores_hand, anexos, &events, &extras, &token).await? {
                 metric_model = "hand".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
                 let _ = events.send(json!({"type":"token","text":reply}));
                 return Ok(());
@@ -5749,6 +5784,17 @@ pub async fn chat(
                 let (handle, conversation, message) = (app.clone(), request.conversation.clone(), request.message.clone());
                 tauri::async_runtime::spawn(async move { smart_title(handle, conversation, message, quick).await });
             }
+        }
+    }
+    // Primeira mensagem editada com outro texto: o título automático acompanha (um título dado pela
+    // pessoa fica): provisório agora, resumido pela Ayla em segundo plano.
+    if result.is_ok() && !token.is_cancelled() && request.edit_of.is_some() && request.placement.parent.is_none() {
+        let quick = quick_title(&request.message);
+        if state.store.lock().ok().and_then(|db| db.retitle_auto(&request.conversation, &quick).ok()) == Some(true) {
+            use tauri::Emitter;
+            let _ = app.emit("conversation-updated", json!({"id":request.conversation,"title":quick}));
+            let (handle, conversation, message) = (app.clone(), request.conversation.clone(), request.message.clone());
+            tauri::async_runtime::spawn(async move { smart_title(handle, conversation, message, quick).await });
         }
     }
     // Resposta pronta: avisa se a pessoa saiu da janela (nunca com o conteúdo).

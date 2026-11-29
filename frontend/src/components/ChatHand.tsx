@@ -4,7 +4,7 @@ import { HandPlan } from './HandPlan';
 import HandCommand from './HandCommand';
 import HandTask, { type HandTaskCard } from './HandTask';
 import HandWallpaper, { type HandWallpaperCard } from './HandWallpaper';
-import { nameOf, short, size, when, type Achado, type HandStep } from '../services/Hand';
+import { nameOf, short, size, when, type Achado, type HandStep, type Saida } from '../services/Hand';
 import { errorText, native } from '../services/Desktop';
 
 /** Cartão do Hand na resposta: captura, busca, plano (com Aplicar), programa aberto ou comando
@@ -12,9 +12,9 @@ import { errorText, native } from '../services/Desktop';
 export type HandCard = { home?: string } & (
   | { tipo: 'captura'; caminho: string }
   | { tipo: 'busca'; consulta: string; achados: Achado[] }
-  | { tipo: 'plano'; id: string; titulo: string; passos: HandStep[] }
+  | { tipo: 'plano'; id: string; titulo: string; passos: HandStep[]; aplicado?: boolean }
   | { tipo: 'programa'; nome: string; id: string }
-  | { tipo: 'comando'; id: string; comando: string }
+  | { tipo: 'comando'; id: string; comando: string; saida?: Saida }
   | ({ tipo: 'tarefa' } & HandTaskCard)
   | ({ tipo: 'papel_de_parede' } & HandWallpaperCard)
   // Pergunta esperando resposta ("pela Ayla ou pelo navegador?"): o texto já diz tudo.
@@ -34,9 +34,9 @@ export default function ChatHand({ item }: { item: HandCard }) {
         <span className="hand-name" title={a.path}>{a.folder ? <span className="hand-folder-icon"><FolderIcon size={15} /></span> : <FileIcon size={14} />}<b>{a.name}</b><small>{short(a.path.slice(0, a.path.lastIndexOf('/')), home)} · {a.folder ? 'pasta' : size(a.bytes)} · {when(a.modified)}</small></span>
         <span className="row-actions"><button className="ghost-button" onClick={() => open(a.path)}>Abrir</button>{!a.folder && <button className="ghost-button" onClick={() => open(a.path, true)}>Mostrar na pasta</button>}</span>
       </li>)}</ul>;
-      case 'plano': return <HandPlan plan={item.passos} title={item.titulo} home={home} origem={item.id} />;
+      case 'plano': return <HandPlan plan={item.passos} title={item.titulo} home={home} origem={item.id} applied={item.aplicado} />;
       case 'programa': return null;
-      case 'comando': return <HandCommand id={item.id} command={item.comando} />;
+      case 'comando': return <HandCommand id={item.id} command={item.comando} ran={item.saida} />;
       case 'tarefa': return <HandTask task={item} />;
       case 'papel_de_parede': return <HandWallpaper card={item} />;
       case 'pergunta': return null;

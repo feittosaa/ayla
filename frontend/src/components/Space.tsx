@@ -128,6 +128,13 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
     setSlots(prev => prev.map(s => s.key === key ? { ...s, conversation: item } : s));
     setConversations(prev => prev.some(c => c.id === item.id) ? prev.map(c => c.id === item.id ? item : c) : [item, ...prev]);
   }, []);
+  /** Conversa que recebeu uma mensagem sobe na lista (ordem pela modificação mais recente). */
+  const toTop = useCallback((id: string) => {
+    setConversations(prev => {
+      const at = prev.findIndex(c => c.id === id);
+      return at <= 0 ? prev : [prev[at], ...prev.slice(0, at), ...prev.slice(at + 1)];
+    });
+  }, []);
   /** Uma conversa que terminou de responder fora da tela deixa de ficar montada. */
   const setSlotBusy = useCallback((key: string, busy: boolean) => {
     setSlots(prev => {
@@ -293,7 +300,7 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
 
     {/* A conversa fica montada ao ver a visão geral ou a memória: uma resposta em andamento continua. */}
     {slots.map(slot => <div key={slot.key} className="chat-slot" hidden={view !== 'chat' || slot.key !== activeKey}>
-      <Chat snapshot={snapshot} refresh={refresh} project={project} conversation={slot.conversation} onConversation={item => onConversation(slot.key, item)} onBusy={busy => setSlotBusy(slot.key, busy)} onShowSidebar={sidebar ? undefined : () => setSidebar(true)} active={active && view === 'chat' && slot.key === activeKey} focusComposer={slot.key === activeKey ? focusComposer : null} onOpenSettings={onOpenSettings} onOpenNote={onOpenNote} attach={slot.attach}
+      <Chat snapshot={snapshot} refresh={refresh} project={project} conversation={slot.conversation} onConversation={item => onConversation(slot.key, item)} onBusy={busy => { setSlotBusy(slot.key, busy); if (busy && slot.conversation) toTop(slot.conversation.id); }} onShowSidebar={sidebar ? undefined : () => setSidebar(true)} active={active && view === 'chat' && slot.key === activeKey} focusComposer={slot.key === activeKey ? focusComposer : null} onOpenSettings={onOpenSettings} onOpenNote={onOpenNote} attach={slot.attach}
         bases={slot.key === activeKey ? picked : []} onBasesUsed={() => setPicked([])} onRemoveBase={id => setPicked(prev => prev.filter(p => p.id !== id))}
         onDiscarded={id => setConversations(prev => prev.filter(c => c.id !== id))} />
     </div>)}
