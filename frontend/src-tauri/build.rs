@@ -1,6 +1,12 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    // Extensões locais opcionais (`frontend/extras`, outro repositório): só compilam se existirem.
+    println!("cargo::rustc-check-cfg=cfg(ayla_extras)");
+    println!("cargo:rerun-if-changed=../extras/rust");
+    if std::path::Path::new("../extras/rust/mod.rs").is_file() {
+        println!("cargo:rustc-cfg=ayla_extras");
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
         let protocol = "linux/focus-grab.xml";

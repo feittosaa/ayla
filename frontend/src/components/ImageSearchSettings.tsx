@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import Confirm from './Confirm';
 import { errorText, native } from '../services/Desktop';
 import { basesChanged } from '../services/Bases';
+import { extras } from '../services/Extras';
 
 const PROVIDERS = [
   { id: 'unsplash', name: 'Unsplash', get: 'https://unsplash.com/developers', hint: 'Access Key de um app em unsplash.com/developers. A Secret Key não é necessária: ela só serve para agir em nome de uma conta, e a Ayla apenas busca fotos.' },
@@ -32,6 +33,7 @@ export default function ImageSearchSettings() {
               <button type="submit" disabled={!drafts[p.id]?.trim()}>Guardar</button>
             </form>}
       </div>)}
+      {extras.Configuracao && <extras.Configuracao />}
     </div>
     <p className="group-note">Peça na conversa, por exemplo "busca imagens de montanhas para uma apresentação", "um wallpaper de cidade à noite" ou "artigos científicos sobre reforma tributária". Só os termos da busca saem do computador. Unsplash, Pexels e Pixabay têm licença livre (apresentações, mockups e uso comercial); o Wallhaven, que não pede chave, serve de referência e papel de parede pessoal. Pinterest, Cosmos, same.energy e Are.na aparecem como links. Artigos vêm do OpenAlex, Crossref e arXiv, com link para o Google Acadêmico.</p>
     {error && <p role="alert" className="app-error">{error}</p>}

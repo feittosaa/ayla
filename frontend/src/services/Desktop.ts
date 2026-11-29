@@ -40,12 +40,14 @@ export type Privacy = 'sensitive' | 'uncertain' | 'public';
 export type Fact = { id: string; content: string; kind: string; privacy: Privacy; origin: string; conversation_id: string | null; created_at: number; updated_at: number; project_id: string | null };
 export type Project = { id: string; name: string; description: string; created_at: number; updated_at: number; conversations: number; memories: number; folder?: string | null; icon?: string | null; icon_svg?: string | null; color?: string | null };
 export type MemoryList = { facts: Fact[]; enabled: boolean; ready: boolean };
-export type Conversation = { id: string; title: string; cloud_consent: boolean; project_id: string | null };
+/** `private`: tem resposta privada de uma extensão local (ícone de sensível na lateral). */
+export type Conversation = { id: string; title: string; cloud_consent: boolean; project_id: string | null; private?: boolean };
 export type FileKind = 'image' | 'gif' | 'pdf' | 'text' | 'audio' | 'video';
 export type FileInfo = { id: string; name: string; kind: FileKind; bytes: number; created_at: number; conversation_id: string | null; project_id: string | null; message_id: number | null };
 export const fileLabels: Record<FileKind, string> = { image: 'Imagem', gif: 'GIF', pdf: 'PDF', text: 'Texto', audio: 'Áudio', video: 'Vídeo' };
-export type ReplyOrigin = 'cloud' | 'cloud_search';
-export type Message = { id?: number; versions?: number[]; origin?: ReplyOrigin | null; role: 'user' | 'assistant'; content: string; complete: boolean; attachments?: FileInfo[]; sources?: Source[]; images?: ImageResults; designs?: DesignCard[]; ficha?: FichaCard; hand?: HandCard; created?: CreatedNote[]; notice?: string; extras?: { images?: ImageResults; sources?: Source[]; designs?: DesignCard[]; ficha?: FichaCard; hand?: HandCard; created?: CreatedNote[] } | null };
+/** `privado`: resposta de uma extensão local, feita neste computador. */
+export type ReplyOrigin = 'cloud' | 'cloud_search' | 'privado';
+export type Message = { id?: number; versions?: number[]; origin?: ReplyOrigin | null; role: 'user' | 'assistant'; content: string; complete: boolean; attachments?: FileInfo[]; sources?: Source[]; images?: ImageResults; designs?: DesignCard[]; ficha?: FichaCard; hand?: HandCard; created?: CreatedNote[]; notice?: string; extra?: unknown; extras?: { extra?: unknown; images?: ImageResults; sources?: Source[]; designs?: DesignCard[]; ficha?: FichaCard; hand?: HandCard; created?: CreatedNote[] } | null };
 /** Nota que a Ayla criou na resposta (caminho completo, para abrir na Athena). */
 export type CreatedNote = { title: string; note: string };
 /** Design criado pela Ayla na resposta (guardado na Iris › Designs). */
@@ -55,7 +57,7 @@ export type ImageItem = { provider: string; id: string; thumb: string; full: str
 export type ImageResults = { query: string; items: ImageItem[]; links: { name: string; url: string }[] };
 /** Arquivo usado pela Iris numa resposta, com as páginas dos trechos. */
 export type Source = { id: string; name: string; pages: number[]; date?: string; url?: string; note?: string };
-export type TaskEvent = { type: 'token' | 'download' | 'suggestion' | 'routing' | 'memory' | 'memory_error' | 'status' | 'sources' | 'origin' | 'images' | 'designs' | 'ficha' | 'hand' | 'note_created' | 'progress'; origin?: ReplyOrigin; percent?: number; done?: number; name?: string; text?: string; received?: number; total?: number; facts?: Fact[]; files?: Source[] } & Partial<ImageResults>;
+export type TaskEvent = { type: 'token' | 'download' | 'suggestion' | 'routing' | 'memory' | 'memory_error' | 'status' | 'sources' | 'origin' | 'images' | 'designs' | 'ficha' | 'hand' | 'note_created' | 'progress' | 'extra'; origin?: ReplyOrigin; percent?: number; done?: number; name?: string; text?: string; received?: number; total?: number; facts?: Fact[]; files?: Source[] } & Partial<ImageResults>;
 export type CapabilityRequest = { id: string; text: string; sensitivity: Sensitivity; reviewed: boolean; request_cloud: boolean; cloud_model: string | null };
 /** Esforço de raciocínio: na nuvem vai para a plataforma; neste computador escolhe entre resposta direta e raciocínio. */
 export type Effort = '' | 'low' | 'medium' | 'high';

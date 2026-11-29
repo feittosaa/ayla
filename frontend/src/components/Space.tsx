@@ -7,7 +7,7 @@ import Chat from './Chat';
 import MemoryPanel from './MemoryPanel';
 import AppVersion from './AppVersion';
 import { native, errorText, fileLabels, formatBytes, type Conversation, type FileInfo, type Project, type Snapshot } from '../services/Desktop';
-import { ChevronLeftIcon, ChevronRightIcon, CloudIcon, DatabaseIcon, WarningIcon, ImageIcon, ComputerIcon, FileIcon, PencilIcon, PinIcon, PlusIcon, SidebarIcon, TrashIcon } from './Icons';
+import { ChevronLeftIcon, ChevronRightIcon, CloudIcon, DatabaseIcon, EyeOffIcon, WarningIcon, ImageIcon, ComputerIcon, FileIcon, PencilIcon, PinIcon, PlusIcon, SidebarIcon, TrashIcon } from './Icons';
 import BrandMark from './BrandMark';
 import BasesDialog from './BasesDialog';
 import { listBases, onBasesChanged, basesChanged, type Base } from '../services/Bases';
@@ -285,7 +285,7 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
               <div className="row-actions"><button className="danger-action" onClick={() => void remove(item)}>Apagar</button><button className="ghost-button" onClick={() => setConfirming(null)}>Cancelar</button></div>
             </div>
           : <div key={item.id} className="conversation-row">
-              <button className="conversation-item" aria-current={view === 'chat' && item.id === conversation?.id ? 'page' : undefined} onClick={() => openConversation(item)} onDoubleClick={() => { setEditing(item.id); setDraftTitle(item.title); }} title={busyIds.has(item.id) ? `${item.title} · respondendo…` : item.title}>{busyIds.has(item.id) && <span className="conversation-spinner" role="status" aria-label="Respondendo"><i /><i /><i /></span>}{item.title}</button>
+              <button className="conversation-item" aria-current={view === 'chat' && item.id === conversation?.id ? 'page' : undefined} onClick={() => openConversation(item)} onDoubleClick={() => { setEditing(item.id); setDraftTitle(item.title); }} title={busyIds.has(item.id) ? `${item.title} · respondendo…` : item.title}>{busyIds.has(item.id) && <span className="conversation-spinner" role="status" aria-label="Respondendo"><i /><i /><i /></span>}{item.private && <span className="conversation-private" role="img" aria-label="Sensível" title="Sensível: fica só neste computador"><EyeOffIcon size={13} /></span>}{item.title}</button>
               <span className="row-tools">
                 <button className="icon-button tiny conversation-pin" aria-pressed={pinnedIds.has(item.id)} title={pinnedIds.has(item.id) ? 'Desafixar do topo' : 'Fixar no topo'}
                   aria-label={`${pinnedIds.has(item.id) ? 'Desafixar' : 'Fixar'} “${item.title}”`} onClick={() => pinConversation(item.id, !pinnedIds.has(item.id))}><PinIcon size={15} /></button>

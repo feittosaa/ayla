@@ -6,6 +6,7 @@ import { native, nativeTask, taskId, errorText, formatBytes, supports, savePrefe
 import { base64, recordWav, RECORD_LIMIT_MS, type Recording } from '../services/Audio';
 import { asksForImage, asksAboutScreen } from '../services/Intent';
 import ImageResults from './ImageResults';
+import { extras as extensions, hasExtras } from '../services/Extras';
 import ChatDesigns from './ChatDesigns';
 import ChatFicha from './ChatFicha';
 import ChatHand, { type HandCard } from './ChatHand';
@@ -51,7 +52,7 @@ const fitHeight = (el: HTMLTextAreaElement) => { el.style.height = 'auto'; el.st
 /** Editar uma pergunta (nova versão dela) ou gerar outra resposta: `id` da pergunta; `cut`, a
  * posição a partir da qual a tela troca; `files`, os anexos da pergunta original. */
 type Branch = { kind: 'edit' | 'regenerate'; id: number; text: string; cut: number; files: FileInfo[] };
-const withExtras = (m: Message): Message => m.extras ? { ...m, images: m.extras.images ?? m.images, sources: m.extras.sources ?? m.sources, designs: m.extras.designs ?? m.designs, ficha: m.extras.ficha ?? m.ficha, hand: m.extras.hand ?? m.hand, created: m.extras.created ?? m.created } : m;
+const withExtras = (m: Message): Message => m.extras ? { ...m, extra: m.extras.extra ?? m.extra, images: m.extras.images ?? m.images, sources: m.extras.sources ?? m.sources, designs: m.extras.designs ?? m.designs, ficha: m.extras.ficha ?? m.ficha, hand: m.extras.hand ?? m.hand, created: m.extras.created ?? m.created } : m;
 
 /** Setas para alternar entre as versões de uma mensagem (‹ 2/3 ›). */
 function Versions({ message, disabled, onPick }: { message: Message; disabled: boolean; onPick: (id: number) => void }) {
@@ -124,7 +125,15 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
   // Num pedido longo, "cria uma nota…" não prende a resposta aqui: a Ayla responde (podendo oferecer a
   // nuvem com as notas) e guarda a resposta como nota.
   const longRequest = input.trim().split(/\s+/).length >= 25;
-  const organLocal = projectContext || localWords.some(word => input.toLowerCase().includes(word) && !(longRequest && /nota|athena/.test(word)));
+  // Pedido de uma extensão local: sempre neste computador (mesma regra do núcleo, consultada enquanto digita).
+  const [extraLocal, setExtraLocal] = useState(false);
+  useEffect(() => {
+    const text = input.trim();
+    if (!hasExtras || !text) { setExtraLocal(false); return; }
+    const timer = setTimeout(() => void native<boolean>('extras_call', { nome: 'local', args: { message: text } }).then(setExtraLocal).catch(() => setExtraLocal(false)), 200);
+    return () => clearTimeout(timer);
+  }, [input]);
+  const organLocal = projectContext || extraLocal || localWords.some(word => input.toLowerCase().includes(word) && !(longRequest && /nota|athena/.test(word)));
   const provider = snapshot.preferences.cloud_provider;
   const destination = projectContext || mode === 'local_only' ? 'local' : mode === 'cloud_only' ? 'cloud' : source;
   const canResearch = destination === 'cloud' && !organLocal && !attachments.length && sensitivity !== 'sensitive' && Boolean(input.trim());
@@ -406,7 +415,10 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     try {
       await nativeTask<void>('chat', { request }, event => {
         if (event.type === 'origin') setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, origin: event.origin } : m));
+        // Resposta privada: a conversa ganha o ícone de sensível na lateral na hora.
+        if (event.type === 'origin' && event.origin === 'privado' && !current.private) onConversation({ ...current, private: true });
         if (event.type === 'routing') { setRouting(event.text || ''); setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, notice: event.text || '' } : m)); }
+        if (event.type === 'extra') { const item = (event as unknown as { item?: unknown }).item; setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, extra: item } : m)); }
         if (event.type === 'images') setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, images: { query: event.query ?? '', items: event.items ?? [], links: event.links ?? [] } } : m));
         if (event.type === 'note_created') { const item = (event as unknown as { item?: CreatedNote }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, created: [...(m.created ?? []), item] } : m)); }
         if (event.type === 'hand') { const item = (event as unknown as { item?: HandCard }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, hand: item } : m)); }
@@ -564,11 +576,12 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
             : <div key={i} className="message assistant">
                 <span className="orb small" aria-hidden="true" />
                 <div className="assistant-body">
-                  {m.content ? <Markdown text={m.content} /> : busy && i === messages.length - 1 ? <p className="thinking" role="status">{status || 'Pensando…'}</p> : null}
+                  {m.content ? <Markdown text={m.content} privateLinks={m.origin === 'privado'} /> : busy && i === messages.length - 1 ? <p className="thinking" role="status">{status || 'Pensando…'}</p> : null}
                   {m.attachments?.map(file => <FilePreview key={file.id} file={file} />)}
                   {m.designs?.length ? <ChatDesigns items={m.designs} /> : null}
                   {m.hand ? <ChatHand item={m.hand} /> : null}
                   {m.ficha ? <ChatFicha item={m.ficha} conversa={conversationId} onOpen={onOpenNote} /> : null}
+                  {m.extra !== undefined && extensions.Resultados && <extensions.Resultados dados={m.extra} onError={setError} />}
                   {m.images && <ImageResults results={m.images} project={project?.id ?? null} onError={setError} onAsk={busy ? undefined : (file, text) => void send(undefined, undefined, undefined, { text, files: [file] })} />}
                   {m.created?.length && onOpenNote ? <p className="message-created">{m.created.map(item => <button key={item.note} type="button" className="file-chip link-chip" title={item.note} onClick={() => onOpenNote(item.note)}><FileIcon size={14} />Abrir “{item.title}” na Athena</button>)}</p> : null}
                   {m.sources?.length ? <p className="message-sources"><span>Fontes</span>{m.sources.map(source => {
@@ -580,7 +593,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
                   })}</p> : null}
                   {m.notice && m.complete && <p className="message-notice">{m.notice}</p>}
                   {!m.complete && m.content && !busy && <small className="incomplete">Resposta incompleta</small>}
-                  {m.origin && m.content && <small className="reply-origin">{m.origin === 'cloud_search' ? 'Busca na nuvem' : 'Resposta na nuvem'}</small>}
+                  {m.origin && m.content && <small className="reply-origin">{m.origin === 'privado' ? 'Privado · neste computador' : m.origin === 'cloud_search' ? 'Busca na nuvem' : 'Resposta na nuvem'}</small>}
                   {(m.id || (m.complete && m.content)) && <div className="message-actions">
                     <Versions message={m} disabled={busy} onPick={id => void pickVersion(id)} />
                     {m.id && messages[i - 1]?.role === 'user' && messages[i - 1].id && <button className="ghost-button" disabled={busy} title="Gerar outra resposta para esta pergunta"

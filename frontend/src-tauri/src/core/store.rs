@@ -45,6 +45,9 @@ pub struct Conversation {
     pub title: String,
     pub cloud_consent: bool,
     pub project_id: Option<String>,
+    /// Tem resposta privada (de uma extensão local): a lateral mostra o ícone de sensível.
+    #[serde(default)]
+    pub private: bool,
 }
 /// Espaço focado em algo específico, com conversas e memórias próprias.
 #[derive(Clone, Debug, Serialize)]
@@ -400,6 +403,7 @@ impl Store {
             title: title.chars().take(120).collect(),
             cloud_consent: false,
             project_id: project.map(Into::into),
+            private: false,
         };
         self.conn.execute(
             "INSERT INTO conversations(id,title,project_id) VALUES(?1,?2,?3)",
@@ -412,7 +416,7 @@ impl Store {
         self.conn
             // Modificada mais recente primeiro: a última mensagem (ids crescem com o tempo); as
             // recém-criadas, ainda sem mensagens, ficam no topo.
-            .prepare("SELECT c.id,c.title,c.cloud_consent,c.project_id FROM conversations c WHERE c.project_id IS ?1
+            .prepare("SELECT c.id,c.title,c.cloud_consent,c.project_id,EXISTS(SELECT 1 FROM messages p WHERE p.conversation_id=c.id AND p.origin='privado') FROM conversations c WHERE c.project_id IS ?1
                 ORDER BY (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) IS NOT NULL, (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) DESC, c.rowid DESC")?
             .query_map([project], |r| {
                 Ok(Conversation {
@@ -420,6 +424,7 @@ impl Store {
                     title: r.get(1)?,
                     cloud_consent: r.get(2)?,
                     project_id: r.get(3)?,
+                    private: r.get(4)?,
                 })
             })?
             .collect()
@@ -1180,7 +1185,10 @@ impl Store {
     }
     pub fn turns_between(&self, conversation: &str, after: i64, until: i64, limit: usize) -> rusqlite::Result<Vec<Turn>> {
         let mut turns: Vec<Turn> = self.conn
-            .prepare("SELECT role,content FROM messages WHERE conversation_id=?1 AND id>?2 AND id<=?3 AND complete=1 ORDER BY id DESC LIMIT ?4")?
+            // Trocas privadas (pergunta e resposta de uma extensão local) não viram memória.
+            .prepare("SELECT role,content FROM messages m WHERE conversation_id=?1 AND id>?2 AND id<=?3 AND complete=1
+                AND COALESCE(origin,'')<>'privado' AND NOT EXISTS(SELECT 1 FROM messages a WHERE a.conversation_id=m.conversation_id AND a.parent_id=m.id AND a.origin='privado')
+                ORDER BY id DESC LIMIT ?4")?
             .query_map(params![conversation, after, until, limit as i64], |r| Ok(Turn { role: r.get(0)?, content: r.get(1)? }))?
             .collect::<rusqlite::Result<_>>()?;
         turns.reverse();
@@ -1487,7 +1495,20 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
     #[test]
-    fn automatic_title_follows_edits_but_a_chosen_title_stays() {
+    fn private_turns_never_become_memories() {
+        let root = std::env::temp_dir().join(format!("ayla-private-{}", id()));
+        std::fs::create_dir(&root).unwrap();
+        let db = Store::open(&root.join("ayla.db")).unwrap();
+        let chat = db.create_conversation("c", None).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "moro em Recife", "Anotado", true, &[], &[], None).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "pedido privado", "Encontrei 3", true, &[], &[], Some(crate::core::services::extensoes::ORIGEM)).unwrap();
+        let turns = db.turns_between(&chat.id, 0, i64::MAX, 50).unwrap();
+        assert_eq!(turns.iter().map(|t| t.content.as_str()).collect::<Vec<_>>(), vec!["moro em Recife", "Anotado"]);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn automatic_title_follows_edits_but_a_chosen_title_stays_and_private_is_marked() {
         let root = std::env::temp_dir().join(format!("ayla-title-{}", id()));
         std::fs::create_dir(&root).unwrap();
         let db = Store::open(&root.join("ayla.db")).unwrap();
@@ -1496,6 +1517,9 @@ mod tests {
         assert!(!db.retitle_auto(&chat.id, "Viagem para Lisboa").unwrap(), "mesmo título: nada muda");
         db.rename_conversation(&chat.id, "Minha escolha").unwrap();
         assert!(!db.retitle_auto(&chat.id, "Outro").unwrap(), "título dado pela pessoa fica");
+        assert!(!db.conversations(None).unwrap()[0].private);
+        db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "busca", "achei", true, &[], &[], Some(crate::core::services::extensoes::ORIGEM)).unwrap();
+        assert!(db.conversations(None).unwrap()[0].private);
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
