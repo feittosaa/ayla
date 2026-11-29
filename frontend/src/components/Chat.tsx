@@ -341,16 +341,18 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
   }
   /** `branch`: nova versão de uma pergunta (editar) ou outra resposta para ela (gerar de novo); as
    * mensagens a partir de `cut` saem da tela e a resposta nova entra no lugar. */
-  async function send(spokenText?: string, choice?: 'cloud' | 'local', branchArg?: Branch) {
+  /** `about`: pedido feito fora da caixa (a barra da imagem aberta), com os próprios anexos; a
+   * caixa e os anexos dela ficam como estão. */
+  async function send(spokenText?: string, choice?: 'cloud' | 'local', branchArg?: Branch, about?: { text: string; files: FileInfo[] }) {
     const branch = branchArg ?? (choice ? askBranch.current : null) ?? null;
     askBranch.current = null;
-    if (image && spokenText === undefined && !branch) { await createImage(); return; }
-    const typed = branch ? branch.text.trim() : (spokenText ?? input).trim();
+    if (image && spokenText === undefined && !branch && !about) { await createImage(); return; }
+    const typed = about ? about.text.trim() : branch ? branch.text.trim() : (spokenText ?? input).trim();
     const text = typed || (!branch && attachments.length ? (attachments.length === 1 ? 'Veja o arquivo anexado.' : 'Veja os arquivos anexados.') : '');
     if (!text || active.current || adding) return;
     // "O que é isso na tela?": a Ayla pede a região da tela antes de responder.
     let shot: FileInfo | null = null;
-    if (!branch && spokenText === undefined && asksAboutScreen(text) && !attachments.some(file => file.kind === 'image')) {
+    if (!branch && !about && spokenText === undefined && asksAboutScreen(text) && !attachments.some(file => file.kind === 'image')) {
       shot = await captureScreen();
       if (!shot) return;
     }
@@ -360,8 +362,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
       try { current = await native<Conversation>('create_conversation', { project: project?.id ?? null }); created.current = current.id; onConversation(current); }
       catch (e) { setError(errorText(e)); active.current = null; setBusy(false); return; }
     }
-    const message = text; if (spokenText === undefined && !branch) setInput('');
-    const sent = branch ? branch.files : shot ? [...attachments, shot] : attachments; if (!branch) setAttachments([]);
+    const message = text; if (spokenText === undefined && !branch && !about) setInput('');
+    const sent = about ? about.files : branch ? branch.files : shot ? [...attachments, shot] : attachments; if (!branch && !about) setAttachments([]);
     const offered = choice === 'cloud' ? (ask?.notes ?? []).filter(note => !skipNotes.includes(note.path)) : []; setAsk(null); setRouteNotice(''); setRetryLocal(null);
     const question: Message = { role: 'user', content: message, complete: true, attachments: sent };
     const pending: Message = { role: 'assistant', content: '', complete: false };
@@ -394,7 +396,9 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
       if (check.notes.length) { await holdFor({ message, search: false, notes: check.notes, kept: check.kept, manual: true }); return; }
       if (check.notice) setRouteNotice(check.notice);
     }
-    const request: ChatRequest = { id, conversation: current.id, message, personality_preview: cloud ? snapshot.system_prompt : null, capability: kind === 'auto' ? null : kind, model: destination === 'auto' ? null : model || null, attachments: branch ? [] : sent.map(file => file.id), edit_of: branch?.kind === 'edit' ? branch.id : null, regenerate: branch?.kind === 'regenerate' ? branch.id : null, sensitivity, reviewed, request_cloud: cloud, automatic: destination === 'auto', auto_route: autoRoute, web_search: Boolean(research && cloud), cloud_model: cloud ? cloudModel || null : null, effort: destination === 'local' ? null : effort || null, references: cloud ? kept : [], bases: bases.map(b => b.id), design: designing, hand: handing, notes: offered.map(note => note.path) };
+    // A imagem anexada fica neste computador: o pedido sobre ela é respondido aqui.
+    const toCloud = cloud && !about;
+    const request: ChatRequest = { id, conversation: current.id, message, personality_preview: toCloud ? snapshot.system_prompt : null, capability: kind === 'auto' ? null : kind, model: destination === 'auto' ? null : model || null, attachments: branch ? [] : sent.map(file => file.id), edit_of: branch?.kind === 'edit' ? branch.id : null, regenerate: branch?.kind === 'regenerate' ? branch.id : null, sensitivity, reviewed, request_cloud: toCloud, automatic: destination === 'auto', auto_route: autoRoute, web_search: Boolean(research && toCloud), cloud_model: toCloud ? cloudModel || null : null, effort: destination === 'local' ? null : effort || null, references: toCloud ? kept : [], bases: bases.map(b => b.id), design: designing && !about, hand: handing && !about, notes: offered.map(note => note.path) };
     if (designing) setDesigning(false);
     if (handing) setHanding(false);
     if (bases.length) onBasesUsed?.();
@@ -565,7 +569,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
                   {m.designs?.length ? <ChatDesigns items={m.designs} /> : null}
                   {m.hand ? <ChatHand item={m.hand} /> : null}
                   {m.ficha ? <ChatFicha item={m.ficha} conversa={conversationId} onOpen={onOpenNote} /> : null}
-                  {m.images && <ImageResults results={m.images} project={project?.id ?? null} onError={setError} />}
+                  {m.images && <ImageResults results={m.images} project={project?.id ?? null} onError={setError} onAsk={busy ? undefined : (file, text) => void send(undefined, undefined, undefined, { text, files: [file] })} />}
                   {m.created?.length && onOpenNote ? <p className="message-created">{m.created.map(item => <button key={item.note} type="button" className="file-chip link-chip" title={item.note} onClick={() => onOpenNote(item.note)}><FileIcon size={14} />Abrir “{item.title}” na Athena</button>)}</p> : null}
                   {m.sources?.length ? <p className="message-sources"><span>Fontes</span>{m.sources.map(source => {
                     const label = <><FileIcon size={14} />{source.name}{source.date ? ` · ${source.date}` : ''}{source.pages.length ? ` · p. ${source.pages.join(', ')}` : ''}</>;

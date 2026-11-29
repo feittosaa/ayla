@@ -12,8 +12,8 @@ export function StepLine({ step, home, base }: { step: HandStep; home: string; b
   return <><span className="hand-verb">{sameDir ? 'Renomear' : 'Mover'}</span><span>{show(step.de)} → {sameDir ? nameOf(step.para) : show(step.para)}</span></>;
 }
 
-/** Plano mostrado antes de qualquer mudança: só com Aplicar. Usado na página e na conversa. */
-export function HandPlan({ plan, title, home, origem, onDone }: { plan: HandStep[]; title: string; home: string; origem?: string; onDone?: (result: Resultado) => void }) {
+/** Plano mostrado antes de qualquer mudança (Aplicar), ou já aplicado direto (pedido simples): com Desfazer. Usado na página e na conversa. */
+export function HandPlan({ plan, title, home, origem, applied, onDone }: { plan: HandStep[]; title: string; home: string; origem?: string; applied?: boolean; onDone?: (result: Resultado) => void }) {
   const cancelKey = origem ? `ayla-hand-cancelado-${origem}` : '';
   const [state, setState] = useState<'idle' | 'applying' | 'done' | 'cancelled'>(() => cancelKey && localStorage.getItem(cancelKey) ? 'cancelled' : 'idle');
   const [result, setResult] = useState<Resultado | null>(null);
@@ -27,6 +27,15 @@ export function HandPlan({ plan, title, home, origem, onDone }: { plan: HandStep
   const [error, setError] = useState('');
   const moves = plan.filter(s => s.acao !== 'pasta').length;
   const base = baseOf(plan);
+  const [undoing, setUndoing] = useState(false); const [undone, setUndone] = useState<string>();
+  async function undo(done: Resultado) {
+    setUndoing(true); setError('');
+    try {
+      const r = await native<{ voltaram: number; problemas: string[] }>('hand_desfazer', { id: done.lote.id });
+      setUndone(r.problemas.length ? ` ${r.problemas.slice(0, 3).join('; ')}.` : '');
+      setResult({ ...done, lote: { ...done.lote, desfeito: true } });
+    } catch (e) { setError(errorText(e)); } finally { setUndoing(false); }
+  }
   async function apply() {
     setState('applying'); setError('');
     try { const done = await native<Resultado>('hand_aplicar', { plano: plan, titulo: title, origem: origem ?? null }); setResult(done); setState('done'); onDone?.(done); }
@@ -36,8 +45,12 @@ export function HandPlan({ plan, title, home, origem, onDone }: { plan: HandStep
     <header><b>{title}</b><small>{base ? `${short(base, home)} · ` : ''}{moves} {moves === 1 ? 'arquivo' : 'arquivos'}{plan.length > moves ? ` · ${plan.length - moves} ${plan.length - moves === 1 ? 'pasta nova' : 'pastas novas'}` : ''}</small></header>
     <ul className="hand-steps">{plan.slice(0, 200).map((step, i) => <li key={i}><StepLine step={step} home={home} base={base} /></li>)}</ul>
     {plan.length > 200 && <p className="panel-muted">E mais {plan.length - 200}.</p>}
-    {state === 'done' && result ? <p role="status" className="hand-done">Feito: {result.lote.feitos.filter(s => s.acao !== 'pasta').length} de {moves}. Dá para desfazer em Histórico.{result.falhas.length ? ` ${result.falhas.length} não ${result.falhas.length === 1 ? 'deu' : 'deram'} certo: ${result.falhas.slice(0, 3).map(([s, why]) => `${s.acao === 'mover' ? nameOf(s.de) : s.acao === 'iris' ? s.nome : nameOf(s.caminho)} (${why})`).join('; ')}.` : ''}</p>
+    {state === 'done' && result ? <div className="row-actions">
+        <p role="status" className="hand-done">{result.lote.desfeito ? `Desfeito.${undone ?? ''}` : `Feito: ${result.lote.feitos.filter(s => s.acao !== 'pasta').length} de ${moves}.`}{!result.lote.desfeito && result.falhas.length ? ` ${result.falhas.length} não ${result.falhas.length === 1 ? 'deu' : 'deram'} certo: ${result.falhas.slice(0, 3).map(([s, why]) => `${s.acao === 'mover' ? nameOf(s.de) : s.acao === 'iris' ? s.nome : nameOf(s.caminho)} (${why})`).join('; ')}.` : ''}</p>
+        {!result.lote.desfeito && result.lote.feitos.length > 0 && <button type="button" className="ghost-button" disabled={undoing} onClick={() => void undo(result)}>{undoing ? 'Desfazendo…' : 'Desfazer'}</button>}
+      </div>
       : state === 'cancelled' ? <p role="status">Cancelado; nada mudou.</p>
+      : applied ? null
       : <div className="row-actions">
           <button className="primary-action" disabled={state !== 'idle'} onClick={() => void apply()}>{state === 'applying' ? 'Aplicando…' : 'Aplicar'}</button>
           <button className="ghost-button" disabled={state !== 'idle'} onClick={() => { setState('cancelled'); if (cancelKey) localStorage.setItem(cancelKey, '1'); }}>Cancelar</button>

@@ -25,7 +25,7 @@ export function OrganSpace({ status, active, refresh, onOpenSettings }: { status
     return () => window.removeEventListener('ayla-tema', update);
   }, []);
   const waiting = <div className="organ-space organ-waiting">
-    <OrganIcon status={status} size={48} />
+    <OrganIcon status={status} size={96} />
     <h1>{status.name}</h1>
     {error ? <>
       <p role="alert" className="app-error">{error}</p>

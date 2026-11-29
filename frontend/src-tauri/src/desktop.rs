@@ -126,6 +126,102 @@ pub fn open_requests() -> Vec<OpenRequest> {
     std::mem::take(&mut *OPEN_QUEUE.lock().unwrap())
 }
 
+/// Tipos que a Iris abre por padrão quando a opção "Abrir imagens e PDFs na Iris" está ligada.
+pub const IRIS_MIMES: [&str; 8] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/svg+xml", "image/avif", "application/pdf"];
+const IRIS_ENTRY: &str = "dev.feit.ayla.iris.desktop";
+const DEFAULTS: &str = "[Default Applications]";
+
+/// Aplicativo padrão do tipo no `mimeapps.list` (o primeiro da lista), se houver.
+pub fn default_of(list: &str, mime: &str) -> Option<String> {
+    let mut inside = false;
+    for line in list.lines() {
+        let line = line.trim();
+        if line.starts_with('[') { inside = line == DEFAULTS; continue; }
+        if !inside { continue; }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == mime { return value.split(';').map(str::trim).find(|v| !v.is_empty()).map(str::to_string); }
+        }
+    }
+    None
+}
+
+/// Troca (`Some`) ou tira (`None`) o padrão de cada tipo na seção [Default Applications], sem
+/// mexer no resto do arquivo (cria a seção se faltar).
+pub fn with_defaults(list: &str, changes: &[(&str, Option<String>)]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut inside = false; let mut seen_section = false;
+    let mut done: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let pending = |done: &std::collections::HashSet<&str>| changes.iter().filter(|(m, v)| v.is_some() && !done.contains(m)).map(|(m, v)| format!("{m}={}", v.as_deref().unwrap_or_default())).collect::<Vec<_>>();
+    for raw in list.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            // Saindo da seção: o que ainda não estava nela entra no fim dela.
+            if inside { for l in pending(&done) { out.push(l); } done.extend(changes.iter().map(|(m, _)| *m)); }
+            inside = line == DEFAULTS; seen_section |= inside;
+            out.push(raw.to_string()); continue;
+        }
+        if inside {
+            if let Some((key, _)) = line.split_once('=') {
+                if let Some((mime, value)) = changes.iter().find(|(m, _)| *m == key.trim()) {
+                    if !done.contains(mime) { if let Some(v) = value { out.push(format!("{mime}={v}")); } done.insert(mime); }
+                    continue;
+                }
+            }
+        }
+        out.push(raw.to_string());
+    }
+    if inside { for l in pending(&done) { out.push(l); } done.extend(changes.iter().map(|(m, _)| *m)); }
+    if !seen_section {
+        let lines = pending(&done);
+        if !lines.is_empty() {
+            if out.last().is_some_and(|l| !l.trim().is_empty()) { out.push(String::new()); }
+            out.push(DEFAULTS.to_string());
+            out.extend(lines);
+        }
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
+}
+
+fn mimeapps() -> PathBuf { xdg("XDG_CONFIG_HOME", ".config").join("mimeapps.list") }
+fn previous_defaults(app: &AppHandle) -> PathBuf { app.state::<Core>().root.join("padroes-antes-da-iris.json") }
+
+/// A Iris é o padrão de todos os tipos de imagem e PDF?
+#[tauri::command]
+pub fn iris_default() -> bool {
+    let list = fs::read_to_string(mimeapps()).unwrap_or_default();
+    IRIS_MIMES.iter().all(|m| default_of(&list, m).as_deref() == Some(IRIS_ENTRY))
+}
+
+/// Liga: a Iris vira o padrão (guarda o que havia antes). Desliga: devolve o que havia antes
+/// (sem padrão anotado, o tipo volta ao que o sistema escolher).
+#[tauri::command]
+pub fn iris_default_set(app: AppHandle, on: bool) -> Result<bool, String> {
+    let path = mimeapps();
+    let list = fs::read_to_string(&path).unwrap_or_default();
+    let saved = previous_defaults(&app);
+    let changes: Vec<(&str, Option<String>)> = if on {
+        let mut before: serde_json::Map<String, Value> = fs::read(&saved).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        for mime in IRIS_MIMES {
+            let current = default_of(&list, mime).filter(|d| d != IRIS_ENTRY);
+            if !before.contains_key(mime) || current.is_some() { before.insert(mime.into(), json!(current)); }
+        }
+        fs::write(&saved, Value::Object(before).to_string()).map_err(|_| "Não foi possível guardar os padrões de antes")?;
+        IRIS_MIMES.iter().map(|m| (*m, Some(IRIS_ENTRY.to_string()))).collect()
+    } else {
+        let before: serde_json::Map<String, Value> = fs::read(&saved).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        IRIS_MIMES.iter().filter(|m| default_of(&list, m).as_deref() == Some(IRIS_ENTRY))
+            .map(|m| (*m, before.get(*m).and_then(Value::as_str).map(str::to_string))).collect()
+    };
+    if let Some(dir) = path.parent() { fs::create_dir_all(dir).map_err(|_| "Não foi possível criar a pasta de configuração")?; }
+    let tmp = path.with_extension("list.ayla-tmp");
+    fs::write(&tmp, with_defaults(&list, &changes)).map_err(|_| "Não foi possível gravar os aplicativos padrão")?;
+    fs::rename(&tmp, &path).map_err(|_| { let _ = fs::remove_file(&tmp); "Não foi possível gravar os aplicativos padrão".to_string() })?;
+    if !on { let _ = fs::remove_file(&saved); }
+    Ok(iris_default())
+}
+
 fn xdg(var: &str, relative: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute())
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(relative))
@@ -815,6 +911,27 @@ pub fn desktop_action(app: AppHandle, action: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn padroes_da_iris_no_mimeapps() {
+        let list = "[Default Applications]\nimage/png=org.gnome.Loupe.desktop\ntext/plain=dev.feit.ayla.athena.desktop\n\n[Added Associations]\nimage/png=org.gnome.Loupe.desktop;\n";
+        assert_eq!(default_of(list, "image/png").as_deref(), Some("org.gnome.Loupe.desktop"));
+        assert_eq!(default_of(list, "application/pdf"), None);
+        let on = with_defaults(list, &[("image/png", Some("dev.feit.ayla.iris.desktop".into())), ("application/pdf", Some("dev.feit.ayla.iris.desktop".into()))]);
+        assert_eq!(default_of(&on, "image/png").as_deref(), Some("dev.feit.ayla.iris.desktop"));
+        assert_eq!(default_of(&on, "application/pdf").as_deref(), Some("dev.feit.ayla.iris.desktop"), "tipo novo entra na seção");
+        assert!(on.contains("text/plain=dev.feit.ayla.athena.desktop") && on.contains("[Added Associations]\nimage/png=org.gnome.Loupe.desktop;"), "o resto fica");
+        assert_eq!(on.matches("[Default Applications]").count(), 1);
+        // Desligar: volta o Loupe no PNG e tira o PDF (não tinha padrão).
+        let off = with_defaults(&on, &[("image/png", Some("org.gnome.Loupe.desktop".into())), ("application/pdf", None)]);
+        assert_eq!(default_of(&off, "image/png").as_deref(), Some("org.gnome.Loupe.desktop"));
+        assert_eq!(default_of(&off, "application/pdf"), None);
+        // Sem arquivo (ou sem a seção): a seção é criada.
+        let fresh = with_defaults("", &[("image/gif", Some("x.desktop".into()))]);
+        assert_eq!(fresh, "[Default Applications]\nimage/gif=x.desktop\n");
+        let only_added = with_defaults("[Added Associations]\na/b=c;", &[("image/gif", Some("x.desktop".into()))]);
+        assert_eq!(default_of(&only_added, "image/gif").as_deref(), Some("x.desktop"));
+    }
     #[test]
     fn janelas_voltam_ao_workspace_e_a_posicao() {
         let athena = json!({"initialTitle":"Athena","address":"0xa","workspace":{"id":1},"floating":false});

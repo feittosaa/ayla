@@ -3,7 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { nameOf } from '../services/Hand';
 import { errorText, native } from '../services/Desktop';
 
-export type HandWallpaperCard = { id: string; opcoes: string[]; escolhida: number; programa: string; anterior?: string | null };
+/** `feito`: já definido direto (imagem clara no pedido). */
+export type HandWallpaperCard = { id: string; opcoes: string[]; escolhida: number; programa: string; anterior?: string | null; feito?: string };
 type Saved = { feito?: string; anterior?: string | null; cancelado?: boolean };
 
 /** Miniatura de uma imagem da pasta pessoal (feita e guardada pela Ayla, neste computador). */
@@ -21,7 +22,7 @@ function Thumb({ path }: { path: string }) {
  * marcada; só muda com "Definir", e "Voltar ao anterior" desfaz. */
 export default function HandWallpaper({ card }: { card: HandWallpaperCard }) {
   const key = `ayla-hand-fundo-${card.id}`;
-  const [saved, setSaved] = useState<Saved>(() => { try { return JSON.parse(localStorage.getItem(key) ?? '{}') as Saved; } catch { return {}; } });
+  const [saved, setSaved] = useState<Saved>(() => { try { const kept = JSON.parse(localStorage.getItem(key) ?? 'null') as Saved | null; return kept ?? (card.feito ? { feito: card.feito, anterior: card.anterior ?? null } : {}); } catch { return {}; } });
   const [chosen, setChosen] = useState(Math.min(card.escolhida, card.opcoes.length - 1));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

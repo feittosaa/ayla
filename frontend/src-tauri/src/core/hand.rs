@@ -590,6 +590,127 @@ pub fn history_save(path: &Path, lotes: &[Lote]) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// O que roda sem confirmação: ações simples, desfazíveis ou só de leitura, até 50 itens.
+
+/// Acima disso (arquivos e pastas afetados), o Hand pede confirmação.
+pub const LIMITE_DIRETO: usize = 50;
+
+/// Itens que o plano afeta: cada passo, e o conteúdo das pastas movidas (para de contar no limite).
+pub fn itens(plan: &[Passo]) -> usize {
+    plan.iter().map(|p| match p {
+        Passo::Mover { de, .. } => 1 + conteudo(Path::new(de), LIMITE_DIRETO + 1),
+        _ => 1,
+    }).sum()
+}
+
+/// Arquivos e pastas dentro de `dir` (recursivo, sem seguir links), até `teto`.
+fn conteudo(dir: &Path, teto: usize) -> usize {
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) { return 0; }
+    let mut total = 0;
+    let mut pilha = vec![dir.to_path_buf()];
+    while let Some(atual) = pilha.pop() {
+        for entry in fs::read_dir(&atual).into_iter().flatten().flatten() {
+            total += 1;
+            if total >= teto { return total; }
+            if entry.file_type().is_ok_and(|t| t.is_dir()) { pilha.push(entry.path()); }
+        }
+    }
+    total
+}
+
+/// Plano que roda sem pedir: sem lixeira, até o limite, nas pastas liberadas e sem sobrescrever nada.
+pub fn plano_direto(plan: &[Passo], allowed: &[PathBuf]) -> bool {
+    !plan.is_empty() && !plan.iter().any(|p| matches!(p, Passo::Lixeira { .. })) && itens(plan) <= LIMITE_DIRETO && check(plan, allowed).is_ok()
+}
+
+/// Comando que roda sem pedir.
+#[derive(Debug, PartialEq)]
+pub enum Direto {
+    /// `mv`/`mkdir` viram passos do Hand (com histórico e Desfazer).
+    Plano(Vec<Passo>),
+    /// Leitura, abrir arquivo/programa ou copiar sem sobrescrever: roda como está.
+    Rodar,
+}
+
+/// Palavras do comando, com aspas simples e duplas. `None` com qualquer recurso do shell que
+/// possa fazer mais do que parece (pipes, redirecionamentos, variáveis, curingas, encadeamento).
+fn palavras(comando: &str) -> Option<Vec<String>> {
+    if comando.chars().any(|c| "|;&<>$`(){}*?[]!#\\\n\r".contains(c)) { return None; }
+    let (mut out, mut atual, mut aspas, mut tem) = (Vec::new(), String::new(), None::<char>, false);
+    for c in comando.chars() {
+        match (aspas, c) {
+            (Some(q), c) if c == q => aspas = None,
+            (Some(_), c) => atual.push(c),
+            (None, '\'' | '"') => { aspas = Some(c); tem = true; }
+            (None, c) if c.is_whitespace() => { if tem || !atual.is_empty() { out.push(std::mem::take(&mut atual)); } tem = false; }
+            (None, c) => atual.push(c),
+        }
+    }
+    if aspas.is_some() { return None; }
+    if tem || !atual.is_empty() { out.push(atual); }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Caminho de um argumento: `~` é a pasta pessoal; relativo, a partir dela (onde o comando roda).
+fn caminho(arg: &str, home: &Path) -> Option<PathBuf> {
+    let path = if arg == "~" { home.to_path_buf() } else if let Some(rest) = arg.strip_prefix("~/") { home.join(rest) }
+        else if arg.starts_with('~') { return None } else if Path::new(arg).is_absolute() { PathBuf::from(arg) } else { home.join(arg) };
+    let path = PathBuf::from(path.to_string_lossy().trim_end_matches('/').to_string()).components().filter(|c| !matches!(c, Component::CurDir)).collect::<PathBuf>();
+    (!path.components().any(|c| matches!(c, Component::ParentDir))).then_some(path)
+}
+
+/// Comando que roda sem pedir confirmação, ou `None` (pede, como antes). `dados`: pasta da Ayla.
+pub fn comando_direto(comando: &str, allowed: &[PathBuf], home: &Path, dados: &Path) -> Option<Direto> {
+    let w = palavras(comando.trim())?;
+    let (programa, args) = (w[0].as_str(), &w[1..]);
+    const LEITURA: &[&str] = &["ls", "pwd", "du", "df", "cat", "head", "tail", "wc", "file", "stat", "date", "whoami", "uname", "free", "lsblk", "echo", "tree", "uptime", "hostname"];
+    if LEITURA.contains(&programa) || programa == "xdg-open" || programa == "gtk-launch" || (programa == "gio" && args.first().is_some_and(|a| a == "open")) {
+        return Some(Direto::Rodar);
+    }
+    let (opcoes, nomes): (Vec<&String>, Vec<&String>) = args.iter().filter(|a| a.as_str() != "--").partition(|a| a.starts_with('-'));
+    let paths: Vec<PathBuf> = nomes.iter().map(|a| caminho(a, home)).collect::<Option<_>>()?;
+    match programa {
+        "mkdir" => {
+            if opcoes.iter().any(|o| !["-p", "-v", "--parents"].contains(&o.as_str())) || paths.is_empty() { return None; }
+            let pais = opcoes.iter().any(|o| *o == "-p" || *o == "--parents");
+            let plan: Vec<Passo> = paths.iter().map(|p| Passo::Pasta { caminho: p.to_string_lossy().into_owned() }).collect();
+            let ok = paths.iter().all(|p| !p.exists() && (pais || p.parent().is_some_and(Path::is_dir)));
+            (ok && plano_direto(&plan, allowed)).then_some(Direto::Plano(plan))
+        }
+        "mv" => {
+            if opcoes.iter().any(|o| !["-v", "-n"].contains(&o.as_str())) || paths.len() < 2 { return None; }
+            let (destino, origens) = paths.split_last()?;
+            let pasta = destino.is_dir();
+            // "pasta/" que não existe: o mv real falharia; nada de renomear para "pasta".
+            if (origens.len() > 1 || nomes.last().is_some_and(|n| n.ends_with('/'))) && !pasta { return None; }
+            let plan: Vec<Passo> = origens.iter().map(|de| {
+                let para = if pasta { destino.join(de.file_name()?) } else { destino.clone() };
+                Some(Passo::Mover { de: de.to_string_lossy().into_owned(), para: para.to_string_lossy().into_owned() })
+            }).collect::<Option<_>>()?;
+            plano_direto(&plan, allowed).then_some(Direto::Plano(plan))
+        }
+        "cp" => {
+            if opcoes.iter().any(|o| !["-r", "-R", "-v", "-n", "--recursive"].contains(&o.as_str())) || paths.len() < 2 { return None; }
+            let recursivo = opcoes.iter().any(|o| ["-r", "-R", "--recursive"].contains(&o.as_str()));
+            let (destino, origens) = paths.split_last()?;
+            let pasta = destino.is_dir();
+            if origens.len() > 1 && !pasta { return None; }
+            // Na pasta pessoal, fora de pastas ocultas e dos dados da Ayla; nada é sobrescrito.
+            let seguro = |p: &Path| p.strip_prefix(home).is_ok_and(|rest| !rest.as_os_str().is_empty() && !hidden(rest)) && !p.starts_with(dados);
+            let mut total = 0;
+            for de in origens {
+                if !seguro(de) || fs::symlink_metadata(de).is_err() || (de.is_dir() && !recursivo) { return None; }
+                let para = if pasta { destino.join(de.file_name()?) } else { destino.clone() };
+                if !seguro(&para) || para.exists() || !para.parent().is_some_and(Path::is_dir) || para.starts_with(de) { return None; }
+                total += 1 + conteudo(de, LIMITE_DIRETO + 1);
+            }
+            (total <= LIMITE_DIRETO).then_some(Direto::Rodar)
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Programas e comandos
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -748,6 +869,9 @@ pub enum Pedido {
     /// Trocar o papel de parede do sistema ("define um deles como wallpaper"): a imagem sai do
     /// texto, de uma pasta citada ou do que a conversa acabou de mover ou achar.
     PapelDeParede(String),
+    /// Ajustar o vídeo do papel de parede atual à resolução da tela ("ajusta a resolução do meu
+    /// wallpaper"): cópia ao lado do original, aplicada no lugar dele.
+    AjustarFundo,
 }
 
 /// Pedido para tirar arquivos da Iris e pôr numa pasta. A pasta vem depois de "pasta" ou da última
@@ -781,6 +905,65 @@ pub fn origem_ambigua(text: &str) -> bool {
     let has = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
     has(&["baixei", "salvei", "baixados", "baixadas", "baixou", "salvou"])
         && !has(&["downloads", "download", "navegador", "internet", "browser", "iris", "ayla", "site", "sites", "zen", "firefox", "chrome", "chromium", "celular", "torrent", "telegram", "whatsapp", "discord", "email", "e-mail"])
+}
+
+/// "ajusta a resolução do meu wallpaper", "diminui o wallpaper pra 1080p", "deixa o papel de parede
+/// mais leve": verbo de ajustar/reduzir, papel de parede e resolução, tamanho ou consumo.
+fn pede_ajuste_de_fundo(w: &[String]) -> bool {
+    let at = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
+    let fundo = (0..w.len()).any(|i| at(i) == "wallpaper" || (at(i) == "papel" && at(i + 1) == "de" && at(i + 2) == "parede")
+        || (at(i) == "plano" && at(i + 1) == "de" && at(i + 2) == "fundo") || (at(i) == "fundo" && at(i + 1) == "de" && at(i + 2) == "tela"));
+    let verbos = ["ajusta", "ajuste", "ajustar", "diminui", "diminua", "diminuir", "reduz", "reduza", "reduzir", "baixa", "baixe", "abaixa", "abaixe",
+        "otimiza", "otimize", "otimizar", "adapta", "adapte", "adaptar", "converte", "converta", "converter", "deixa", "deixe", "redimensiona", "redimensione"];
+    let alvo = ["resolucao", "1080p", "720p", "1440p", "tamanho", "leve", "consumo", "pesado", "tela"];
+    fundo && w.iter().any(|x| verbos.contains(&x.as_str())) && w.iter().any(|x| alvo.contains(&x.as_str()))
+}
+
+/// Resolução e duração (s) de um vídeo, pela saída de `ffmpeg -i`.
+pub fn sonda_video(stderr: &str) -> Option<(u32, u32, f64)> {
+    let duracao = stderr.split("Duration: ").nth(1).and_then(|r| r.split(',').next()).and_then(|t| {
+        let p: Vec<f64> = t.trim().split(':').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+        (p.len() == 3).then(|| p[0] * 3600.0 + p[1] * 60.0 + p[2])
+    }).unwrap_or(0.0);
+    let linha = stderr.lines().find(|l| l.contains("Stream #") && l.contains("Video:"))?;
+    let (w, h) = linha.split([',', ' ']).find_map(|parte| {
+        let (a, b) = parte.split_once('x')?;
+        let (w, h) = (a.parse::<u32>().ok()?, b.parse::<u32>().ok()?);
+        (w > 0 && h > 0 && !a.starts_with('0')).then_some((w, h))
+    })?;
+    Some((w, h, duracao))
+}
+
+/// Tamanho de saída para cobrir a tela (como o papel de parede mostra: preenche e corta o que
+/// sobra), com lados pares. `None` quando o vídeo já está no tamanho da tela (ou menor).
+pub fn tamanho_ajustado(video: (u32, u32), tela: (u32, u32)) -> Option<(u32, u32)> {
+    let escala = (tela.0 as f64 / video.0 as f64).max(tela.1 as f64 / video.1 as f64);
+    if escala >= 0.95 { return None; }
+    let par = |x: f64| ((x.round() as u32) / 2 * 2).max(2);
+    Some((par(video.0 as f64 * escala), par(video.1 as f64 * escala)))
+}
+
+/// Maior tela ligada, pelo `hyprctl monitors -j`.
+pub fn maior_tela(json: &str) -> Option<(u32, u32)> {
+    let monitores: Vec<serde_json::Value> = serde_json::from_str(json).ok()?;
+    monitores.iter().filter_map(|m| Some((m["width"].as_u64()? as u32, m["height"].as_u64()? as u32))).max_by_key(|(w, h)| w * h)
+}
+
+/// Caminho da cópia ajustada: "nome-1080p.mp4" ao lado do original.
+pub fn copia_ajustada(original: &Path, altura: u32) -> Option<PathBuf> {
+    let nome = original.file_stem()?.to_string_lossy();
+    Some(original.with_file_name(format!("{nome}-{altura}p.mp4")))
+}
+
+/// Argumentos do ffmpeg: só o vídeo (papel de parede não toca som), H.264 com boa qualidade,
+/// mesmos quadros por segundo; progresso na saída padrão.
+pub fn args_ajuste(entrada: &Path, saida: &Path, tamanho: (u32, u32)) -> Vec<std::ffi::OsString> {
+    let mut a: Vec<std::ffi::OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"].iter().map(Into::into).collect();
+    a.push(entrada.into());
+    for x in ["-map", "0:v:0", "-an", "-vf", &format!("scale={}:{}:flags=lanczos,setsar=1", tamanho.0, tamanho.1), "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4"] { a.push(x.into()); }
+    a.push(saida.into());
+    a
 }
 
 /// "define um deles como wallpaper", "troca o papel de parede", "põe essa de plano de fundo".
@@ -920,7 +1103,9 @@ pub fn fundo_atual(fundo: &Fundo) -> Option<PathBuf> {
 /// Põe `imagem` como papel de parede. Roda solto (o script do Quickshell pode ficar esperando
 /// uma notificação de "Upscale?"), sem prender a Ayla.
 pub fn definir_fundo(fundo: &Fundo, imagem: &Path) -> Result<(), String> {
-    if !imagem.is_file() || tipo_de(imagem) != Some(Tipo::Imagem) { return Err("Essa imagem não existe mais".into()); }
+    let video = tipo_de(imagem) == Some(Tipo::Video);
+    if !imagem.is_file() || !(tipo_de(imagem) == Some(Tipo::Imagem) || video) { return Err("Essa imagem não existe mais".into()); }
+    if video && !matches!(fundo, Fundo::Quickshell(_)) { return Err(format!("O {} não põe vídeo como papel de parede", fundo.nome())); }
     use std::os::unix::process::CommandExt;
     let (programa, args) = fundo.comando(imagem);
     std::process::Command::new(programa).args(args).current_dir(home())
@@ -943,6 +1128,7 @@ pub fn pedido(message: &str) -> Option<Pedido> {
         || (w.first().is_some_and(|x| ["ayla", "por", "pode", "voce", "me", "favor"].contains(&x.as_str())) && w.iter().take(4).any(|x| list.contains(&x.as_str())));
     // Arquivos da Iris para uma pasta: direto, sem a tela.
     if let Some(found) = pedido_iris(text, &w) { return Some(found); }
+    if pede_ajuste_de_fundo(&w) { return Some(Pedido::AjustarFundo); }
     if pede_papel_de_parede(&w) { return Some(Pedido::PapelDeParede(text.to_string())); }
     // Tarefa dita para o computador: "no computador, …", "Hand, …", "usa o computador para …".
     for prefix in ["no computador", "no pc", "hand", "usa o computador para", "use o computador para", "usando o computador"] {
@@ -1030,6 +1216,41 @@ pub fn programa_pelo_nome<'a>(nome: &str, programas: &'a [Programa]) -> Option<&
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simples_rodam_direto_e_o_resto_pede() {
+        let root = std::env::temp_dir().join(format!("ayla-hand-direto-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (home, lib, dados) = (root.clone(), root.join("Downloads"), root.join(".local/share/ayla"));
+        fs::create_dir_all(lib.join("Fotos")).unwrap(); fs::create_dir_all(&dados).unwrap();
+        fs::write(lib.join("a.pdf"), b"x").unwrap(); fs::write(lib.join("Fotos/b.png"), b"x").unwrap(); fs::write(lib.join("c.txt"), b"x").unwrap();
+        let allowed = vec![lib.clone()];
+        let d = |c: &str| comando_direto(c, &allowed, &home, &dados);
+        // mv vira passo do Hand (desfazível); pasta como destino; relativo à pasta pessoal; aspas.
+        let mv = d("mv ~/Downloads/a.pdf ~/Downloads/Fotos/");
+        assert_eq!(mv, Some(Direto::Plano(vec![Passo::Mover { de: lib.join("a.pdf").to_string_lossy().into(), para: lib.join("Fotos/a.pdf").to_string_lossy().into() }])));
+        assert!(matches!(d("mv 'Downloads/c.txt' \"Downloads/novo nome.txt\""), Some(Direto::Plano(_))));
+        assert!(matches!(d("mkdir -p ~/Downloads/Projetos/2026"), Some(Direto::Plano(_))));
+        assert_eq!(d("ls -la ~/Downloads"), Some(Direto::Rodar));
+        assert_eq!(d("xdg-open ~/Downloads/a.pdf"), Some(Direto::Rodar));
+        assert_eq!(d("cp ~/Downloads/a.pdf ~/Downloads/copia.pdf"), Some(Direto::Rodar));
+        // Pede: sobrescrever, fora das pastas liberadas, apagar, instalar, sudo, recursos do shell.
+        assert_eq!(d("mv ~/Downloads/a.pdf ~/Downloads/c.txt"), None, "o destino já existe");
+        assert_eq!(d("mv ~/Downloads/a.pdf ~/Downloads/Nova/"), None, "pasta de destino que não existe");
+        assert_eq!(d("cp ~/Downloads/a.pdf ~/Downloads/c.txt"), None, "cp sobrescreveria");
+        assert_eq!(d("mv ~/Downloads/a.pdf ~/Documentos/"), None, "fora das pastas liberadas");
+        assert_eq!(d("mv ~/Downloads ~/Velho"), None, "pasta liberada não se move");
+        for c in ["rm ~/Downloads/a.pdf", "sudo mv a b", "dnf install vlc", "pip install x", "flatpak install x", "mv ~/Downloads/*.pdf ~/Downloads/Fotos",
+            "ls; rm -rf ~", "cat a > b", "echo $(rm x)", "ls | sh", "mv -f ~/Downloads/a.pdf ~/Downloads/Fotos/", "cp ~/.bashrc ~/Downloads/x", "chmod 777 ~/Downloads", "find ~ -delete"] {
+            assert_eq!(d(c), None, "{c}");
+        }
+        // Muitos itens: pede.
+        for i in 0..60 { fs::write(lib.join(format!("Fotos/f{i}.png")), b"x").unwrap(); }
+        assert_eq!(d("mv ~/Downloads/Fotos ~/Downloads/Imagens"), None, "pasta com mais de 50 itens");
+        assert_eq!(d("cp -r ~/Downloads/Fotos ~/Downloads/Copia"), None);
+        assert!(!plano_direto(&[Passo::Lixeira { caminho: lib.join("a.pdf").to_string_lossy().into() }], &allowed), "lixeira sempre pede");
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn file_uri_escapa_espacos_aspas_e_acentos() {
@@ -1182,6 +1403,19 @@ mod tests {
         let fundo = |t: &str| matches!(pedido(t), Some(Pedido::PapelDeParede(_)));
         assert!(fundo("agora define um deles como wallpaper do sistema") && fundo("troca meu papel de parede pela última imagem da pasta Wallpapers"));
         assert!(fundo("coloca essa de plano de fundo") && fundo("Hand, muda o fundo de tela para a primeira"));
+        // Pedidos feitos na barra da imagem aberta.
+        assert_eq!(pedido("ajuste a resolução do meu wallpaper atual"), Some(Pedido::AjustarFundo));
+        assert_eq!(pedido("diminui o papel de parede pra 1080p"), Some(Pedido::AjustarFundo));
+        assert!(!matches!(pedido("define essa como wallpaper"), Some(Pedido::AjustarFundo)));
+        let sonda = "Duration: 00:00:29.97, start: 0.000000, bitrate: 2107 kb/s\n  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), 3840x2160 [SAR 1:1 DAR 16:9], 60 fps";
+        assert_eq!(sonda_video(sonda), Some((3840, 2160, 29.97)));
+        assert_eq!(tamanho_ajustado((3840, 2160), (1920, 1080)), Some((1920, 1080)));
+        assert_eq!(tamanho_ajustado((5160, 2160), (1920, 1080)), Some((2580, 1080)), "ultrawide: cobre a altura");
+        assert_eq!(tamanho_ajustado((2580, 1080), (1920, 1080)), None, "já ajustado");
+        assert_eq!(tamanho_ajustado((1280, 720), (1920, 1080)), None, "menor que a tela fica");
+        assert_eq!(maior_tela(r#"[{"width":1920,"height":1080},{"width":2560,"height":1440}]"#), Some((2560, 1440)));
+        assert_eq!(copia_ajustada(Path::new("/h/W/anjo.mp4"), 1080), Some(PathBuf::from("/h/W/anjo-1080p.mp4")));
+        assert!(fundo("coloca essa de wallpaper no meu sistema") && fundo("usa como papel de parede") && fundo("põe de wallpaper"));
         assert!(!fundo("move os wallpapers para a pasta wallpaper") && !fundo("cria um wallpaper de outono") && !fundo("o que é um papel de parede?"));
         assert_eq!(pasta_citada("define a mais recente da pasta Wallpapers como papel de parede").as_deref(), Some("wallpapers"));
         let dir = std::env::temp_dir().join(format!("ayla-hand-fundo-{}", std::process::id()));

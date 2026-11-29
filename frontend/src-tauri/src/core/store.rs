@@ -1,6 +1,6 @@
 use super::files::Kind;
 use super::memory::{self, Fact, Privacy, Turn};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -113,7 +113,7 @@ pub struct Chunk {
 fn in_list(count: usize, first: usize) -> String {
     (first..first + count).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
 }
-const SCHEMA: u32 = 15;
+const SCHEMA: u32 = 16;
 const FACT_COLUMNS: &str = "id,content,kind,privacy,origin,conversation_id,created_at,updated_at,project_id";
 const SCOPE_FILTER: &str = "(project_id IS ?S1 OR (?S2 AND project_id IS NULL))";
 fn scoped(sql: &str) -> String {
@@ -293,6 +293,14 @@ impl Store {
                 PRAGMA user_version=15;")?;
             tx.commit()?;
         }
+        // v16: título dado pela pessoa (renomear): editar a primeira mensagem não o troca.
+        if version < 16 {
+            let tx = conn.transaction()?;
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name='title_manual')", [], |r| r.get(0))?;
+            if !exists { tx.execute_batch("ALTER TABLE conversations ADD COLUMN title_manual INTEGER NOT NULL DEFAULT 0;")?; }
+            tx.execute_batch("PRAGMA user_version=16;")?;
+            tx.commit()?;
+        }
         Ok(Self { conn })
     }
     /// v7 (Athena): índice das notas Markdown. O arquivo continua sendo a fonte de verdade; o
@@ -402,7 +410,10 @@ impl Store {
     /// Conversas de um projeto, ou as gerais quando `project` é `None`.
     pub fn conversations(&self, project: Option<&str>) -> rusqlite::Result<Vec<Conversation>> {
         self.conn
-            .prepare("SELECT id,title,cloud_consent,project_id FROM conversations WHERE project_id IS ?1 ORDER BY rowid DESC")?
+            // Modificada mais recente primeiro: a última mensagem (ids crescem com o tempo); as
+            // recém-criadas, ainda sem mensagens, ficam no topo.
+            .prepare("SELECT c.id,c.title,c.cloud_consent,c.project_id FROM conversations c WHERE c.project_id IS ?1
+                ORDER BY (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) IS NOT NULL, (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) DESC, c.rowid DESC")?
             .query_map([project], |r| {
                 Ok(Conversation {
                     id: r.get(0)?,
@@ -416,7 +427,7 @@ impl Store {
     /// Título escolhido pela pessoa (1 a 120 caracteres).
     pub fn rename_conversation(&self, id: &str, title: &str) -> rusqlite::Result<bool> {
         let title: String = title.trim().chars().take(120).collect();
-        Ok(self.conn.execute("UPDATE conversations SET title=?2 WHERE id=?1", params![id, title])? == 1)
+        Ok(self.conn.execute("UPDATE conversations SET title=?2, title_manual=1 WHERE id=?1", params![id, title])? == 1)
     }
     /// Apaga a conversa, as mensagens e os arquivos dela; devolve os caminhos das cópias
     /// para apagar do disco. Memórias aprendidas nela ficam (sem o vínculo com a conversa).
@@ -442,6 +453,11 @@ impl Store {
         self.conn.query_row("SELECT title FROM conversations WHERE id=?1", [conversation], |r| r.get(0))
     }
     /// Renomeia só se o título ainda for `from` (não sobrescreve outra mudança).
+    /// Título automático refeito (a primeira mensagem foi editada); um título dado pela pessoa fica.
+    pub fn retitle_auto(&self, conversation: &str, to: &str) -> rusqlite::Result<bool> {
+        let to: String = to.chars().take(120).collect();
+        Ok(self.conn.execute("UPDATE conversations SET title=?2 WHERE id=?1 AND title_manual=0 AND title<>?2", params![conversation, to])? == 1)
+    }
     pub fn retitle(&self, conversation: &str, from: &str, to: &str) -> rusqlite::Result<bool> {
         let to: String = to.chars().take(120).collect();
         Ok(self.conn.execute("UPDATE conversations SET title=?3 WHERE id=?1 AND title=?2", params![conversation, from, to])? == 1)
@@ -591,6 +607,11 @@ impl Store {
         });
         rows.reverse();
         Ok(rows)
+    }
+    /// Extras de uma mensagem da conversa (a resposta anterior, para continuar uma busca de imagens).
+    pub fn message_extras(&self, id: &str, message: i64) -> rusqlite::Result<Option<serde_json::Value>> {
+        let text: Option<String> = self.conn.query_row("SELECT extras FROM messages WHERE conversation_id=?1 AND id=?2", params![id, message], |r| r.get(0)).optional()?.flatten();
+        Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
     }
     /// Extras das respostas no caminho até `upto` (a mais recente primeiro): fichas e notas que a
     /// conversa acabou de criar ou propor, para um pedido seguinte que não diga o nome ("altera ele").
@@ -1414,7 +1435,7 @@ mod tests {
         assert_eq!(db.version().unwrap(), SCHEMA);
         let item = db.reminders(None).unwrap().pop().unwrap();
         assert_eq!((item.start, item.due, item.notify, item.fired, item.all_day, item.alerts), (5000, 5000, true, false, false, vec![0]), "início = próximo aviso; aviso na hora");
-        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("ayla-antes-v15-")));
+        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("ayla-antes-v16-")));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1429,7 +1450,7 @@ mod tests {
         db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; PRAGMA user_version=8;").unwrap();
         drop(db);
         let db = Store::open(&path).unwrap();
-        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("ayla-antes-v15-")), "backup antes da migração");
+        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("ayla-antes-v16-")), "backup antes da migração");
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "busca imagens de gato", "Encontrei 1 imagem", true, &[], &[], None).unwrap();
         db.set_last_reply_extras(&chat.id, r#"{"images":{"query":"gato","items":[{"id":"1"}],"links":[]},"sources":[{"id":"artigo:0","name":"[1] X","pages":[],"url":"https://doi.org/1"}]}"#).unwrap();
         drop(db);
@@ -1464,6 +1485,36 @@ mod tests {
         let situacoes: Vec<_> = messages.iter().filter_map(|m| m.extras.as_ref()).map(|e| e["ficha"]["situacao"].clone()).collect();
         assert_eq!(situacoes, vec![feito, serde_json::json!({"estado":"cancelado"})]);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn automatic_title_follows_edits_but_a_chosen_title_stays() {
+        let root = std::env::temp_dir().join(format!("ayla-title-{}", id()));
+        std::fs::create_dir(&root).unwrap();
+        let db = Store::open(&root.join("ayla.db")).unwrap();
+        let chat = db.create_conversation("Teste", None).unwrap();
+        assert!(db.retitle_auto(&chat.id, "Viagem para Lisboa").unwrap());
+        assert!(!db.retitle_auto(&chat.id, "Viagem para Lisboa").unwrap(), "mesmo título: nada muda");
+        db.rename_conversation(&chat.id, "Minha escolha").unwrap();
+        assert!(!db.retitle_auto(&chat.id, "Outro").unwrap(), "título dado pela pessoa fica");
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn conversations_are_listed_by_last_change_with_new_empty_ones_on_top() {
+        let root = std::env::temp_dir().join(format!("ayla-order-{}", id()));
+        std::fs::create_dir(&root).unwrap();
+        let db = Store::open(&root.join("ayla.db")).unwrap();
+        let old = db.create_conversation("antiga", None).unwrap();
+        db.save_turn(&old.id, db.placement(&old.id, None, None).unwrap().0,"a","b",true,&[],&[],None).unwrap();
+        let newer = db.create_conversation("nova", None).unwrap();
+        db.save_turn(&newer.id, db.placement(&newer.id, None, None).unwrap().0,"c","d",true,&[],&[],None).unwrap();
+        // Uma mensagem nova na antiga a leva ao topo, acima da criada depois.
+        db.save_turn(&old.id, db.placement(&old.id, None, None).unwrap().0,"e","f",true,&[],&[],None).unwrap();
+        let empty = db.create_conversation("vazia", None).unwrap();
+        let order: Vec<String> = db.conversations(None).unwrap().into_iter().map(|c| c.id).collect();
+        assert_eq!(order, vec![empty.id, old.id, newer.id]);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn cloud_origin_survives_reopening_and_old_turns_remain_unlabelled() {

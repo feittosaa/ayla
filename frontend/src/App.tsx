@@ -251,7 +251,7 @@ export default function App() {
         <Athena active={space === 'athena'} onOpenSettings={() => go('settings', 'athena')} projectTarget={projectTarget?.target === 'athena' ? projectTarget : undefined} external={opened.athena} />
       </div>}
       {irisVisited && !view.quick && <div className="page" hidden={space !== 'iris'}>
-        <Iris active={space === 'iris'} projectTarget={projectTarget?.target === 'iris' ? projectTarget : undefined} external={opened.iris} />
+        <Iris active={space === 'iris'} projectTarget={projectTarget?.target === 'iris' ? projectTarget : undefined} external={opened.iris} onOpenInAyla={path => openFiles.current({ target: 'ayla', paths: [path] })} />
       </div>}
       {handVisited && !view.quick && <div className="page" hidden={space !== 'hand'}>
         <Hand active={space === 'hand'} />

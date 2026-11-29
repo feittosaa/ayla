@@ -49,6 +49,33 @@ pub fn request(message: &str) -> Option<Kind> {
         else if has(&text, FREE) { Kind::Free } else { Kind::Reference })
 }
 
+impl Kind {
+    pub fn id(self) -> &'static str {
+        match self { Kind::Wallpaper => "wallpaper", Kind::Free => "free", Kind::Reference => "reference" }
+    }
+    pub fn from_id(id: &str) -> Option<Kind> {
+        [Kind::Wallpaper, Kind::Free, Kind::Reference].into_iter().find(|k| k.id() == id)
+    }
+}
+
+/// Palavras que apontam para as imagens da busca anterior ("procura uns mais escuros", "mostra outras").
+const AGAIN: &[&str] = &["uns", "umas", "outro", "outra", "outros", "outras", "mais", "alguns", "algumas", "esses", "essas", "parecido", "parecida", "parecidos", "parecidas", "tambem", "agora", "versao", "versoes", "vibe", "estilo", "tom"];
+const FILLER: &[&str] = &["me", "pra", "para", "mim", "ai", "agora", "tambem", "numa", "num", "uma", "um", "uns", "umas", "outro", "outra", "outros", "outras", "mais", "alguns", "algumas", "esses", "essas", "de", "do", "da", "dos", "das", "com", "em", "no", "na", "vibe", "estilo", "tom", "pegada", "e", "so", "que", "sejam", "seja", "versao", "versoes", "parecido", "parecida", "parecidos", "parecidas", "ayla", "por", "favor"];
+
+/// Continuação curta de uma busca de imagens ("procura uns numa vibe mais escura agora"): sem nome
+/// de imagem, mas com um pedido de busca e uma palavra que retoma o que já foi mostrado.
+pub fn follow_up(message: &str) -> bool {
+    let text = fold(message);
+    let other = ["informacao", "informacoes", "noticia", "noticias", "artigo", "artigos", "explica", "explique", "como", "porque", "por que", "o que", "quanto", "quando", "onde"];
+    text.split_whitespace().count() <= 14 && !has(&text, CREATE) && !has(&text, &other) && (has(&text, VERBS) || text.trim_start().starts_with("e ")) && has(&text, AGAIN)
+}
+
+/// Termos da continuação pelas regras: o assunto da busca anterior com o que o pedido novo acrescenta.
+pub fn refine_terms(previous: &str, message: &str) -> String {
+    let added: Vec<String> = fold(message).split_whitespace().filter(|w| !VERBS.contains(w) && !FILLER.contains(w) && !NOUNS.contains(w)).map(str::to_string).collect();
+    std::iter::once(previous.trim().to_string()).chain(added).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// Termos da busca pelas regras: o que vem depois do tipo de imagem pedido, até "para"/"pra"/"que".
 pub fn terms(message: &str) -> String {
     let text = fold(message);
@@ -393,6 +420,13 @@ mod tests {
         assert_eq!(request("quero referências visuais de arquitetura brutalista"), Some(Kind::Reference));
         assert_eq!(request("fotos de cachorro dormindo"), Some(Kind::Reference), "começa pelo tipo");
         assert_eq!(request("cria uma imagem de um gato astronauta"), None, "geração, não busca");
+        assert!(follow_up("procura uns numa vibe mais escura agora"));
+        assert!(follow_up("e outras mais claras?"));
+        assert!(!follow_up("procura o horário do jogo de amanhã"), "sem retomar as imagens");
+        assert!(!follow_up("cria uma mais escura"), "geração, não busca");
+        assert!(!follow_up("procura mais informações sobre o autor"), "outra pergunta");
+        assert_eq!(refine_terms("natureza folhas", "procura uns numa vibe mais escura agora"), "natureza folhas escura");
+        assert_eq!(Kind::from_id(Kind::Wallpaper.id()), Some(Kind::Wallpaper));
         assert_eq!(request("qual o tamanho ideal de uma imagem no instagram?"), None);
         assert_eq!(terms("busca imagens de montanhas nevadas para uma apresentação"), "montanhas nevadas");
         assert_eq!(terms("me acha um wallpaper de cidade cyberpunk"), "cidade cyberpunk");

@@ -15,19 +15,19 @@ const HOLIDAY_KIND: Record<Holiday['tipo'], string> = { nacional: 'Feriado nacio
 type Draft = { id: string | null; text: string; date: string; allDay: boolean; time: string; repeat: string; alerts: Alert[] };
 const UNITS: [AlertUnit, string][] = [['na-hora', 'Na hora do evento'], ['minutos', 'Minutos antes'], ['horas', 'Horas antes'], ['dias', 'Dias antes']];
 
-const WEEK = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'];
+const WEEK = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 const REPEATS: [string, string][] = [['none', 'Não repete'], ['daily', 'Todo dia'], ['weekdays', 'Dias úteis (seg–sex)'], ['weekly', 'Toda semana'], ['monthly', 'Todo mês'], ['yearly', 'Todo ano']];
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const iso = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 const parse = (text: string) => { const [y, m, d] = text.split('-').map(Number); return new Date(y, m - 1, d); };
 const longDay = (text: string) => parse(text).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
 
-/** Segunda-feira da primeira semana do mês de `month` (início da grade de seis semanas). */
+/** Domingo da primeira semana do mês de `month` (início da grade de seis semanas, como no calendário brasileiro). */
 function monthStart(month: Date): Date {
   const first = new Date(month.getFullYear(), month.getMonth(), 1);
-  return new Date(first.getFullYear(), first.getMonth(), 1 - ((first.getDay() + 6) % 7));
+  return new Date(first.getFullYear(), first.getMonth(), 1 - first.getDay());
 }
-/** Seis semanas (segunda a domingo) a partir de `start`. */
+/** Seis semanas (domingo a sábado) a partir de `start`. */
 function weeksFrom(start: Date): string[] {
   return Array.from({ length: 42 }, (_, i) => iso(new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)));
 }
@@ -54,7 +54,7 @@ function MaskedInput({ value, max, format, onValue, ...rest }: { value: string; 
 
 export default function AthenaCalendar({ onClose, onOpenDay }: { onClose: () => void; onOpenDay: (date: string) => void }) {
   const today = iso(new Date());
-  // A grade começa numa segunda e mostra seis semanas; a roda do mouse desce ou sobe uma semana.
+  // A grade começa num domingo e mostra seis semanas; a roda do mouse desce ou sobe uma semana.
   const [start, setStart] = useState(() => monthStart(new Date()));
   const [selected, setSelected] = useState(today);
   const [data, setData] = useState<Range>({ items: [], notes: [] });
