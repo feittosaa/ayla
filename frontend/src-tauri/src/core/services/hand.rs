@@ -98,8 +98,11 @@ impl hand::IrisOrigem for IrisDaAyla<'_> {
             conversation_id: file.conversation_id, project_id: file.project_id, message_id: file.message_id, creditos }))
     }
 
-    fn esquecer(&self, registro: &hand::IrisRegistro) -> Result<(), String> {
-        self.0.store.lock().map_err(|_| "Dados ocupados")?.delete_file(&registro.id).map_err(|_| "Não foi possível tirar da Iris")?;
+    fn esquecer(&self, registro: &hand::IrisRegistro, para: &std::path::Path) -> Result<(), String> {
+        // O registro fica, apontando para o novo lugar: o anexo da conversa continua abrindo e a
+        // Iris passa a mostrar só o arquivo do sistema (sem cópia nos dados da Ayla).
+        if !para.is_absolute() { return Err("Destino inválido".into()); }
+        self.0.store.lock().map_err(|_| "Dados ocupados")?.set_file_path(&registro.id, &para.to_string_lossy()).map_err(|_| "Não foi possível atualizar a Iris")?;
         let dir = self.0.root.join("files").join(&registro.id);
         let _ = fs::remove_file(dir.join("creditos.json"));
         let _ = fs::remove_dir(&dir);
@@ -113,6 +116,19 @@ impl hand::IrisOrigem for IrisDaAyla<'_> {
         let dir = self.0.root.join("files").join(&registro.id);
         let dest = dir.join(&name);
         if dest.exists() { return Err("Já existe na Iris".into()); }
+        // Registro que só mudou de lugar (ao mover): o arquivo volta e o registro aponta para cá de novo.
+        let still = self.0.store.lock().map_err(|_| "Dados ocupados")?.file(&registro.id).ok().flatten();
+        if let Some(file) = still {
+            fs::create_dir_all(&dir).map_err(|_| "Não foi possível devolver à Iris")?;
+            hand::move_path(de, &dest).map_err(|e| e.to_string())?;
+            let relative = format!("files/{}/{name}", registro.id);
+            if self.0.store.lock().map_err(|_| "Dados ocupados".to_string()).and_then(|db| db.set_file_path(&file.id, &relative).map_err(|_| "Não foi possível atualizar a Iris".to_string())).is_err() {
+                let _ = hand::move_path(&dest, de);
+                return Err("Não foi possível devolver à Iris".into());
+            }
+            if let Some(creditos) = &registro.creditos { let _ = fs::write(dir.join("creditos.json"), creditos); }
+            return Ok(());
+        }
         fs::create_dir_all(&dir).map_err(|_| "Não foi possível devolver à Iris")?;
         hand::move_path(de, &dest).map_err(|e| e.to_string())?;
         let back = || { let _ = hand::move_path(&dest, de); let _ = fs::remove_dir_all(&dir); };
@@ -172,6 +188,20 @@ fn aplicar_direto(state: &Core, home: &std::path::Path, plano: Vec<Passo>, titul
 /// roda direto; o resto vira cartão com Rodar.
 async fn comando(state: &Core, home: &std::path::Path, comando: &str, intro: &str) -> Result<(Value, String), String> {
     let folders = allowed(state)?;
+    // Arquivo guardado na Iris: vai pelo passo da Iris (o registro acompanha; dá para desfazer).
+    if let Some((ids, pasta)) = hand::mv_da_iris(comando, home, &state.root) {
+        let arquivos = {
+            let db = state.store.lock().map_err(|_| "Dados ocupados")?;
+            ids.iter().map(|id| db.file(id).ok().flatten().filter(|f| f.path == format!("files/{}/{}", f.id, f.name)).map(|f| (f.id, f.name))).collect::<Option<Vec<_>>>()
+        };
+        if let Some(arquivos) = arquivos {
+            let plano = hand::plan_from_iris(&arquivos, &pasta);
+            if hand::plano_direto(&plano, &folders) {
+                let titulo = format!("Iris → {}", pasta.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                return aplicar_direto(state, home, plano, &titulo, &folders);
+            }
+        }
+    }
     match hand::comando_direto(comando, &folders, home, &state.root) {
         Some(hand::Direto::Plano(plano)) => {
             let titulo = if plano.iter().all(|p| matches!(p, Passo::Pasta { .. })) { "Criar pasta" } else { "Mover" };
@@ -849,9 +879,11 @@ mod tests {
     fn iris_da_ayla_sai_do_registro_e_volta_ao_desfazer() {
         let root = std::env::temp_dir().join(format!("ayla-hand-iris-{}", store::id()));
         let core = Core::open(root.join("dados")).unwrap();
-        let png = b"\x89PNG\r\n\x1a\n0000000000";
-        let add = |name: &str| core.store_file(name, |dest| fs::write(dest, png).map(|_| png.len() as u64).map_err(|e| e.to_string()), None, true).unwrap();
+        let add = |name: &str| { let mut png = b"\x89PNG\r\n\x1a\n".to_vec(); png.extend_from_slice(name.as_bytes());
+            core.store_file(name, |dest| fs::write(dest, &png).map(|_| png.len() as u64).map_err(|e| e.to_string()), None, true).unwrap() };
         let (a, b) = (add("praia.png"), add("montanha.png"));
+        // Mesmo conteúdo de novo: o registro que já existe, sem outra cópia.
+        assert_eq!(add("praia.png").id, a.id);
         fs::write(core.root.join("files").join(&a.id).join("creditos.json"), r#"{"autor":"x"}"#).unwrap();
         let destino = root.join("Pictures/Wallpapers");
         fs::create_dir_all(&destino).unwrap();
@@ -860,7 +892,8 @@ mod tests {
         let feito = hand::apply(&plan, &[root.join("Pictures")], "Iris → Wallpapers", Some(&iris)).unwrap();
         assert!(feito.falhas.is_empty(), "{:?}", feito.falhas);
         assert!(destino.join("praia.png").is_file() && destino.join("montanha.png").is_file());
-        assert!(core.store.lock().unwrap().file(&a.id).unwrap().is_none(), "saiu do registro");
+        let movida = core.store.lock().unwrap().file(&a.id).unwrap().unwrap();
+        assert_eq!(movida.path, destino.join("praia.png").to_string_lossy(), "o registro aponta para a pasta do sistema");
         assert!(!core.root.join("files").join(&a.id).exists(), "e da pasta de dados, com os créditos");
         assert!(core.store.lock().unwrap().media_files().unwrap().is_empty(), "a Iris não mostra mais");
         let (voltaram, problemas) = hand::undo(&feito.lote, Some(&iris));

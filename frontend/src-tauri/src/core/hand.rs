@@ -288,8 +288,9 @@ pub struct IrisRegistro {
 pub trait IrisOrigem {
     /// Caminho do arquivo guardado e o registro dele.
     fn tirar(&self, id: &str) -> Result<(PathBuf, IrisRegistro), String>;
-    /// Depois de mover: o arquivo sai da Iris (registro e pasta dele nos dados da Ayla).
-    fn esquecer(&self, registro: &IrisRegistro) -> Result<(), String>;
+    /// Depois de mover para `para`: a cópia sai dos dados da Ayla e o registro passa a apontar
+    /// para o novo lugar (anexos continuam abrindo; a Iris o mostra como arquivo do sistema).
+    fn esquecer(&self, registro: &IrisRegistro, para: &Path) -> Result<(), String>;
     /// Desfazer: o arquivo em `de` volta para a Iris com o mesmo registro.
     fn devolver(&self, de: &Path, registro: &IrisRegistro) -> Result<(), String>;
 }
@@ -521,7 +522,7 @@ pub fn apply(plan: &[Passo], allowed: &[PathBuf], titulo: &str, iris: Option<&dy
                 if Path::new(para).exists() { return Err("o destino já existe".to_string()); }
                 let (from, registro) = iris.tirar(arquivo)?;
                 move_path(&from, Path::new(para)).map_err(|e| e.to_string())?;
-                if let Err(error) = iris.esquecer(&registro) {
+                if let Err(error) = iris.esquecer(&registro, Path::new(para)) {
                     // Sem atualizar o registro, o arquivo volta para não sumir da Iris.
                     let _ = move_path(Path::new(para), &from);
                     return Err(error);
@@ -657,6 +658,24 @@ fn caminho(arg: &str, home: &Path) -> Option<PathBuf> {
         else if arg.starts_with('~') { return None } else if Path::new(arg).is_absolute() { PathBuf::from(arg) } else { home.join(arg) };
     let path = PathBuf::from(path.to_string_lossy().trim_end_matches('/').to_string()).components().filter(|c| !matches!(c, Component::CurDir)).collect::<PathBuf>();
     (!path.components().any(|c| matches!(c, Component::ParentDir))).then_some(path)
+}
+
+/// `mv` de arquivos guardados na Iris (`<dados>/files/<id>/<nome>`) para uma pasta: os ids e a
+/// pasta, para virar passos da Iris (o registro acompanha e dá para desfazer) em vez de um `mv` cru.
+pub fn mv_da_iris(comando: &str, home: &Path, dados: &Path) -> Option<(Vec<String>, PathBuf)> {
+    let w = palavras(comando.trim())?;
+    if w[0] != "mv" { return None; }
+    let (opcoes, nomes): (Vec<&String>, Vec<&String>) = w[1..].iter().filter(|a| a.as_str() != "--").partition(|a| a.starts_with('-'));
+    if opcoes.iter().any(|o| !["-v", "-n"].contains(&o.as_str())) || nomes.len() < 2 { return None; }
+    let paths: Vec<PathBuf> = nomes.iter().map(|a| caminho(a, home)).collect::<Option<_>>()?;
+    let (destino, origens) = paths.split_last()?;
+    let files = dados.join("files");
+    let ids = origens.iter().map(|o| {
+        let rest = o.strip_prefix(&files).ok()?;
+        let parts: Vec<_> = rest.components().collect();
+        (parts.len() == 2).then(|| parts[0].as_os_str().to_string_lossy().into_owned())
+    }).collect::<Option<Vec<_>>>()?;
+    (destino.is_dir() && !destino.starts_with(dados)).then(|| (ids, destino.clone()))
 }
 
 /// Comando que roda sem pedir confirmação, ou `None` (pede, como antes). `dados`: pasta da Ayla.
@@ -1470,7 +1489,7 @@ mod tests {
             let name = format!("{id}.jpg");
             Ok((self.dados.join(id).join(&name), IrisRegistro { id: id.into(), name, kind: "image".into(), bytes: 1, created_at: 1, conversation_id: None, project_id: None, message_id: None, creditos: Some("{}".into()) }))
         }
-        fn esquecer(&self, registro: &IrisRegistro) -> Result<(), String> {
+        fn esquecer(&self, registro: &IrisRegistro, _para: &Path) -> Result<(), String> {
             self.registro.borrow_mut().retain(|r| r != &registro.id);
             fs::remove_dir_all(self.dados.join(&registro.id)).map_err(|e| e.to_string())
         }
@@ -1480,6 +1499,19 @@ mod tests {
             self.registro.borrow_mut().push(registro.id.clone());
             Ok(())
         }
+    }
+
+    #[test]
+    fn mv_de_arquivo_da_iris_vira_passo_da_iris() {
+        let root = temp("mv-iris");
+        let (home, dados) = (root.clone(), root.join(".local/share/ayla"));
+        fs::create_dir_all(home.join("Pictures/Wallpapers")).unwrap();
+        let arquivo = dados.join("files/abc/foto.jpg");
+        assert_eq!(mv_da_iris(&format!("mv '{}' ~/Pictures/Wallpapers/", arquivo.display()), &home, &dados), Some((vec!["abc".to_string()], home.join("Pictures/Wallpapers"))));
+        assert_eq!(mv_da_iris("mv ~/a.jpg ~/Pictures/Wallpapers", &home, &dados), None, "fora da Iris");
+        assert_eq!(mv_da_iris(&format!("mv {} ~/Pictures/nao-existe", arquivo.display()), &home, &dados), None, "destino precisa ser pasta");
+        assert_eq!(mv_da_iris(&format!("cp {} ~/Pictures/Wallpapers", arquivo.display()), &home, &dados), None);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

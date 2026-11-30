@@ -1004,6 +1004,15 @@ pub fn create_conversation(state: tauri::State<'_, Core>, project: Option<String
     Ok(json!(db.create_conversation(DEFAULT_TITLE, project.as_deref()).map_err(|_| "Falha ao criar conversa")?))
 }
 
+/// Marca a conversa como não lida (para voltar depois) ou como lida (ao abrir).
+#[tauri::command]
+pub fn conversation_unread(state: tauri::State<'_, Core>, id: String, unread: bool) -> Result<(), String> {
+    match state.store.lock().map_err(|_| "Dados ocupados")?.set_unread(&id, unread) {
+        Ok(true) => Ok(()),
+        _ => Err("Conversa não encontrada".into()),
+    }
+}
+
 /// Novo título escolhido pela pessoa.
 #[tauri::command]
 pub fn rename_conversation(state: tauri::State<'_, Core>, id: String, title: String) -> Result<(), String> {
@@ -2803,15 +2812,16 @@ fn search_client() -> Result<reqwest::Client, String> {
 }
 
 impl Core {
-    /// Termos de uma busca externa: pelo modelo local (português e inglês) ou, sem ele, pelas regras.
-    async fn search_terms(&self, prefs: &Preferences, request: Vec<Value>, rules: &str, token: &CancellationToken) -> (String, String) {
+    /// Termos de uma busca externa: pelo modelo local (português, inglês e até 3 variantes com
+    /// termos semelhantes, para achar mais) ou, sem ele, pelas regras (sem variantes).
+    async fn search_terms(&self, prefs: &Preferences, request: Vec<Value>, rules: &str, token: &CancellationToken) -> (String, String, Vec<String>) {
         let model = self.models().and_then(|m| models::choose(&m, Capability::Text, self.budget(prefs), prefs.context_tokens, None));
         if let Ok(model) = model {
             if let Ok(raw) = self.runtime.complete_json(&model, prefs, request, super::images::terms_schema(), token).await {
-                if let Some(terms) = super::images::parse_terms(&raw) { return terms; }
+                if let Some((pt, en)) = super::images::parse_terms(&raw) { let variants = super::images::parse_variants(&raw, &en); return (pt, en, variants); }
             }
         }
-        (rules.to_string(), rules.to_string())
+        (rules.to_string(), rules.to_string(), Vec::new())
     }
     fn image_keys(&self) -> super::images::Keys {
         super::images::Keys {
@@ -5326,7 +5336,8 @@ pub async fn chat(
                     Some(query)=>(super::images::refine_terms(query,&request.message),format!("Busca anterior: {query}\nPedido novo: {}",request.message)),
                     None=>(super::images::terms(&request.message),request.message.clone()),
                 };
-                let (pt,en)=state.search_terms(&prefs,super::images::terms_request(&asked,&rules),&rules,&token).await;
+                let (pt,en,variants)=state.search_terms(&prefs,super::images::terms_request(&asked,&rules),&rules,&token).await;
+                let queries:Vec<String>=std::iter::once(en.clone()).chain(variants).collect();
                 let _=events.send(json!({"type":"status","text":"Buscando imagens…"}));
                 let keys=state.image_keys();
                 // Fontes tiradas da barra de Bases não são consultadas.
@@ -5334,7 +5345,7 @@ pub async fn chat(
                 let missing=super::images::missing(&providers,&keys);
                 let usable:Vec<&'static str>=providers.iter().copied().filter(|p|!missing.contains(p)).collect();
                 let wanted=super::images::count(&request.message);
-                let (mut items,failed)=if usable.is_empty(){(Vec::new(),Vec::new())}else{super::images::search(&search_client()?,kind,&en,&keys,&usable).await};
+                let (mut items,failed)=if usable.is_empty(){(Vec::new(),Vec::new())}else{super::images::search_many(&search_client()?,kind,&queries,&keys,&usable).await};
                 if let Some(n)=wanted{items.truncate(n);}
                 let used:Vec<&str>=usable.iter().map(|p|super::images::label(p)).collect();
                 let link_list:Vec<(&'static str,String)>=super::images::links(&pt,&image_only).into_iter()
@@ -5347,7 +5358,7 @@ pub async fn chat(
                 }
                 let links:Vec<Value>=link_list.iter().map(|(name,url)|json!({"name":name,"url":url})).collect();
                 send_kept(&events,&extras,json!({"type":"images","query":pt,"kind":kind.id(),"items":items,"links":links}));
-                if !used.is_empty(){let _=events.send(json!({"type":"routing","text":format!("Busca externa: só os termos \"{en}\" foram enviados a {}",used.join(", "))}));}
+                if !used.is_empty(){let _=events.send(json!({"type":"routing","text":format!("Busca externa: só os termos {} foram enviados a {}",queries.iter().map(|q|format!("\"{q}\"")).collect::<Vec<_>>().join(", "),used.join(", "))}));}
                 let reply=super::images::reply(kind,&pt,&items,&missing,&failed,&link_list,!usable.is_empty(),wanted);
                 metric_model="imagens".into();first=Some(start.elapsed().as_millis() as u64);chunks+=1;partial.push_str(&reply);
                 let _=events.send(json!({"type":"token","text":reply}));
@@ -5359,11 +5370,11 @@ pub async fn chat(
                 // Sem escolha na barra, consulta só as fontes que continuam nela.
                 let academic_only=if academic_only.is_empty(){academic_apis.clone()}else{academic_only};
                 let rules=super::academic::terms(&request.message);
-                let (pt,en)=state.search_terms(&prefs,super::academic::terms_request(&request.message,&rules),&rules,&token).await;
+                let (pt,en,variants)=state.search_terms(&prefs,super::academic::terms_request(&request.message,&rules),&rules,&token).await;
                 let _=events.send(json!({"type":"status","text":"Buscando trabalhos acadêmicos…"}));
                 let apis:Vec<&str>=super::academic::SOURCES.iter().filter(|(id,_)|*id!="scholar"&&(academic_only.is_empty()||academic_only.iter().any(|o|o==id))).map(|(_,n)|*n).collect();
-                let (works,failed)=if apis.is_empty(){(Vec::new(),Vec::new())}else{super::academic::search(&search_client()?,&pt,&en,&academic_only).await};
-                if !apis.is_empty(){let _=events.send(json!({"type":"routing","text":format!("Busca externa: só os termos \"{pt}\" e \"{en}\" foram enviados a {}",apis.join(", "))}));}
+                let (works,failed)=if apis.is_empty(){(Vec::new(),Vec::new())}else{super::academic::search_many(&search_client()?,&pt,&en,&variants,&academic_only).await};
+                if !apis.is_empty(){let _=events.send(json!({"type":"routing","text":format!("Busca externa: só os termos \"{pt}\" e \"{en}\"{} foram enviados a {}",variants.iter().map(|v|format!(", \"{v}\"")).collect::<String>(),apis.join(", "))}));}
                 let mut listed:Vec<Value>=works.iter().enumerate().map(|(i,w)|json!({"id":format!("artigo:{i}"),"name":format!("[{}] {}{}",i+1,w.title.chars().take(90).collect::<String>(),w.year.map(|y|format!(" ({y})")).unwrap_or_default()),"pages":[],"url":w.url})).collect();
                 if scholar{listed.push(json!({"id":"scholar","name":"Continuar no Google Acadêmico","pages":[],"url":super::academic::scholar_url(&pt)}));}
                 send_kept(&events,&extras,json!({"type":"sources","files":listed}));
@@ -5626,7 +5637,7 @@ pub async fn chat(
             // Agenda (calendário da Athena): só em respostas neste computador, de ontem até 30 dias.
             if plan.agenda{
                 let items=state.store.lock().map_err(|_|"Dados ocupados")?.events().unwrap_or_default().into_iter()
-                    .map(|r|(r.text,reminders::from_unix(r.start),reminders::Repeat::parse(&r.repeat),r.all_day,r.alerts)).collect::<Vec<_>>();
+                    .map(reminders::AgendaItem::from).collect::<Vec<_>>();
                 system.push_str(&reminders::agenda_block(&items,reminders::now_local(),30));
                 let _=events.send(json!({"type":"routing","text":"Agenda da Athena consultada · resposta neste computador"}));
             }
@@ -5865,8 +5876,9 @@ impl Core {
         let project = db.conversation_project(&request.conversation).map_err(|_| "Conversa não encontrada")?;
         request.attachments.iter().map(|id| {
             let file = db.file(id).ok().flatten().ok_or("Um arquivo anexado não foi encontrado; anexe de novo")?;
-            if file.project_id != project || (file.message_id.is_some() && !request.reused_files) {
-                return Err("Este arquivo pertence a outro espaço ou já foi enviado".to_string());
+            // Um arquivo pode estar em várias mensagens (referência, sem cópia); só não atravessa projetos.
+            if file.project_id.is_some() && file.project_id != project {
+                return Err("Este arquivo pertence a outro projeto".to_string());
             }
             Ok(file)
         }).collect()
@@ -6006,14 +6018,24 @@ impl Core {
             let read = std::io::Read::read(&mut fs::File::open(&dest).map_err(|_| "Não foi possível ler o arquivo")?, &mut head).unwrap_or(0);
             let kind = files::kind_of(&name, &head[..read]).ok_or_else(|| format!("Formato não suportado: {name}. Use imagens, GIFs, PDFs, textos, áudios ou vídeos."))?;
             let sha = models::hash(&dest).map_err(|_| "Não foi possível ler o arquivo")?;
+            // Mesmo conteúdo já guardado (e ainda no lugar): usa o que existe, sem outra cópia.
+            let db = self.store.lock().map_err(|_| "Dados ocupados")?;
+            if let Ok(Some((existing, was_kept))) = db.file_by_sha(&sha) {
+                if existing.kind == kind && self.root.join(&existing.path).is_file() {
+                    if kept && !was_kept { let _ = db.mark_kept(&existing.id); }
+                    return Ok((existing, false));
+                }
+            }
+            drop(db);
             let info = FileInfo { id: id.clone(), name: name.clone(), kind, bytes: bytes as i64, created_at: store::now(), conversation_id: None, project_id: project, message_id: None, path: format!("files/{id}/{name}"), extracted: None };
             self.store.lock().map_err(|_| "Dados ocupados")?.insert_file(&info, &sha, kept).map_err(|_| "Não foi possível registrar o arquivo")?;
-            Ok(info)
+            Ok((info, true))
         })();
-        if result.is_err() {
+        // Erro ou conteúdo repetido: a cópia nova sai.
+        if !matches!(result, Ok((_, true))) {
             let _ = fs::remove_dir_all(&dir);
         }
-        result
+        result.map(|(info, _)| info)
     }
 }
 
@@ -6654,6 +6676,12 @@ pub struct CalendarItem {
     pub repeat_label: String,
     /// Antecedências dos avisos, em minutos (0 = na hora).
     pub alerts: Vec<i64>,
+    /// Último dia desta ocorrência (igual a `date` quando dura um dia só).
+    pub end_date: String,
+    /// Dias de cada ocorrência.
+    pub days: i64,
+    /// Período livre (folga, férias, descanso).
+    pub free: bool,
 }
 
 /// Calendário da Athena entre `from` e `to` (AAAA-MM-DD): eventos e lembretes, e os dias com nota
@@ -6671,11 +6699,15 @@ pub fn calendar_range(app: tauri::AppHandle, state: tauri::State<'_, Core>, from
     for item in list {
         let start = reminders::from_unix(item.start);
         let repeat = reminders::Repeat::parse(&item.repeat);
-        for when in reminders::occurrences(start, repeat, from, to) {
+        // Um período que começou antes de `from` e ainda continua também aparece.
+        for when in reminders::spanning(start, repeat, item.days, from, to) {
+            let last = when.date() + chrono::Duration::days(item.days - 1);
             items.push(CalendarItem {
                 id: item.id.clone(), text: item.text.clone(), date: when.format("%Y-%m-%d").to_string(),
                 time: (!item.all_day).then(|| when.format("%H:%M").to_string()), repeat: item.repeat.clone(), notify: item.notify,
-                past: when < now, start_date: start.format("%Y-%m-%d").to_string(), repeat_label: reminders::repeat_label(repeat, start).trim().to_string(), alerts: item.alerts.clone(),
+                past: if item.days > 1 { last < now.date() } else { when < now }, start_date: start.format("%Y-%m-%d").to_string(),
+                repeat_label: reminders::repeat_label(repeat, start).trim().to_string(), alerts: item.alerts.clone(),
+                end_date: last.format("%Y-%m-%d").to_string(), days: item.days, free: item.free,
             });
         }
     }
@@ -6690,16 +6722,26 @@ pub fn calendar_range(app: tauri::AppHandle, state: tauri::State<'_, Core>, from
 
 /// Cria (sem `id`) ou edita um item do calendário. Com avisos, é um lembrete: cada aviso é uma
 /// antecedência em minutos (0 = na hora; no dia todo, contada das 9h), em cada repetição. Editar vale
-/// para a série inteira.
+/// para a série inteira. Com `end_date` depois de `date`, é um período de dia todo (até 366 dias);
+/// `free` marca folga, férias ou descanso.
 #[tauri::command]
-pub fn calendar_save(app: tauri::AppHandle, state: tauri::State<'_, Core>, id: Option<String>, text: String, date: String, time: Option<String>, repeat: String, alerts: Vec<i64>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+pub fn calendar_save(app: tauri::AppHandle, state: tauri::State<'_, Core>, id: Option<String>, text: String, date: String, end_date: Option<String>, time: Option<String>, repeat: String, alerts: Vec<i64>, free: Option<bool>) -> Result<(), String> {
     use tauri::Emitter;
     let text = text.trim();
     if text.is_empty() || text.chars().count() > 200 {
         return Err("Escreva o que é (até 200 caracteres)".into());
     }
     let date = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|_| "Data inválida")?;
-    let all_day = time.as_deref().is_none_or(str::is_empty);
+    let days = match end_date.as_deref().filter(|e| !e.is_empty()) {
+        Some(end) => (chrono::NaiveDate::parse_from_str(end, "%Y-%m-%d").map_err(|_| "Data final inválida")? - date).num_days() + 1,
+        None => 1,
+    };
+    if !(1..=366).contains(&days) {
+        return Err("O último dia precisa ser o primeiro ou depois dele (até 366 dias)".into());
+    }
+    // Vários dias: sempre dia todo.
+    let all_day = days > 1 || time.as_deref().is_none_or(str::is_empty);
     let clock = if all_day { chrono::NaiveTime::from_hms_opt(9, 0, 0) } else { chrono::NaiveTime::parse_from_str(time.as_deref().unwrap_or_default(), "%H:%M").ok() }
         .ok_or("Hora inválida")?;
     let kind = reminders::Repeat::parse(&repeat);
@@ -6722,7 +6764,7 @@ pub fn calendar_save(app: tauri::AppHandle, state: tauri::State<'_, Core>, id: O
     let item = store::Reminder {
         id: id.unwrap_or_else(store::id), text: text.to_string(), due: reminders::to_unix(next.unwrap_or(start)), repeat: kind.as_str().into(),
         conversation_id: previous.and_then(|p| p.conversation_id), start: reminders::to_unix(start), all_day, notify: !alerts.is_empty(),
-        fired: !alerts.is_empty() && next.is_none(), alerts,
+        fired: !alerts.is_empty() && next.is_none(), alerts, days, free: free.unwrap_or(false),
     };
     db.save_event(&item).map_err(|_| "Não foi possível guardar no calendário")?;
     let _ = app.emit("reminders-updated", ());
@@ -7369,7 +7411,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ayla-iris-{}", store::id()));
         let core = Core::open(root.clone()).unwrap();
         let png = b"\x89PNG\r\n\x1a\n0000000000";
-        let add = |name: &str, bytes: &'static [u8], kept: bool| core.store_file(name, |dest| fs::write(dest, bytes).map(|_| bytes.len() as u64).map_err(|e| e.to_string()), None, kept).unwrap();
+        // Conteúdo diferente em cada um (o mesmo conteúdo vira um registro só).
+        let add = |name: &str, bytes: &'static [u8], kept: bool| { let mut data = bytes.to_vec(); data.extend_from_slice(name.as_bytes());
+            core.store_file(name, |dest| fs::write(dest, &data).map(|_| data.len() as u64).map_err(|e| e.to_string()), None, kept).unwrap() };
         let sent = add("foto.png", png, false);
         let generated = add("imagem-1.png", png, false);
         let manual = add("contrato.pdf", b"%PDF-1.4 x", true);
@@ -7516,8 +7560,8 @@ mod tests {
         let folder = athena::mkdir(&project_dir, "", "Mapas").unwrap();
         let png = b"\x89PNG\r\n\x1a\n0000000000";
         fs::write(project_dir.join(&folder).join("mapa.png"), png).unwrap();
-        let add = |name: &str, project, kept| core.store_file(name, |dest|
-            fs::write(dest, png).map(|_| png.len() as u64).map_err(|e| e.to_string()), project, kept).unwrap();
+        let add = |name: &str, project, kept| { let mut data = png.to_vec(); data.extend_from_slice(name.as_bytes());
+            core.store_file(name, |dest| fs::write(dest, &data).map(|_| data.len() as u64).map_err(|e| e.to_string()), project, kept).unwrap() };
         // A conversa define o projeto mesmo quando o anexo foi preparado sem essa associação.
         let sent = add("chat.png", None, false);
         let second_file = add("outro.png", Some(second.id.clone()), true);

@@ -14,7 +14,7 @@ export default function ImageResults({ results, project, onError, onAsk }: { res
   const [index, setIndex] = useState<number | null>(null);
   // Miniatura que não carrega mais (as do Pixabay valem 24 h): fica o aviso e "Abrir no site".
   const [broken, setBroken] = useState<Record<string, boolean>>({});
-  const [saved, setSaved] = useState<Record<string, FileInfo>>({}); const [ask, setAsk] = useState(''); const [used, setUsed] = useState<Record<string, boolean>>({}); const [saving, setSaving] = useState<string | null>(null);
+  const [saved, setSaved] = useState<Record<string, FileInfo>>({}); const [ask, setAsk] = useState(''); const [saving, setSaving] = useState<string | null>(null);
   const items = results.items.filter(item => safe(item.thumb));
   const open = index !== null ? items[index] ?? null : null;
   const step = (delta: number) => setIndex(i => i === null ? i : (i + delta + items.length) % items.length);
@@ -34,10 +34,10 @@ export default function ImageResults({ results, project, onError, onAsk }: { res
     // `step` só usa o tamanho da lista.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index, items.length]);
-  /** `again`: a cópia salva já foi enviada num pedido (um arquivo vai numa mensagem só): baixa outra. */
-  async function save(item: ImageItem, again = false): Promise<FileInfo | null> {
+  /** A imagem salva uma vez serve para todos os pedidos: a mensagem só aponta para ela (sem cópia). */
+  async function save(item: ImageItem): Promise<FileInfo | null> {
     const key = `${item.provider}:${item.id}`;
-    if (saved[key] && !again) return saved[key];
+    if (saved[key]) return saved[key];
     setSaving(key);
     try { const file = await native<FileInfo>('image_save', { item, project }); setSaved(prev => ({ ...prev, [key]: file })); return file; }
     catch (e) { onError(errorText(e)); return null; } finally { setSaving(null); }
@@ -45,10 +45,8 @@ export default function ImageResults({ results, project, onError, onAsk }: { res
   async function submit(item: ImageItem) {
     const text = ask.trim();
     if (!text || !onAsk || saving) return;
-    const key = `${item.provider}:${item.id}`;
-    const file = await save(item, Boolean(used[key]));
+    const file = await save(item);
     if (!file) return;
-    setUsed(prev => ({ ...prev, [key]: true }));
     setAsk(''); setIndex(null); onAsk(file, text);
   }
   const credit = (item: ImageItem) => `${item.author ? `${item.author} · ` : ''}${PROVIDER[item.provider] ?? item.provider}`;

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import Confirm from './Confirm';
+import { useContextMenu, type MenuItem } from './useContextMenu';
 import AthenaNote, { AttachmentView, type Note, type Tab } from './AthenaNote';
 import { CalendarIcon, ChevronRightIcon, FileIcon, FolderIcon, ImageIcon, VideoIcon, CloseIcon, ColumnsIcon, ExpandIcon, EyeIcon, GitIcon, ImportIcon, LockIcon, PencilIcon, UnlockIcon, PinIcon, PlusIcon, PushIcon, RefreshIcon, SidebarIcon, TrashIcon } from './Icons';
 import { errorText, native } from '../services/Desktop';
@@ -223,6 +224,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
   const [statuses, setStatuses] = useState(['', '']); const [confirming, setConfirming] = useState<number | null>(null);
   /** Nota a apagar pela lixeira da barra lateral, à espera da confirmação no modal. */
   const [trashing, setTrashing] = useState<{ root: string; path: string; title: string } | null>(null);
+  const menu = useContextMenu();
   const [selected, setSelected] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchNotice, setBatchNotice] = useState('');
@@ -998,24 +1000,58 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
       <button className="icon-button tiny" title="Tirar a proteção" aria-label={`Tirar a proteção de ${label}`} onClick={stop(() => setLockDialog({ mode: 'unprotect', root, path, file: guard.file }))}><UnlockIcon size={13} /></button>
     </>;
   }
-  /** Mostra o item no explorador de arquivos do sistema (fora dos protegidos com senha, cifrados no disco). */
-  function revealButton(root: string, path: string, label: string, tree = true): ReactNode {
-    if (lockOf(root, path)) return null;
-    return <button className={tree ? 'icon-button tiny tree-trash tree-reveal' : 'icon-button tiny'} title="Mostrar no explorador de arquivos" aria-label={`Mostrar ${label} no explorador de arquivos`}
-      onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); void native('athena_reveal', { root, path }).catch(err => setError(errorText(err))); }}><FolderIcon size={13} /></button>;
-  }
   function tools(root: string, folder: string): ReactNode {
-    const start = (kind: Adding['kind']) => (e: { stopPropagation: () => void }) => { e.stopPropagation(); setFocus(root); setAdding({ root, folder, kind }); setName(''); setExpanded(prev => [...new Set([...prev, `${root}|${folder}`])]); };
     return <span className="tree-tools">
       <button className="icon-button tiny" title="Nova nota aqui" aria-label="Nova nota aqui" onClick={e => { e.stopPropagation(); setFocus(root); setExpanded(prev => [...new Set([...prev, `${root}|${folder}`])]); void newNote(root, folder); }}><PlusIcon size={14} /></button>
-      <button className="icon-button tiny" title="Nova pasta aqui" aria-label="Nova pasta aqui" onClick={start('folder')}>⊞</button>
-      <button className="icon-button tiny" title="Importar notas, imagens, PDFs e vídeos para cá" aria-label="Importar para cá" onClick={e => { e.stopPropagation(); setFocus(root); setImporting({ root, folder }); }}><ImportIcon size={13} /></button>
-      {folder && <Confirm className="icon-button tiny" title="Apagar a pasta (vai para a lixeira do cofre)" ariaLabel={`Apagar a pasta ${folder}`} question={`Apagar a pasta "${folder.slice(folder.lastIndexOf('/') + 1)}" e tudo o que tem dentro? Ela vai para a lixeira (.trash) da raiz.`} confirm="Apagar" onConfirm={() => void removeFolder(root, folder)}><TrashIcon size={13} /></Confirm>}
-      {folder && <button className="icon-button tiny" title="Renomear ou mover a pasta" aria-label="Renomear ou mover a pasta" onClick={e => { e.stopPropagation(); setFolderEdit({ root, path: folder, name: folder.slice(folder.lastIndexOf('/') + 1) }); }}>✎</button>}
-      {folder && revealButton(root, folder, folder.slice(folder.lastIndexOf('/') + 1), false)}
-      {folder && lockTools(root, folder, lockOf(root, folder))}
     </span>;
   }
+  // Clique direito na árvore: as mesmas ações dos botões que aparecem ao passar o mouse.
+  const revealItem = (root: string, path: string): MenuItem[] => lockOf(root, path) ? [] : [{ label: 'Mostrar no explorador de arquivos', icon: <FolderIcon size={15} />, onSelect: () => void native('athena_reveal', { root, path }).catch(err => setError(errorText(err))) }];
+  /** Senha da pasta: proteger; já protegida e aberta, bloquear, trocar a senha ou tirar a proteção. */
+  const senha = (root: string, path: string): MenuItem[] => {
+    if (!path) return [];
+    const guard = lockOf(root, path);
+    if (!guard) return [{ label: 'Proteger com senha', icon: <LockIcon size={15} />, onSelect: () => setLockDialog({ mode: 'protect', root, path, file: false }) }];
+    if (guard.path !== path || !guard.unlocked) return [];
+    return [
+      { label: 'Bloquear agora', icon: <LockIcon size={15} />, onSelect: () => void lockItem(root, path) },
+      { label: 'Trocar a senha', onSelect: () => setLockDialog({ mode: 'password', root, path, file: guard.file }) },
+      { label: 'Tirar a proteção', icon: <UnlockIcon size={15} />, onSelect: () => setLockDialog({ mode: 'unprotect', root, path, file: guard.file }) },
+    ];
+  };
+  const noteMenu = (root: Root, item: { path: string; title: string }) => menu.open(() => [
+    { label: 'Abrir', icon: <FileIcon size={15} />, onSelect: () => open(root.id, item.path, { newTab: false }) },
+    { label: 'Abrir em nova aba', onSelect: () => open(root.id, item.path, { newTab: true }) },
+    'separator',
+    ...(root.kind === 'ayla' ? [{ label: pinnedNotes.includes(item.path) ? 'Desafixar' : 'Fixar no topo', icon: <PinIcon size={15} />, onSelect: () => togglePinned(item.path) }] : []),
+    ...(lockOf(root.id, item.path) ? [] : [{ label: 'Proteger com senha', icon: <LockIcon size={15} />, onSelect: () => setLockDialog({ mode: 'protect', root: root.id, path: item.path, file: true }) }]),
+    ...revealItem(root.id, item.path),
+    'separator',
+    { label: 'Apagar nota…', icon: <TrashIcon size={15} />, danger: true, onSelect: () => setTrashing({ root: root.id, path: item.path, title: item.title }) },
+  ], `Opções de ${item.title}`);
+  const fileMenu = (root: string, item: { path: string; title: string }) => menu.open(() => [
+    { label: 'Abrir', icon: <FileIcon size={15} />, onSelect: () => open(root, item.path, { newTab: false }) },
+    { label: 'Abrir em nova aba', onSelect: () => open(root, item.path, { newTab: true }) },
+    'separator',
+    { label: 'Renomear', icon: <PencilIcon size={15} />, onSelect: () => setFileEdit({ root, path: item.path, name: item.title.replace(/\.[^.]+$/, '') }) },
+    ...(/\.txt$/i.test(item.path) && !lockOf(root, item.path) ? [{ label: 'Proteger com senha', icon: <LockIcon size={15} />, onSelect: () => setLockDialog({ mode: 'protect', root, path: item.path, file: true }) }] : []),
+    ...revealItem(root, item.path),
+  ], `Opções de ${item.title}`);
+  const folderMenu = (root: Root, folder: string, label: string) => menu.open(() => {
+    const here = () => { setFocus(root.id); setExpanded(prev => [...new Set([...prev, `${root.id}|${folder}`])]); };
+    const name = folder.slice(folder.lastIndexOf('/') + 1);
+    return [
+      { label: 'Nova nota aqui', icon: <PlusIcon size={15} />, onSelect: () => { here(); void newNote(root.id, folder); } },
+      { label: 'Nova pasta aqui', onSelect: () => { here(); setAdding({ root: root.id, folder, kind: 'folder' }); setName(''); } },
+      { label: 'Importar para cá', icon: <ImportIcon size={15} />, onSelect: () => { setFocus(root.id); setImporting({ root: root.id, folder }); } },
+      ...(folder ? ['separator' as const, { label: 'Renomear ou mover', icon: <PencilIcon size={15} />, onSelect: () => setFolderEdit({ root: root.id, path: folder, name }) }] : []),
+      ...(folder && root.kind === 'ayla' ? [{ label: pinnedFolders.includes(folder) ? 'Desafixar a pasta' : 'Fixar a pasta no topo', icon: <PinIcon size={15} />, onSelect: () => togglePinnedFolder(folder) }] : []),
+      ...revealItem(root.id, folder),
+      ...senha(root.id, folder),
+      ...(folder ? ['separator' as const, { label: 'Apagar a pasta…', icon: <TrashIcon size={15} />, danger: true, confirm: `Apagar a pasta "${name}" e tudo o que tem dentro? Ela vai para a lixeira (.trash) da raiz.`, confirmLabel: 'Apagar', onSelect: () => void removeFolder(root.id, folder) }] : []),
+    ];
+  }, `Opções de ${label}`);
+
   function folderNode(root: Root, folder: Folder, depth: number): ReactNode {
     const key = `${root.id}|${folder.path}`;
     const lock = folder.path ? root.protected?.find(l => l.folder === folder.path) : undefined;
@@ -1035,7 +1071,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
         ? <form className="tree-add" style={{ paddingLeft: 4 + depth * 14 }} onSubmit={e => void renameFolder(e)}>
             <input autoFocus value={folderEdit.name} maxLength={200} title="Novo nome, ou caminho (ex.: Jogos/RPG) para mover" onChange={e => setFolderEdit({ ...folderEdit, name: e.target.value })} onKeyDown={e => { if (e.key === 'Escape') setFolderEdit(null); }} />
           </form>
-        : <div className={`tree-row folder${selected.includes(folderKey({ root: root.id, path: folder.path })) ? ' checked' : ''}${root.kind === 'ayla' && pinnedFolders.includes(folder.path) ? ' pinned' : ''}`} style={{ paddingLeft: 4 + depth * 14 }} onPointerDown={startNoteDrag({ kind: 'folder', root: root.id, path: folder.path, label: folder.name })} onClick={() => { setFocus(root.id); toggle(key); }} role="treeitem" aria-expanded={shown} aria-selected={selected.includes(folderKey({ root: root.id, path: folder.path }))}>
+        : <div onContextMenu={folderMenu(root, folder.path, folder.name)} className={`tree-row folder${selected.includes(folderKey({ root: root.id, path: folder.path })) ? ' checked' : ''}${root.kind === 'ayla' && pinnedFolders.includes(folder.path) ? ' pinned' : ''}`} style={{ paddingLeft: 4 + depth * 14 }} onPointerDown={startNoteDrag({ kind: 'folder', root: root.id, path: folder.path, label: folder.name })} onClick={() => { setFocus(root.id); toggle(key); }} role="treeitem" aria-expanded={shown} aria-selected={selected.includes(folderKey({ root: root.id, path: folder.path }))}>
             <span className={shown ? 'tree-caret open' : 'tree-caret'}><ChevronRightIcon size={13} /></span><span className="tree-name">{folder.name}</span>{lock && <span className="tree-lock" title="Pasta protegida, aberta"><UnlockIcon size={12} /></span>}{tools(root.id, folder.path)}{root.kind === 'ayla' && pinButton(folder.name, pinnedFolders.includes(folder.path), () => togglePinnedFolder(folder.path))}{selectDot(root.id, folder.path, folder.name, true)}
           </div>)}
       {shown && <>
@@ -1046,11 +1082,8 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
             ? <form key={item.path} className="tree-add" style={{ paddingLeft: 20 + inner * 14 }} onSubmit={e => void renameFile(e)}>
                 <input autoFocus value={fileEdit.name} maxLength={200} aria-label={`Novo nome de ${item.title}`} title={`Novo nome (a extensão .${item.title.slice(item.title.lastIndexOf('.') + 1)} fica)`} onFocus={e => e.currentTarget.select()} onChange={e => setFileEdit({ ...fileEdit, name: e.target.value })} onBlur={e => void renameFile(e)} onKeyDown={e => { if (e.key === 'Escape') setFileEdit(null); }} />
               </form>
-            : <div key={item.path} role="treeitem" className={`tree-row note file${isSelected(root.id, item.path) ? ' checked' : ''}`} aria-selected={/\.txt$/i.test(item.path) ? isSelected(root.id, item.path) : undefined} aria-current={activeTab && same(activeTab, root.id, item.path) ? 'page' : undefined} style={{ paddingLeft: 20 + inner * 14 }} title={`${item.path}\nClique para abrir; arraste para uma pasta para mover`} onPointerDown={startNoteDrag({ kind: 'file', root: root.id, path: item.path, label: item.title })} onClick={openFromTree(root.id, item.path)} onAuxClick={openFromTree(root.id, item.path)}>
+            : <div key={item.path} role="treeitem" onContextMenu={fileMenu(root.id, item)} className={`tree-row note file${isSelected(root.id, item.path) ? ' checked' : ''}`} aria-selected={/\.txt$/i.test(item.path) ? isSelected(root.id, item.path) : undefined} aria-current={activeTab && same(activeTab, root.id, item.path) ? 'page' : undefined} style={{ paddingLeft: 20 + inner * 14 }} title={`${item.path}\nClique para abrir; arraste para uma pasta para mover`} onPointerDown={startNoteDrag({ kind: 'file', root: root.id, path: item.path, label: item.title })} onClick={openFromTree(root.id, item.path)} onAuxClick={openFromTree(root.id, item.path)}>
               <span className="tree-file-icon">{/\.(pdf|txt)$/i.test(item.path) ? <FileIcon size={13} /> : VIDEO.test(item.path) ? <VideoIcon size={13} /> : <ImageIcon size={13} />}</span><span className="tree-name">{item.title.replace(/\.[^.]+$/, '')}</span><small>{item.title.slice(item.title.lastIndexOf('.') + 1).toUpperCase()}</small>
-              {revealButton(root.id, item.path, item.title)}
-              {/\.txt$/i.test(item.path) && !lockOf(root.id, item.path) && <button className="icon-button tiny tree-trash tree-protect" title="Proteger com senha" aria-label={`Proteger ${item.title} com senha`} onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); setLockDialog({ mode: 'protect', root: root.id, path: item.path, file: true }); }}><LockIcon size={13} /></button>}
-              <button className="icon-button tiny tree-trash tree-rename" title="Renomear" aria-label={`Renomear ${item.title}`} onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); setFileEdit({ root: root.id, path: item.path, name: item.title.replace(/\.[^.]+$/, '') }); }}><PencilIcon size={13} /></button>
               {selectDot(root.id, item.path, item.title)}
             </div>
           : noteRow(root, item, inner))}
@@ -1085,11 +1118,8 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
   }
   /** Linha de uma nota na árvore (também usada pelas fixadas no topo da Athena). */
   function noteRow(root: Root, item: { path: string; title: string }, inner: number, pinned = false): ReactNode {
-    return <div key={item.path} role="treeitem" className={`tree-row note${isSelected(root.id, item.path) ? ' checked' : ''}${pinned ? ' pinned' : ''}`} aria-selected={isSelected(root.id, item.path)} aria-current={activeTab && same(activeTab, root.id, item.path) ? 'page' : undefined} style={{ paddingLeft: 20 + inner * 14 }} title={`${item.path}\nCtrl+clique ou botão do meio: abrir em nova aba. Arraste para uma pasta (mover) ou para a tela (abrir ao lado)`} onPointerDown={startNoteDrag({ kind: 'note', root: root.id, path: item.path, label: item.title })} onClick={openFromTree(root.id, item.path)} onAuxClick={openFromTree(root.id, item.path)}>
+    return <div key={item.path} role="treeitem" onContextMenu={noteMenu(root, item)} className={`tree-row note${isSelected(root.id, item.path) ? ' checked' : ''}${pinned ? ' pinned' : ''}`} aria-selected={isSelected(root.id, item.path)} aria-current={activeTab && same(activeTab, root.id, item.path) ? 'page' : undefined} style={{ paddingLeft: 20 + inner * 14 }} title={`${item.path}\nCtrl+clique ou botão do meio: abrir em nova aba. Arraste para uma pasta (mover) ou para a tela (abrir ao lado)`} onPointerDown={startNoteDrag({ kind: 'note', root: root.id, path: item.path, label: item.title })} onClick={openFromTree(root.id, item.path)} onAuxClick={openFromTree(root.id, item.path)}>
           <span className="tree-name">{item.title}</span>
-          {revealButton(root.id, item.path, item.title)}
-          {!lockOf(root.id, item.path) && <button className="icon-button tiny tree-trash tree-protect" title="Proteger com senha" aria-label={`Proteger ${item.title} com senha`} onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); setLockDialog({ mode: 'protect', root: root.id, path: item.path, file: true }); }}><LockIcon size={13} /></button>}
-          <button className="icon-button tiny tree-trash" title="Apagar nota" aria-label={`Apagar a nota ${item.title}`} onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); setTrashing({ root: root.id, path: item.path, title: item.title }); }}><TrashIcon size={13} /></button>
           {root.kind === 'ayla' && pinButton(item.title, pinned, () => togglePinned(item.path))}
           {selectDot(root.id, item.path, item.title)}
         </div>;
@@ -1098,7 +1128,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
     const key = `${root.id}|`;
     const shown = expanded.includes(key);
     return <div key={root.id} className={dropping(root.id, '') ? 'tree-root tree-drop drop-target' : 'tree-root tree-drop'} data-drop={root.available ? 'folder' : undefined} data-root={root.id} data-path="">
-      <div className={focus === root.id ? 'tree-row root focused' : 'tree-row root'} onClick={() => { if (!root.available) return; if (!shown) setFocus(root.id); toggle(key); }} role="treeitem" aria-expanded={shown} title={focus === root.id ? `${root.path}\nEm foco: novas notas e a nota de hoje vão para cá` : root.path}>
+      <div className={focus === root.id ? 'tree-row root focused' : 'tree-row root'} onContextMenu={root.available ? folderMenu(root, '', root.name) : undefined} onClick={() => { if (!root.available) return; if (!shown) setFocus(root.id); toggle(key); }} role="treeitem" aria-expanded={shown} title={focus === root.id ? `${root.path}\nEm foco: novas notas e a nota de hoje vão para cá` : root.path}>
         <span className={shown ? 'tree-caret open' : 'tree-caret'}><ChevronRightIcon size={13} /></span>
         <span className="tree-name">{root.name}</span>
         {!root.available && <small>indisponível</small>}
@@ -1249,6 +1279,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
 
   const sections: Root['kind'][] = ['ayla', 'project', 'vault'];
   return <div className={['chat-layout athena', drag ? 'dragging' : '', resizing ? 'resizing' : ''].join(' ')} onClickCapture={e => { if (swallow.current) { e.stopPropagation(); e.preventDefault(); } }}>
+    {menu.element}
     {drag && <div className="drag-ghost" style={{ left: drag.x + 14, top: drag.y + 10 }}>{drag.item.kind === 'folder' ? '📁 ' : ''}{drag.item.label}{drag.drop?.kind === 'folder' && <small> → {drag.drop.path ? drag.drop.path.slice(drag.drop.path.lastIndexOf('/') + 1) : rootOf(drag.drop.root)?.name}</small>}</div>}
     {sidebar && <aside className="sidebar organ-sidebar athena-sidebar" aria-label="Notas da Athena" style={{ flexBasis: layout.left, width: layout.left }}>
       <div className="brand"><BrandMark name="athena" size={26} /><span className="brand-name">Athena</span><button className="icon-button organ-hide" data-tip="Esconder a barra lateral" aria-label="Esconder a barra lateral" onClick={() => setSidebar(false)}><SidebarIcon size={18} /></button></div>

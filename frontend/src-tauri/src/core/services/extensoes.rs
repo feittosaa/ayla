@@ -37,6 +37,18 @@ impl Acesso<'_> {
         match chave { Some(chave) => self.core.vault_set(conta, chave, true), None => self.core.vault_delete(conta) }
     }
     pub fn cliente(&self) -> Result<reqwest::Client, String> { search_client() }
+    /// Termos semelhantes ao pedido (até 3, em inglês), pelo modelo local; sem ele, nenhum.
+    pub async fn variantes(&self, pedido: &str, termos: &str) -> Vec<String> {
+        let Ok(prefs) = self.core.prefs() else { return Vec::new() };
+        let token = CancellationToken::new();
+        let (_, en, variants) = self.core.search_terms(&prefs, crate::core::images::terms_request(pedido, termos), termos, &token).await;
+        let mut out: Vec<String> = Vec::new();
+        for v in std::iter::once(en).chain(variants) {
+            if !v.trim().is_empty() && !v.eq_ignore_ascii_case(termos) && !out.iter().any(|o| o.eq_ignore_ascii_case(&v)) { out.push(v); }
+        }
+        out.truncate(3);
+        out
+    }
 }
 
 /// O pedido fica neste computador em qualquer modo (o Automático não pergunta).

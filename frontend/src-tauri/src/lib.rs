@@ -345,6 +345,7 @@ pub fn run() {
             core::services::setup_start,
             core::services::transcribe_preview,
             core::services::rename_conversation,
+            core::services::conversation_unread,
             core::services::delete_conversation,
             core::services::projects,
             core::services::pick_files,
