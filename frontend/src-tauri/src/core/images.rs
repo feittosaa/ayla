@@ -37,6 +37,10 @@ fn has(text: &str, terms: &[&str]) -> bool {
 
 /// Pedido explícito de busca de imagens.
 pub fn request(message: &str) -> Option<Kind> {
+    // "Baixa os vídeos das abas abertas no meu Zen": é do Hand (abas do navegador), não busca de imagens.
+    if super::hand::pede_mover_esses(message).is_some() || super::hand::pedido(message).is_some_and(|p| matches!(p, super::hand::Pedido::AbasBaixar { .. })) {
+        return None;
+    }
     let text = fold(message);
     if !has(&text, NOUNS) || has(&text, CREATE) {
         return None;
@@ -490,6 +494,8 @@ mod tests {
         assert_eq!(request("me manda umas fotos de praia"), Some(Kind::Reference));
         assert_eq!(request("3 imagens de gato preto"), Some(Kind::Reference), "quantidade também indica pedido");
         assert_eq!(request("como troco o wallpaper do hyprland?"), None);
+        assert_eq!(request("baixa todos os videos de wallpaper abertos no site desktophut em todas as abas abertas no meu zen"), None, "abas do navegador são do Hand");
+        assert_eq!(request("passa esses wallpapers pra pasta Wallpapers/animated"), None, "mover o que acabou de ser baixado é do Hand");
         assert_eq!(terms("procura pra mim uns 5 wallpapers legais de one piece"), "one piece");
         assert_eq!(count("procura pra mim uns 5 wallpapers legais de one piece"), Some(5));
         assert_eq!(count("me mostra três fotos de praia"), Some(3));

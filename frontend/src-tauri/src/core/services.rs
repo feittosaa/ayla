@@ -5297,7 +5297,7 @@ pub async fn chat(
         }
         // Extensões locais (`extensoes`): atendidas sempre neste computador, em qualquer modo; a
         // resposta fica com a origem `privado` (fora da nuvem e das memórias).
-        if !project_context && request.attachments.is_empty() {
+        if !project_context && request.attachments.is_empty() && !request.hand {
             let status = |text: &str| { let _ = events.send(json!({"type":"status","text":text})); };
             if let Some(resposta) = extensoes::atender(&state, &request.message, &status).await {
                 origin = Some(extensoes::ORIGEM);
@@ -5314,7 +5314,7 @@ pub async fn chat(
         // Buscas externas (imagens e trabalhos acadêmicos): só num pedido explícito, nunca num pedido
         // sensível, e só os termos saem do computador.
         let mut academic:Option<(Vec<super::academic::Work>,String,bool)>=None;
-        if request.attachments.is_empty()&&request.sensitivity!=Sensitivity::Sensitive&&!super::policy::suspect_content(&request.message){
+        if request.attachments.is_empty()&&!request.hand&&request.sensitivity!=Sensitivity::Sensitive&&!super::policy::suspect_content(&request.message){
             // Fontes escolhidas na barra: "imagens:<fonte>" e "academico:<fonte>".
             let picked=|prefix:&str|->Vec<String>{request.bases.iter().filter_map(|b|b.strip_prefix(prefix).map(str::to_string)).collect()};
             let (image_only,academic_only)=(picked("imagens:"),picked("academico:"));
