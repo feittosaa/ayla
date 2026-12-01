@@ -1,6 +1,7 @@
 //! Comandos do Hand (página do órgão e conversa): os serviços de `core::hand` com as pastas
 //! liberadas, o histórico e os dados da Ayla fora da busca.
 use super::*;
+use crate::core::hand_abas;
 use crate::core::hand::{self, Busca, Captura, Lote, Passo, Tipo};
 
 fn allowed(state: &Core) -> Result<Vec<PathBuf>, String> {
@@ -98,8 +99,11 @@ impl hand::IrisOrigem for IrisDaAyla<'_> {
             conversation_id: file.conversation_id, project_id: file.project_id, message_id: file.message_id, creditos }))
     }
 
-    fn esquecer(&self, registro: &hand::IrisRegistro) -> Result<(), String> {
-        self.0.store.lock().map_err(|_| "Dados ocupados")?.delete_file(&registro.id).map_err(|_| "Não foi possível tirar da Iris")?;
+    fn esquecer(&self, registro: &hand::IrisRegistro, para: &std::path::Path) -> Result<(), String> {
+        // O registro fica, apontando para o novo lugar: o anexo da conversa continua abrindo e a
+        // Iris passa a mostrar só o arquivo do sistema (sem cópia nos dados da Ayla).
+        if !para.is_absolute() { return Err("Destino inválido".into()); }
+        self.0.store.lock().map_err(|_| "Dados ocupados")?.set_file_path(&registro.id, &para.to_string_lossy()).map_err(|_| "Não foi possível atualizar a Iris")?;
         let dir = self.0.root.join("files").join(&registro.id);
         let _ = fs::remove_file(dir.join("creditos.json"));
         let _ = fs::remove_dir(&dir);
@@ -113,6 +117,19 @@ impl hand::IrisOrigem for IrisDaAyla<'_> {
         let dir = self.0.root.join("files").join(&registro.id);
         let dest = dir.join(&name);
         if dest.exists() { return Err("Já existe na Iris".into()); }
+        // Registro que só mudou de lugar (ao mover): o arquivo volta e o registro aponta para cá de novo.
+        let still = self.0.store.lock().map_err(|_| "Dados ocupados")?.file(&registro.id).ok().flatten();
+        if let Some(file) = still {
+            fs::create_dir_all(&dir).map_err(|_| "Não foi possível devolver à Iris")?;
+            hand::move_path(de, &dest).map_err(|e| e.to_string())?;
+            let relative = format!("files/{}/{name}", registro.id);
+            if self.0.store.lock().map_err(|_| "Dados ocupados".to_string()).and_then(|db| db.set_file_path(&file.id, &relative).map_err(|_| "Não foi possível atualizar a Iris".to_string())).is_err() {
+                let _ = hand::move_path(&dest, de);
+                return Err("Não foi possível devolver à Iris".into());
+            }
+            if let Some(creditos) = &registro.creditos { let _ = fs::write(dir.join("creditos.json"), creditos); }
+            return Ok(());
+        }
         fs::create_dir_all(&dir).map_err(|_| "Não foi possível devolver à Iris")?;
         hand::move_path(de, &dest).map_err(|e| e.to_string())?;
         let back = || { let _ = hand::move_path(&dest, de); let _ = fs::remove_dir_all(&dir); };
@@ -136,18 +153,69 @@ pub async fn hand_aplicar(app: tauri::AppHandle, state: tauri::State<'_, Core>, 
     let history = history_path(&state);
     // O registro para desfazer é sempre o da Ayla, nunca o que veio da página.
     let plano: Vec<Passo> = plano.into_iter().map(|p| match p { Passo::Iris { arquivo, nome, para, .. } => Passo::Iris { arquivo, nome, para, registro: None }, p => p }).collect();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _gate = HAND_GATE.lock().map_err(|_| "O Hand está ocupado")?;
-        let core = app.state::<Core>();
-        let mut result = hand::apply(&plano, &folders, &titulo, Some(&IrisDaAyla(&core)))?;
-        result.lote.origem = origem;
-        if !result.lote.feitos.is_empty() {
-            let mut lotes = hand::history_load(&history);
-            lotes.push(result.lote.clone());
-            hand::history_save(&history, &lotes)?;
+    tauri::async_runtime::spawn_blocking(move || aplicar(&app.state::<Core>(), &plano, &folders, &titulo, origem, &history))
+        .await.map_err(|_| "O Hand parou".to_string())?
+}
+
+/// Aplica um plano conferido e guarda no histórico (para o Desfazer). Pelo clique em Aplicar ou
+/// direto, quando o pedido é simples (ver `hand::plano_direto`).
+fn aplicar(core: &Core, plano: &[Passo], folders: &[PathBuf], titulo: &str, origem: Option<String>, history: &std::path::Path) -> Result<hand::Resultado, String> {
+    let _gate = HAND_GATE.lock().map_err(|_| "O Hand está ocupado")?;
+    let mut result = hand::apply(plano, folders, titulo, Some(&IrisDaAyla(core)))?;
+    result.lote.origem = origem;
+    if !result.lote.feitos.is_empty() {
+        let mut lotes = hand::history_load(history);
+        lotes.push(result.lote.clone());
+        hand::history_save(history, &lotes)?;
+    }
+    Ok(result)
+}
+
+/// Plano simples aplicado sem pedir: o cartão volta como feito (com Desfazer) e a resposta diz o que mudou.
+fn aplicar_direto(state: &Core, home: &std::path::Path, plano: Vec<Passo>, titulo: &str, folders: &[PathBuf]) -> Result<(Value, String), String> {
+    let id = random_id();
+    let result = aplicar(state, &plano, folders, titulo, Some(id.clone()), &history_path(state))?;
+    let feitos = result.lote.feitos.iter().filter(|p| !matches!(p, Passo::Pasta { .. })).count();
+    let pastas = result.lote.feitos.len() - feitos;
+    let mut partes = Vec::new();
+    if feitos > 0 { partes.push(format!("{feitos} {}", if feitos == 1 { "item movido" } else { "itens movidos" })); }
+    if pastas > 0 { partes.push(format!("{pastas} {}", if pastas == 1 { "pasta criada" } else { "pastas criadas" })); }
+    let falhas = if result.falhas.is_empty() { String::new() } else { format!(" {} não {} certo (veja no cartão).", result.falhas.len(), if result.falhas.len() == 1 { "deu" } else { "deram" }) };
+    let reply = if partes.is_empty() { format!("Nada mudou.{falhas}") } else { format!("Feito: {}.{falhas} Dá para desfazer no cartão ou no Hand › Histórico.", partes.join(" e ")) };
+    Ok((json!({"home": home, "tipo":"plano","id": id, "titulo": titulo, "passos": plano, "aplicado": true}), reply))
+}
+
+/// Comando: simples (ler, abrir, copiar sem sobrescrever, mover ou criar pasta nas liberadas)
+/// roda direto; o resto vira cartão com Rodar.
+async fn comando(state: &Core, home: &std::path::Path, comando: &str, intro: &str) -> Result<(Value, String), String> {
+    let folders = allowed(state)?;
+    // Arquivo guardado na Iris: vai pelo passo da Iris (o registro acompanha; dá para desfazer).
+    if let Some((ids, pasta)) = hand::mv_da_iris(comando, home, &state.root) {
+        let arquivos = {
+            let db = state.store.lock().map_err(|_| "Dados ocupados")?;
+            ids.iter().map(|id| db.file(id).ok().flatten().filter(|f| f.path == format!("files/{}/{}", f.id, f.name)).map(|f| (f.id, f.name))).collect::<Option<Vec<_>>>()
+        };
+        if let Some(arquivos) = arquivos {
+            let plano = hand::plan_from_iris(&arquivos, &pasta);
+            if hand::plano_direto(&plano, &folders) {
+                let titulo = format!("Iris → {}", pasta.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                return aplicar_direto(state, home, plano, &titulo, &folders);
+            }
         }
-        Ok(result)
-    }).await.map_err(|_| "O Hand parou".to_string())?
+    }
+    match hand::comando_direto(comando, &folders, home, &state.root) {
+        Some(hand::Direto::Plano(plano)) => {
+            let titulo = if plano.iter().all(|p| matches!(p, Passo::Pasta { .. })) { "Criar pasta" } else { "Mover" };
+            aplicar_direto(state, home, plano, titulo, &folders)
+        }
+        Some(hand::Direto::Rodar) => {
+            let saida = hand::run(comando, home, std::time::Duration::from_secs(60)).await?;
+            let ok = saida.code == Some(0) && !saida.tempo_esgotado;
+            let card = json!({"home": home, "tipo":"comando","id": random_id(), "comando": comando, "saida": {"code": saida.code, "stdout": saida.stdout.chars().take(4000).collect::<String>(), "stderr": saida.stderr.chars().take(2000).collect::<String>(), "cortado": saida.cortado, "tempo_esgotado": saida.tempo_esgotado}});
+            Ok((card, if ok { "Feito (um comando simples, rodado direto). A saída está abaixo.".to_string() } else { "Rodei o comando, mas ele não terminou bem. Veja a saída abaixo.".to_string() }))
+        }
+        None => Ok((json!({"home": home, "tipo":"comando","id": random_id(), "comando": comando}), intro.to_string())),
+    }
 }
 
 #[tauri::command]
@@ -206,7 +274,7 @@ pub async fn hand_comando(comando: String) -> Result<hand::Saida, String> {
 
 /// Imagem que os cartões podem mostrar e usar: na pasta pessoal ou numa pasta liberada, sem `..`.
 fn visivel(state: &Core, imagem: &std::path::Path) -> bool {
-    imagem.is_absolute() && !imagem.components().any(|c| c == std::path::Component::ParentDir) && hand::tipo_de(imagem) == Some(Tipo::Imagem)
+    imagem.is_absolute() && !imagem.components().any(|c| c == std::path::Component::ParentDir) && matches!(hand::tipo_de(imagem), Some(Tipo::Imagem | Tipo::Video))
         && (imagem.starts_with(hand::home()) || allowed(state).is_ok_and(|pastas| pastas.iter().any(|p| imagem.starts_with(p))))
 }
 
@@ -249,9 +317,25 @@ pub(super) struct Contexto {
     pub pergunta: Option<String>,
     /// Tipo do último cartão ("papel_de_parede", "plano"…).
     pub tipo: String,
+    /// Cartão das abas: o id (guarda o que foi baixado) e, se foi para a Iris, os nomes dos vídeos.
+    pub abas: Option<String>,
+    pub iris_nomes: Vec<String>,
 }
 
 impl Contexto {
+    /// Depois do download das abas: o que foi baixado, para "move esses…". Na pasta, os caminhos;
+    /// na Iris, os nomes dos vídeos.
+    fn com_abas(mut self, state: &Core) -> Self {
+        let Some(id) = self.abas.clone().filter(|i| i.chars().all(|c| c.is_ascii_alphanumeric())) else { return self };
+        let Some(feito) = std::fs::read_to_string(state.root.join("hand").join("abas").join(format!("{id}.json"))).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return self };
+        let nomes: Vec<String> = feito["nomes"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
+        match feito["pasta"].as_str() {
+            Some(pasta) => self.arquivos = nomes.iter().map(|n| PathBuf::from(pasta).join(n)).filter(|p| p.exists()).collect(),
+            None => self.iris_nomes = nomes,
+        }
+        self
+    }
+
     /// `anteriores`: extras das respostas, da mais recente para a mais antiga. Vale o último
     /// cartão do Hand.
     pub fn de(anteriores: &[Value]) -> Self {
@@ -272,7 +356,8 @@ impl Contexto {
         arquivos.retain(|p| p.exists());
         arquivos.truncate(30);
         let pergunta = (card["tipo"] == "pergunta").then(|| card["objetivo"].as_str().map(str::to_string)).flatten();
-        Self { arquivos, pergunta, tipo: card["tipo"].as_str().unwrap_or_default().to_string() }
+        let abas = (card["tipo"] == "abas").then(|| card["id"].as_str().map(str::to_string)).flatten();
+        Self { arquivos, pergunta, tipo: card["tipo"].as_str().unwrap_or_default().to_string(), abas, iris_nomes: Vec::new() }
     }
     fn texto(&self) -> String {
         if self.arquivos.is_empty() { return String::new(); }
@@ -295,6 +380,7 @@ pub(crate) fn segue_hand(state: &Core, conversation: Option<&str>, edit_of: Opti
     drop(db);
     let contexto = Contexto::de(&[ultimo]);
     (contexto.pergunta.is_some() && responde_origem(message))
+        || (contexto.abas.is_some() && hand::pede_mover_esses(message).is_some())
         || (contexto.tipo == "papel_de_parede" && hand::pista_de_imagem(message, &contexto.arquivos).is_some())
 }
 
@@ -303,21 +389,25 @@ pub(crate) fn segue_hand(state: &Core, conversation: Option<&str>, edit_of: Opti
 /// `forcar`: a pessoa marcou "Usar o computador" ou o entendimento reconheceu um pedido ao
 /// computador; o que não for um pedido claro vira tarefa (plano para aprovar).
 /// `anteriores`: extras das respostas anteriores desta conversa (mais recente primeiro).
-pub(super) async fn hand_conversa(state: &Core, message: &str, forcar: bool, anteriores: &[Value], events: &Channel<Value>, extras: &std::sync::Mutex<Value>) -> Result<Option<String>, String> {
+/// `anexos`: imagens anexadas ao pedido; com elas, o Hand age só nelas.
+pub(super) async fn hand_conversa(state: &Core, message: &str, forcar: bool, anteriores: &[Value], anexos: &[PathBuf], events: &Channel<Value>, extras: &std::sync::Mutex<Value>, token: &CancellationToken) -> Result<Option<String>, String> {
     let status = |text: &str| { let _ = events.send(json!({"type":"status","text":text})); };
-    let contexto = Contexto::de(anteriores);
+    let mut contexto = Contexto::de(anteriores).com_abas(state);
+    if !anexos.is_empty() { contexto = Contexto { arquivos: anexos.to_vec(), ..Default::default() }; }
     // Resposta curta à pergunta do Hand ("pela Ayla", "pelo navegador"): junta com o pedido.
     let (message, forcar) = match &contexto.pergunta {
         Some(objetivo) if responde_origem(message) => (format!("{}, {objetivo}", message.trim().trim_end_matches(['.', '!'])), true),
         _ => (message.to_string(), forcar),
     };
     // "usa a noite" logo depois do cartão do papel de parede: escolhe entre as mesmas opções.
-    let claro = hand::pedido(&message).or_else(|| (contexto.tipo == "papel_de_parede" && message.split_whitespace().count() <= 6
+    // Logo depois do download das abas: "move esses wallpapers pra pasta X" leva o que foi baixado.
+    let esses = contexto.abas.as_ref().and_then(|_| hand::pede_mover_esses(&message)).map(|destino| hand::Pedido::MoverEsses { destino });
+    let claro = esses.or_else(|| hand::pedido(&message)).or_else(|| (contexto.tipo == "papel_de_parede" && message.split_whitespace().count() <= 6
         && hand::pista_de_imagem(&message, &contexto.arquivos).is_some()).then(|| hand::Pedido::PapelDeParede(message.clone())));
-    let resolvido = match claro { Some(pedido) => resolver(state, pedido, &contexto, &status).await?, None => None };
+    let resolvido = match claro { Some(pedido) => resolver(state, pedido, &contexto, &status, token).await?, None => None };
     let resolvido = match resolvido {
         Some(found) => Some(found),
-        None if forcar => resolver(state, hand::Pedido::Tarefa(message.trim().to_string()), &contexto, &status).await?,
+        None if forcar => resolver(state, hand::Pedido::Tarefa(message.trim().to_string()), &contexto, &status, token).await?,
         None => None,
     };
     let Some((card, reply)) = resolvido else { return Ok(None) };
@@ -328,7 +418,8 @@ pub(super) async fn hand_conversa(state: &Core, message: &str, forcar: bool, ant
 
 /// Faz o pedido (o mesmo na conversa e em Hand › Pedir uma tarefa): o cartão a mostrar, se houver,
 /// e o texto da resposta. `None`: não dá para atender (programa que não existe).
-pub(super) async fn resolver(state: &Core, pedido: hand::Pedido, contexto: &Contexto, status: &(dyn Fn(&str) + Sync)) -> Result<Option<(Option<Value>, String)>, String> {
+/// `token`: interromper (o botão da conversa), para o que demora (ajustar o vídeo do papel de parede).
+pub(super) async fn resolver(state: &Core, pedido: hand::Pedido, contexto: &Contexto, status: &(dyn Fn(&str) + Sync), token: &CancellationToken) -> Result<Option<(Option<Value>, String)>, String> {
     use hand::Pedido;
     let home = hand::home();
     let mut card: Option<Value> = None;
@@ -367,8 +458,13 @@ pub(super) async fn resolver(state: &Core, pedido: hand::Pedido, contexto: &Cont
                     if plan.is_empty() { format!("`{}` já está arrumada: não há arquivos soltos com tipo conhecido.", short(&folder)) } else {
                         let title = format!("{} por {}", folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), if por_data { "data" } else { "tipo" });
                         let moves = plan.iter().filter(|p| !matches!(p, Passo::Pasta { .. })).count();
+                        if hand::plano_direto(&plan, &folders) {
+                            let (c, reply) = aplicar_direto(state, &home, plan, &title, &folders)?;
+                            card = Some(c); reply
+                        } else {
                         card = Some(json!({"home": home, "tipo":"plano","id": random_id(), "titulo": title, "passos": plan}));
                         format!("Montei o plano para arrumar `{}`: {moves} {} para mover. Nada muda até você clicar em **Aplicar**; depois dá para desfazer no Hand › Histórico.", short(&folder), if moves == 1 { "arquivo" } else { "arquivos" })
+                        }
                     }
                 }
             }
@@ -382,7 +478,7 @@ pub(super) async fn resolver(state: &Core, pedido: hand::Pedido, contexto: &Cont
         }
         Pedido::DaIris { pasta, quantos, tipo } => {
             let folders = allowed(state)?;
-            match hand::pasta_destino(&pasta, &folders) {
+            match hand::pasta_com_subpasta(&pasta, &folders) {
                 None => format!("Não achei a pasta “{pasta}” nas pastas liberadas para o Hand ({}). Libere-a em Hand › Pastas liberadas ou diga o nome dela como aparece no computador.",
                     folders.iter().map(|f| format!("`{}`", short(f))).collect::<Vec<_>>().join(", ")),
                 Some(folder) => {
@@ -397,12 +493,76 @@ pub(super) async fn resolver(state: &Core, pedido: hand::Pedido, contexto: &Cont
                         let n = escolhidos.len();
                         let desde = escolhidos.last().map(|f| chrono::DateTime::from_timestamp(f.created_at, 0).map(|d| d.with_timezone(&chrono::Local).format("%d/%m às %H:%M").to_string()).unwrap_or_default()).unwrap_or_default();
                         let title = format!("Iris → {}", folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                        if hand::plano_direto(&plan, &folders) {
+                            let (c, reply) = aplicar_direto(state, &home, plan, &title, &folders)?;
+                            card = Some(c); reply
+                        } else {
                         card = Some(json!({"home": home, "tipo":"plano","id": random_id(), "titulo": title, "passos": plan}));
                         format!("Montei o plano para mover {} {} da Iris para `{}` ({}salvas desde {desde}). Elas saem da Iris. Nada muda até você clicar em **Aplicar**; o Hand › Histórico desfaz e devolve tudo para a Iris.",
                             if quantos.is_some() { format!("as {n} últimas") } else { format!("{n}") }, if n == 1 { um } else { varios }, short(&folder), if quantos.is_some() { "" } else { "a última leva, " })
+                        }
                     }
                 }
             }
+        }
+        Pedido::AbasBaixar { site, pasta } => {
+            let folders = allowed(state)?;
+            let destino = pasta.as_deref().map(|nome| hand::pasta_destino(nome, &folders).ok_or(nome.to_string()));
+            if let Some(Err(nome)) = &destino {
+                format!("Não achei a pasta “{nome}” nas pastas liberadas para o Hand ({}). Libere-a em Hand › Pastas liberadas ou diga o nome dela como aparece no computador.",
+                    folders.iter().map(|f| format!("`{}`", short(f))).collect::<Vec<_>>().join(", "))
+            } else if site.is_empty() {
+                "De qual site? Diga, por exemplo: “baixa os vídeos das abas do site desktophut”.".to_string()
+            } else {
+                status("Lendo as abas do Zen…");
+                let abas = tauri::async_runtime::spawn_blocking(move || hand_abas::abas_do_zen(&hand::home()).map(|a| hand_abas::do_site(a, &site).into_iter().map(|a| (a, site.clone())).collect::<Vec<_>>()))
+                    .await.map_err(|_| "O Hand parou")?;
+                match abas {
+                    Err(erro) => erro,
+                    Ok(achadas) if achadas.is_empty() => "Não achei abas desse site abertas no Zen. Confira o nome do site; o Zen grava a lista de abas a cada poucos segundos.".to_string(),
+                    Ok(achadas) => {
+                        let n = achadas.len();
+                        let site = achadas[0].1.clone();
+                        let pasta = destino.and_then(Result::ok);
+                        let onde = pasta.as_ref().map(|p| format!("a pasta `{}`", short(p))).unwrap_or_else(|| "a Iris".to_string());
+                        card = Some(json!({"home": home, "tipo":"abas","id": random_id(), "site": site, "pasta": pasta, "abas": achadas.into_iter().map(|(a, _)| a).collect::<Vec<_>>()}));
+                        format!("Achei {n} {} de **{site}** abertas no Zen. Nada é baixado até você clicar em **Baixar**; os vídeos vão para {onde}.", if n == 1 { "aba" } else { "abas" })
+                    }
+                }
+            }
+        }
+        Pedido::MoverEsses { destino } => {
+            let folders = allowed(state)?;
+            let Some(pasta) = hand::pasta_com_subpasta(&destino, &folders) else {
+                return Ok(Some((None, format!("Não achei a pasta “{destino}” nas pastas liberadas para o Hand. Libere-a em Hand › Pastas liberadas ou diga o nome dela como aparece no computador."))));
+            };
+            let plan = if !contexto.iris_nomes.is_empty() {
+                let media = state.store.lock().map_err(|_| "Dados ocupados")?.media_files().map_err(|_| "Falha ao ler a Iris")?;
+                let mut pares: Vec<(i64, String, String)> = media.into_iter().map(|(f, ..)| f).filter(|f| f.kind == Kind::Video && contexto.iris_nomes.contains(&f.name) && f.path == format!("files/{}/{}", f.id, f.name))
+                    .map(|f| (f.created_at, f.id, f.name)).collect();
+                pares.sort_by(|a, b| b.0.cmp(&a.0));
+                pares.dedup_by(|a, b| a.2 == b.2);
+                hand::plan_from_iris(&pares.into_iter().map(|(_, id, nome)| (id, nome)).collect::<Vec<_>>(), &pasta)
+            } else {
+                hand::plan_mover(&contexto.arquivos, &pasta)
+            };
+            if !plan.iter().any(|p| !matches!(p, Passo::Pasta { .. })) {
+                "Não achei os arquivos que baixei (talvez já tenham sido movidos). Diga quais são ou de onde estão.".to_string()
+            } else {
+                let n = plan.iter().filter(|p| !matches!(p, Passo::Pasta { .. })).count();
+                let title = format!("→ {}", pasta.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                if hand::plano_direto(&plan, &folders) {
+                    let (c, reply) = aplicar_direto(state, &home, plan, &title, &folders)?;
+                    card = Some(c); reply
+                } else {
+                    card = Some(json!({"home": home, "tipo":"plano","id": random_id(), "titulo": title, "passos": plan}));
+                    format!("Montei o plano para mover {n} {} para `{}`. Nada muda até você clicar em **Aplicar**.", if n == 1 { "arquivo" } else { "arquivos" }, short(&pasta))
+                }
+            }
+        }
+        Pedido::AjustarFundo => {
+            let (c, reply) = ajustar_fundo(state, &home, status, token).await?;
+            card = c; reply
         }
         Pedido::Tarefa(objetivo) if hand::origem_ambigua(&objetivo) => {
             card = Some(json!({"home": home, "tipo":"pergunta","objetivo": objetivo}));
@@ -429,6 +589,15 @@ pub(super) async fn resolver(state: &Core, pedido: hand::Pedido, contexto: &Cont
             }
             let escolhida = hand::escolher_imagem(&texto, &opcoes);
             let anterior = { let fundo = fundo.clone(); tauri::async_runtime::spawn_blocking(move || hand::fundo_atual(&fundo)).await.ok().flatten() };
+            // Imagem clara (uma só, ou apontada no pedido): troca direto; "Voltar ao anterior" desfaz.
+            if opcoes.len() == 1 || hand::pista_de_imagem(&texto, &opcoes).is_some() {
+                let imagem = opcoes[escolhida].clone();
+                if !visivel(state, &imagem) { return Ok(Some((None, "Só imagens da sua pasta pessoal ou das pastas liberadas".to_string()))); }
+                { let (fundo, imagem) = (fundo.clone(), imagem.clone()); tauri::async_runtime::spawn_blocking(move || hand::definir_fundo(&fundo, &imagem)).await.map_err(|_| "O Hand parou")??; }
+                card = Some(json!({"home": home, "tipo":"papel_de_parede","id": random_id(), "opcoes": [imagem], "escolhida": 0, "programa": fundo.nome(), "anterior": anterior, "feito": imagem}));
+                return Ok(Some((card, format!("Pronto: {} é o novo papel de parede. Dá para voltar ao anterior no cartão.",
+                    imagem.file_name().map(|n| format!("**{}**", n.to_string_lossy())).unwrap_or_default()))));
+            }
             card = Some(json!({"home": home, "tipo":"papel_de_parede","id": random_id(), "opcoes": opcoes, "escolhida": escolhida, "programa": fundo.nome(), "anterior": anterior}));
             format!("Escolhi {} para o papel de parede. Confira{} e clique em **Definir**; dá para voltar ao anterior depois.",
                 opcoes[escolhida].file_name().map(|n| format!("**{}**", n.to_string_lossy())).unwrap_or_default(), if opcoes.len() > 1 { " (ou troque por outra das opções)" } else { "" })
@@ -446,8 +615,8 @@ pub(super) async fn resolver(state: &Core, pedido: hand::Pedido, contexto: &Cont
             }
             // Dá para fazer sem a tela: um comando, mostrado antes e só rodado com a confirmação.
             if !plano.comando.trim().is_empty() {
-                card = Some(json!({"home": home, "tipo":"comando","id": random_id(), "comando": plano.comando.trim()}));
-                return Ok(Some((card, "Dá para fazer isso sem usar a tela. Confira o comando abaixo e clique em **Rodar** para ele rodar no seu computador (na pasta pessoal, por até 60 s).".to_string())));
+                let (c, reply) = comando(state, &home, plano.comando.trim(), "Dá para fazer isso sem usar a tela. Confira o comando abaixo e clique em **Rodar** para ele rodar no seu computador (na pasta pessoal, por até 60 s).").await?;
+                return Ok(Some((Some(c), reply)));
             }
             // Falta saber algo antes de qualquer passo: pergunta, sem cartão.
             if plano.passos.is_empty() {
@@ -458,12 +627,77 @@ pub(super) async fn resolver(state: &Core, pedido: hand::Pedido, contexto: &Cont
             card = Some(json!({"home": home, "tipo":"tarefa","id": id, "objetivo": objetivo, "passos": plano.passos, "precisa": plano.precisa}));
             format!("Montei um plano de {n} {} para fazer isso no computador. Confira e clique em **Aprovar e começar**: eu sigo sozinha e paro para perguntar antes de algo que não dá para desfazer.", if n == 1 { "passo" } else { "passos" })
         }
-        Pedido::Comando(comando) => {
-            card = Some(json!({"home": home, "tipo":"comando","id": random_id(), "comando": comando}));
-            "Confira o comando abaixo e clique em **Rodar** para ele rodar no seu computador (na pasta pessoal, por até 60 s).".to_string()
+        Pedido::Comando(texto) => {
+            let (c, reply) = comando(state, &home, texto.trim(), "Confira o comando abaixo e clique em **Rodar** para ele rodar no seu computador (na pasta pessoal, por até 60 s).").await?;
+            card = Some(c); reply
         }
     };
     Ok(Some((card, reply)))
+}
+
+/// Ajusta o vídeo do papel de parede atual à maior tela: cópia "nome-1080p.mp4" ao lado do
+/// original (que fica intacto), aplicada no lugar dele; o cartão volta ao original.
+async fn ajustar_fundo(state: &Core, home: &std::path::Path, status: &(dyn Fn(&str) + Sync), token: &CancellationToken) -> Result<(Option<Value>, String), String> {
+    let Some(fundo) = tauri::async_runtime::spawn_blocking(hand::fundo_do_sistema).await.map_err(|_| "O Hand parou")? else {
+        return Ok((None, "Não sei mexer no papel de parede deste sistema.".into()));
+    };
+    let atual = { let fundo = fundo.clone(); tauri::async_runtime::spawn_blocking(move || hand::fundo_atual(&fundo)).await.ok().flatten() };
+    let Some(atual) = atual else { return Ok((None, format!("Não consegui descobrir qual é o papel de parede atual pelo {}.", fundo.nome()))) };
+    let nome = atual.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if hand::tipo_de(&atual) != Some(Tipo::Video) {
+        return Ok((None, format!("O papel de parede atual (**{nome}**) é uma imagem: depois de carregada, ela quase não pesa. O ajuste de resolução vale para vídeos.")));
+    }
+    if !visivel(state, &atual) { return Ok((None, format!("O vídeo atual (`{}`) fica fora da sua pasta pessoal; não mexo nele.", atual.display()))); }
+    let monitores = tokio::process::Command::new("hyprctl").args(["monitors", "-j"]).output().await.ok().filter(|o| o.status.success());
+    let Some(tela) = monitores.and_then(|o| hand::maior_tela(&String::from_utf8_lossy(&o.stdout))) else {
+        return Ok((None, "Não consegui ler a resolução da tela (uso o `hyprctl`, do Hyprland).".into()));
+    };
+    status("Conferindo o vídeo…");
+    let ffmpeg = state.ffmpeg(token, &mut |e| { if let Some(t) = e["text"].as_str() { status(t); } }).await?;
+    let sonda = tokio::process::Command::new(&ffmpeg).args(["-hide_banner", "-nostdin", "-i"]).arg(&atual).output().await.map_err(|_| "Não consegui ler o vídeo")?;
+    let Some((w, h, duracao)) = hand::sonda_video(&String::from_utf8_lossy(&sonda.stderr)) else { return Err("Não consegui ler a resolução do vídeo".into()) };
+    let Some(tamanho) = hand::tamanho_ajustado((w, h), tela) else {
+        return Ok((None, format!("O papel de parede (**{nome}**, {w}×{h}) já está no tamanho da sua tela ({}×{}): não precisa ajustar.", tela.0, tela.1)));
+    };
+    let saida = hand::copia_ajustada(&atual, tela.1.min(tamanho.1)).ok_or("Nome de arquivo inválido")?;
+    let curto = |p: &std::path::Path| { let t = p.to_string_lossy().into_owned(); match t.strip_prefix(&*home.to_string_lossy()) { Some(r) => format!("~{r}"), None => t } };
+    let novo = !saida.exists();
+    if novo {
+        let parcial = saida.with_extension("mp4.parcial");
+        let mut child = tokio::process::Command::new(&ffmpeg).args(hand::args_ajuste(&atual, &parcial, tamanho))
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true)
+            .spawn().map_err(|_| "Não consegui iniciar o ffmpeg")?;
+        let mut linhas = tokio::io::BufReader::new(child.stdout.take().ok_or("ffmpeg sem saída")?);
+        let mut ultimo = -1i64;
+        status(&format!("Ajustando o papel de parede para {}×{}…", tamanho.0, tamanho.1));
+        let resultado = loop {
+            use tokio::io::AsyncBufReadExt;
+            let mut linha = String::new();
+            tokio::select! {
+                _ = token.cancelled() => { let _ = child.kill().await; break Err("Interrompido: o papel de parede não mudou.".to_string()); }
+                lida = linhas.read_line(&mut linha) => match lida {
+                    Ok(0) | Err(_) => break match child.wait().await { Ok(s) if s.success() => Ok(()), _ => Err("O ffmpeg não conseguiu converter o vídeo.".to_string()) },
+                    Ok(_) => if let Some(us) = linha.trim().strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
+                        let pct = if duracao > 0.0 { ((us / 1e6 / duracao) * 100.0).clamp(0.0, 99.0) as i64 } else { 0 };
+                        if pct != ultimo { ultimo = pct; status(&format!("Ajustando o papel de parede para {}×{} · {pct}%", tamanho.0, tamanho.1)); }
+                    },
+                },
+            }
+        };
+        if let Err(erro) = resultado { let _ = fs::remove_file(&parcial); return Err(erro); }
+        if saida.exists() { let _ = fs::remove_file(&parcial); return Err(format!("{} apareceu enquanto eu convertia; nada foi sobrescrito.", curto(&saida))); }
+        fs::rename(&parcial, &saida).map_err(|_| "Não consegui guardar o vídeo ajustado")?;
+    }
+    { let (fundo, saida) = (fundo.clone(), saida.clone()); tauri::async_runtime::spawn_blocking(move || hand::definir_fundo(&fundo, &saida)).await.map_err(|_| "O Hand parou")??; }
+    let mb = |p: &std::path::Path| fs::metadata(p).map(|m| m.len() as f64 / 1048576.0).unwrap_or(0.0);
+    let card = json!({"home": home, "tipo":"papel_de_parede","id": random_id(), "opcoes": [saida], "escolhida": 0, "programa": fundo.nome(), "anterior": atual, "feito": saida});
+    let reply = if novo {
+        format!("Pronto: ajustei **{nome}** de {w}×{h} para {}×{} (sua tela é {}×{}) e apliquei. A cópia ficou em `{}` ({:.1} MB; o original tem {:.1} MB e continua lá). Dá para voltar ao original no cartão.",
+            tamanho.0, tamanho.1, tela.0, tela.1, curto(&saida), mb(&saida), mb(&atual))
+    } else {
+        format!("Já havia uma cópia ajustada em `{}`; apliquei ela (nada foi sobrescrito). Dá para voltar ao original no cartão.", curto(&saida))
+    };
+    Ok((Some(card), reply))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -574,9 +808,9 @@ pub async fn hand_tarefa_planejar(state: tauri::State<'_, Core>, objetivo: Strin
     if objetivo.is_empty() { return Err("Diga o que a Ayla deve fazer".into()); }
     let direto = hand::pedido(objetivo).filter(|p| !matches!(p, hand::Pedido::Tarefa(_)));
     if let Some(pedido) = direto {
-        if let Some((card, texto)) = resolver(&state, pedido, &Contexto::default(), &|_| {}).await? { return Ok(json!({"texto": texto, "card": card})); }
+        if let Some((card, texto)) = resolver(&state, pedido, &Contexto::default(), &|_| {}, &CancellationToken::new()).await? { return Ok(json!({"texto": texto, "card": card})); }
     }
-    let (card, texto) = resolver(&state, hand::Pedido::Tarefa(objetivo.to_string()), &Contexto::default(), &|_| {}).await?.ok_or("Não consegui montar um plano para isso")?;
+    let (card, texto) = resolver(&state, hand::Pedido::Tarefa(objetivo.to_string()), &Contexto::default(), &|_| {}, &CancellationToken::new()).await?.ok_or("Não consegui montar um plano para isso")?;
     Ok(json!({"texto": texto, "card": card}))
 }
 
@@ -721,9 +955,11 @@ mod tests {
     fn iris_da_ayla_sai_do_registro_e_volta_ao_desfazer() {
         let root = std::env::temp_dir().join(format!("ayla-hand-iris-{}", store::id()));
         let core = Core::open(root.join("dados")).unwrap();
-        let png = b"\x89PNG\r\n\x1a\n0000000000";
-        let add = |name: &str| core.store_file(name, |dest| fs::write(dest, png).map(|_| png.len() as u64).map_err(|e| e.to_string()), None, true).unwrap();
+        let add = |name: &str| { let mut png = b"\x89PNG\r\n\x1a\n".to_vec(); png.extend_from_slice(name.as_bytes());
+            core.store_file(name, |dest| fs::write(dest, &png).map(|_| png.len() as u64).map_err(|e| e.to_string()), None, true).unwrap() };
         let (a, b) = (add("praia.png"), add("montanha.png"));
+        // Mesmo conteúdo de novo: o registro que já existe, sem outra cópia.
+        assert_eq!(add("praia.png").id, a.id);
         fs::write(core.root.join("files").join(&a.id).join("creditos.json"), r#"{"autor":"x"}"#).unwrap();
         let destino = root.join("Pictures/Wallpapers");
         fs::create_dir_all(&destino).unwrap();
@@ -732,7 +968,8 @@ mod tests {
         let feito = hand::apply(&plan, &[root.join("Pictures")], "Iris → Wallpapers", Some(&iris)).unwrap();
         assert!(feito.falhas.is_empty(), "{:?}", feito.falhas);
         assert!(destino.join("praia.png").is_file() && destino.join("montanha.png").is_file());
-        assert!(core.store.lock().unwrap().file(&a.id).unwrap().is_none(), "saiu do registro");
+        let movida = core.store.lock().unwrap().file(&a.id).unwrap().unwrap();
+        assert_eq!(movida.path, destino.join("praia.png").to_string_lossy(), "o registro aponta para a pasta do sistema");
         assert!(!core.root.join("files").join(&a.id).exists(), "e da pasta de dados, com os créditos");
         assert!(core.store.lock().unwrap().media_files().unwrap().is_empty(), "a Iris não mostra mais");
         let (voltaram, problemas) = hand::undo(&feito.lote, Some(&iris));
@@ -743,5 +980,186 @@ mod tests {
         assert_eq!(core.store.lock().unwrap().media_files().unwrap().len(), 2, "voltou para a Iris");
         assert!(!destino.join("praia.png").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Vídeos das abas do Zen: só depois do clique em Baixar no cartão.
+
+const NAVEGADOR: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
+
+fn cliente_abas() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder().user_agent(NAVEGADOR).connect_timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::custom(|a| if a.previous().len() < 5 && hand_abas::endereco_publico(a.url().as_str()) { a.follow() } else { a.stop() }))
+        .build().map_err(|_| "Não consegui preparar o download".to_string())
+}
+
+/// Página da aba: o texto (até 5 MB), para achar o vídeo.
+async fn pagina_da_aba(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let mut resposta = client.get(url).timeout(std::time::Duration::from_secs(25)).send().await.map_err(|_| "A página não respondeu")?;
+    if !resposta.status().is_success() { return Err(format!("A página respondeu {}", resposta.status().as_u16())); }
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(parte) = resposta.chunk().await.map_err(|_| "A página parou de responder")? {
+        bytes.extend_from_slice(&parte);
+        if bytes.len() > 5 * 1024 * 1024 { break; }
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// O maior vídeo entre os da página (a prévia é pequena; o arquivo de verdade é o maior).
+async fn melhor_video(client: &reqwest::Client, pagina: &str, html: &str) -> Option<String> {
+    let mut melhor: Option<(u64, String)> = None;
+    for video in hand_abas::videos_da_pagina(html, pagina).into_iter().take(12) {
+        let cabecalho = client.head(&video).header("Referer", pagina).timeout(std::time::Duration::from_secs(12)).send().await.ok().filter(|r| r.status().is_success());
+        let Some(cabecalho) = cabecalho else { continue };
+        if cabecalho.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/")) { continue; }
+        let tamanho = cabecalho.content_length().unwrap_or(1);
+        if tamanho > files::MAX_BYTES { continue; }
+        if melhor.as_ref().is_none_or(|(t, _)| tamanho > *t) { melhor = Some((tamanho, video)); }
+    }
+    melhor.map(|(_, v)| v)
+}
+
+async fn baixar_arquivo(client: &reqwest::Client, video: &str, pagina: &str, destino: &std::path::Path) -> Result<(), String> {
+    let mut resposta = client.get(video).header("Referer", pagina).send().await.map_err(|_| "O vídeo não respondeu")?;
+    if !resposta.status().is_success() { return Err(format!("O vídeo respondeu {}", resposta.status().as_u16())); }
+    let mut arquivo = tokio::fs::File::create(destino).await.map_err(|_| "Não consegui criar o arquivo")?;
+    let mut total = 0u64;
+    let limite = tokio::time::Instant::now() + std::time::Duration::from_secs(900);
+    while let Some(parte) = tokio::time::timeout_at(limite, resposta.chunk()).await.map_err(|_| "O download demorou demais")?.map_err(|_| "O download foi interrompido")? {
+        total += parte.len() as u64;
+        if total > files::MAX_BYTES { return Err("O vídeo passa de 1 GB".into()); }
+        tokio::io::AsyncWriteExt::write_all(&mut arquivo, &parte).await.map_err(|_| "Não consegui gravar o arquivo")?;
+    }
+    if total == 0 { return Err("O vídeo veio vazio".into()); }
+    Ok(())
+}
+
+/// Sites de vídeo (YouTube etc.), onde o endereço da aba não é um arquivo: o yt-dlp resolve.
+async fn baixar_com_ytdlp(url: &str, pasta: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    if !tool("yt-dlp") { return Err("Não achei o vídeo na página e o yt-dlp não está instalado".into()); }
+    let saida = tokio::time::timeout(std::time::Duration::from_secs(900), tokio::process::Command::new("yt-dlp")
+        .args(["--no-playlist", "--no-progress", "--socket-timeout", "20", "--max-filesize", "1G", "-f", "bv*[height<=2160]+ba/b", "--merge-output-format", "mp4", "-o"])
+        .arg(pasta.join("%(title).80B.%(ext)s")).arg("--").arg(url)
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).status())
+        .await.map_err(|_| "O download demorou demais")?.map_err(|_| "Não consegui rodar o yt-dlp")?;
+    if !saida.success() { return Err("Não achei um vídeo para baixar nessa aba".into()); }
+    std::fs::read_dir(pasta).ok().into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.is_file()).ok_or_else(|| "Nada foi baixado".into())
+}
+
+/// Guarda na Iris (sem `pasta`) ou na pasta liberada, sem sobrescrever nada: devolve nome e tamanho.
+async fn baixar_aba(state: &Core, client: &reqwest::Client, url: &str, guardar_em: Option<&std::path::Path>) -> Result<(String, u64), String> {
+    if !hand_abas::endereco_publico(url) { return Err("Só endereços públicos da internet".into()); }
+    let pasta = std::env::temp_dir().join(format!("ayla-abas-{}", store::id()));
+    std::fs::create_dir_all(&pasta).map_err(|_| "Não consegui preparar a pasta temporária")?;
+    let resultado = async {
+        let html = pagina_da_aba(client, url).await;
+        let video = match &html { Ok(html) => melhor_video(client, url, html).await, Err(_) => None };
+        let (arquivo, nome) = match video {
+            Some(video) => {
+                let nome = hand_abas::nome_do_arquivo(url, &video);
+                let arquivo = pasta.join("video.tmp");
+                baixar_arquivo(client, &video, url, &arquivo).await?;
+                (arquivo, nome)
+            }
+            None => {
+                let arquivo = baixar_com_ytdlp(url, &pasta).await.map_err(|e| html.as_ref().err().cloned().unwrap_or(e))?;
+                let nome = arquivo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "video.mp4".into());
+                (arquivo, nome)
+            }
+        };
+        match guardar_em {
+            None => state.store_file(&nome, |dest| std::fs::rename(&arquivo, dest).or_else(|_| std::fs::copy(&arquivo, dest).map(|_| ())).and_then(|_| std::fs::metadata(dest)).map(|m| m.len()).map_err(|_| "Não consegui guardar o vídeo".to_string()), None, true).map(|f| (f.name, f.bytes as u64)),
+            Some(destino_pasta) => {
+                let nome = files::safe_name(&nome);
+                let (base, ext) = nome.rsplit_once('.').map(|(b, e)| (b.to_string(), format!(".{e}"))).unwrap_or((nome.clone(), String::new()));
+                let destino = (0..1000).map(|i| if i == 0 { destino_pasta.join(&nome) } else { destino_pasta.join(format!("{base}-{i}{ext}")) }).find(|p| !p.exists()).ok_or("A pasta já tem arquivos demais com esse nome")?;
+                std::fs::rename(&arquivo, &destino).or_else(|_| std::fs::copy(&arquivo, &destino).map(|_| ())).map_err(|_| "Não consegui salvar na pasta")?;
+                Ok((destino.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(nome), std::fs::metadata(&destino).map(|m| m.len()).unwrap_or(0)))
+            }
+        }
+    }.await;
+    let _ = std::fs::remove_dir_all(&pasta);
+    resultado
+}
+
+/// Baixa o vídeo de cada aba aprovada no cartão e guarda na Iris. Um resultado por endereço:
+/// um que falha não derruba os outros.
+#[tauri::command]
+pub async fn hand_abas_baixar(state: tauri::State<'_, Core>, id: String, urls: Vec<String>, pasta: Option<String>) -> Result<Vec<Value>, String> {
+    let client = cliente_abas()?;
+    // A pasta tem que estar entre as liberadas (o cartão só leva uma que já passou por aqui).
+    let pasta = match pasta {
+        None => None,
+        Some(p) => {
+            let p = PathBuf::from(p).canonicalize().map_err(|_| "A pasta não existe mais")?;
+            let liberada = allowed(&state)?.iter().filter_map(|l| l.canonicalize().ok()).any(|l| p.starts_with(l));
+            if !p.is_dir() || !liberada { return Err("Essa pasta não está liberada para o Hand".into()); }
+            Some(p)
+        }
+    };
+    let mut resultados = Vec::new();
+    for url in urls.into_iter().take(60) {
+        resultados.push(match baixar_aba(&state, &client, &url, pasta.as_deref()).await {
+            Ok((nome, bytes)) => json!({"url": url, "ok": true, "nome": nome, "bytes": bytes}),
+            Err(erro) => json!({"url": url, "ok": false, "erro": erro}),
+        });
+    }
+    // O que foi baixado fica guardado para a conversa seguinte ("move esses wallpapers…").
+    if id.chars().all(|c| c.is_ascii_alphanumeric()) && !id.is_empty() {
+        let nomes: Vec<&str> = resultados.iter().filter(|r| r["ok"] == true).filter_map(|r| r["nome"].as_str()).collect();
+        let dir = state.root.join("hand").join("abas");
+        if std::fs::create_dir_all(&dir).is_ok() { let _ = std::fs::write(dir.join(format!("{id}.json")), json!({"pasta": pasta, "nomes": nomes}).to_string()); }
+    }
+    Ok(resultados)
+}
+
+#[cfg(test)]
+mod abas_testes {
+    use super::*;
+
+    #[test]
+    fn move_esses_usa_o_que_o_download_das_abas_guardou() {
+        let root = std::env::temp_dir().join(format!("ayla-abas-ctx-{}", store::id()));
+        let core = Core::open(root.clone()).unwrap();
+        let pasta = root.join("baixados");
+        std::fs::create_dir_all(&pasta).unwrap();
+        std::fs::write(pasta.join("a.mp4"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("hand").join("abas")).unwrap();
+        std::fs::write(root.join("hand").join("abas").join("abc123.json"), json!({"pasta": pasta, "nomes": ["a.mp4", "sumiu.mp4"]}).to_string()).unwrap();
+        let cartao = json!({"hand": {"tipo": "abas", "id": "abc123", "site": "x", "abas": []}});
+        let contexto = Contexto::de(&[cartao.clone()]).com_abas(&core);
+        assert_eq!(contexto.arquivos, [pasta.join("a.mp4")], "só o que ainda existe");
+        assert!(segue_hand_texto(&contexto, "move esses wallpapers pra pasta Wallpapers/animated"));
+        // Na Iris: guarda os nomes, não caminhos.
+        std::fs::write(root.join("hand").join("abas").join("abc123.json"), json!({"pasta": null, "nomes": ["a.mp4"]}).to_string()).unwrap();
+        assert_eq!(Contexto::de(&[cartao]).com_abas(&core).iris_nomes, ["a.mp4"]);
+        let plano = hand::plan_mover(&[pasta.join("a.mp4")], &root.join("novo"));
+        assert!(matches!(plano[0], Passo::Pasta { .. }) && matches!(plano[1], Passo::Mover { .. }));
+        let _ = std::fs::remove_dir_all(root);
+    }
+    fn segue_hand_texto(contexto: &Contexto, texto: &str) -> bool { contexto.abas.is_some() && hand::pede_mover_esses(texto).is_some() }
+
+    /// Baixa de verdade uma página pública (sem conta, sem custo) para um banco temporário.
+    #[tokio::test]
+    #[ignore = "usa a internet: página pública do desktophut"]
+    async fn baixa_o_video_inteiro_e_nao_a_previa() {
+        let root = std::env::temp_dir().join(format!("ayla-abas-real-{}", store::id()));
+        let core = Core::open(root.clone()).unwrap();
+        let cliente = cliente_abas().unwrap();
+        let url = "https://www.desktophut.com/cyberpunk-edgerunners-lucy-sunlit";
+        let (nome, bytes) = baixar_aba(&core, &cliente, url, None).await.unwrap();
+        assert!(bytes > 5_000_000, "veio a prévia (pequena): {bytes} bytes");
+        assert!(core.store.lock().unwrap().media_files().unwrap().iter().any(|(f, ..)| f.name == nome && f.kind == files::Kind::Video), "tem que aparecer na Iris");
+        // Numa pasta: o arquivo cai lá, e um segundo igual não sobrescreve o primeiro.
+        let pasta = root.join("destino");
+        std::fs::create_dir_all(&pasta).unwrap();
+        let (um, _) = baixar_aba(&core, &cliente, url, Some(&pasta)).await.unwrap();
+        let (dois, _) = baixar_aba(&core, &cliente, url, Some(&pasta)).await.unwrap();
+        assert_eq!((um.as_str(), dois.as_str()), ("cyberpunk-edgerunners-lucy-sunlit.mp4", "cyberpunk-edgerunners-lucy-sunlit-1.mp4"));
+        assert!(pasta.join(&um).metadata().unwrap().len() > 5_000_000);
+        assert!(baixar_aba(&core, &cliente, "http://127.0.0.1/x.mp4", None).await.is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

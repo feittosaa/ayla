@@ -2,6 +2,7 @@
 //! Hyprland e macros de teclado e mouse.
 use super::*;
 use crate::core::hand_atalhos::{self as atalhos, Atalho, Combo, Fonte, Mudancas, Novo};
+use crate::core::hand_grub as grub;
 use crate::core::hand_macros::{self as macros, Macro};
 use crate::core::hand_programas::{self as programas, App, Avaliacao, Origem};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -369,4 +370,38 @@ pub async fn hand_dotfiles_conteudo(caminho: String) -> Result<dotfiles::Conteud
 #[tauri::command]
 pub async fn hand_dotfiles_sincronizar(arquivos: Vec<String>, mensagem: String) -> Result<dotfiles::Resultado, String> {
     tauri::async_runtime::spawn_blocking(move || dotfiles::sincronizar(&repo_dotfiles()?, &arquivos, &mensagem)).await.map_err(|_| "A sincronização parou")?
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tema do GRUB
+
+/// Temas da pasta `~/grub-themes` e qual está ativo.
+#[tauri::command]
+pub async fn hand_grub_estado() -> Result<grub::Estado, String> {
+    tauri::async_runtime::spawn_blocking(grub::estado).await.map_err(|_| "Falha ao ler os temas")?
+}
+
+/// Estado do repositório dos temas no git (o que mudou, ramo, remoto), como nos dotfiles.
+#[tauri::command]
+pub async fn hand_grub_repo() -> Result<dotfiles::Estado, String> {
+    tauri::async_runtime::spawn_blocking(|| dotfiles::estado(&grub::repo(&grub::pasta())?)).await.map_err(|_| "Falha ao ler o repositório")?
+}
+
+/// Commit do que a lista mostrou, traz o que mudou no GitHub e envia (depois da confirmação).
+#[tauri::command]
+pub async fn hand_grub_sincronizar(arquivos: Vec<String>, mensagem: String) -> Result<dotfiles::Resultado, String> {
+    tauri::async_runtime::spawn_blocking(move || dotfiles::sincronizar(&grub::repo(&grub::pasta())?, &arquivos, &mensagem)).await.map_err(|_| "A sincronização parou")?
+}
+
+/// Captura de um tema (imagem como `data:`).
+#[tauri::command]
+pub async fn hand_grub_preview(id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || grub::preview(&grub::pasta(), &id)).await.map_err(|_| "Falha ao ler a captura")?
+}
+
+/// Aplica o tema (depois da confirmação). A senha de administrador só passa pelo `sudo`.
+#[tauri::command]
+pub async fn hand_grub_aplicar(id: String, senha: String) -> Result<grub::Resultado, String> {
+    let senha = zeroize::Zeroizing::new(senha);
+    tauri::async_runtime::spawn_blocking(move || grub::aplicar(&grub::pasta(), &id, senha)).await.map_err(|_| "A aplicação do tema parou")?
 }

@@ -4,9 +4,10 @@ import { type Saida } from '../services/Hand';
 import { errorText, native } from '../services/Desktop';
 
 /** Comando proposto (pela conversa ou pelo plano de uma tarefa): só roda com Rodar e a confirmação. */
-export default function HandCommand({ id, command }: { id: string; command: string }) {
+/** `ran`: saída de um comando simples que já rodou direto (sem confirmação). */
+export default function HandCommand({ id, command, ran }: { id: string; command: string; ran?: Saida }) {
   const key = `ayla-hand-comando-${id}`;
-  const [out, setOut] = useState<Saida | null>(() => { try { return JSON.parse(localStorage.getItem(key) ?? 'null') as Saida | null; } catch { return null; } });
+  const [out, setOut] = useState<Saida | null>(() => { if (ran) return ran; try { return JSON.parse(localStorage.getItem(key) ?? 'null') as Saida | null; } catch { return null; } });
   const [running, setRunning] = useState(false);
   const [cancelled, setCancelled] = useState(() => localStorage.getItem(`${key}-cancelado`) === '1');
   const [error, setError] = useState('');

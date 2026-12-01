@@ -1,6 +1,7 @@
 /** Configuração do CodeMirror da Athena (bloco de notas): cada opção das Preferências fica num
  * compartimento, para mudar sem recriar o editor nem perder o histórico de desfazer. */
 import { copyLineDown, defaultKeymap, deleteLine, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { lineCutKeys } from '../services/LineCut';
 import { LanguageDescription, bracketMatching, indentOnInput, indentUnit, syntaxHighlighting, type LanguageSupport } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { gotoLine, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
@@ -91,7 +92,7 @@ export function extensions(settings: Settings, language: LanguageSupport | null,
     ...configure(settings, language, readonly).map(([slot, value]) => slot.of(value)),
     history(), drawSelection(), highlightSpecialChars(), rectangularSelection(), crosshairCursor(),
     highlightSelectionMatches(), search({ top: true }), syntaxHighlighting(classHighlighter),
-    phrases, textEditorKeys, keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+    phrases, textEditorKeys, lineCutKeys, keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
     EditorView.updateListener.of(onUpdate),
   ];
 }

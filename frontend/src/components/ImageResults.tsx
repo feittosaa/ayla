@@ -9,11 +9,12 @@ const PROVIDER: Record<string, string> = { unsplash: 'Unsplash', pexels: 'Pexels
 const openWeb = (url: string) => native('open_web', { url });
 
 /** Grade com as imagens encontradas: licença, autor, abrir grande, salvar no projeto e abrir no site. */
-export default function ImageResults({ results, project, onError }: { results: Results; project: string | null; onError: (text: string) => void }) {
+/** `onAsk`: pedido feito na barra da imagem aberta; a imagem vai anexada (salva na Iris antes, se preciso). */
+export default function ImageResults({ results, project, onError, onAsk }: { results: Results; project: string | null; onError: (text: string) => void; onAsk?: (file: FileInfo, text: string) => void }) {
   const [index, setIndex] = useState<number | null>(null);
   // Miniatura que não carrega mais (as do Pixabay valem 24 h): fica o aviso e "Abrir no site".
   const [broken, setBroken] = useState<Record<string, boolean>>({});
-  const [saved, setSaved] = useState<Record<string, string>>({}); const [saving, setSaving] = useState<string | null>(null);
+  const [saved, setSaved] = useState<Record<string, FileInfo>>({}); const [ask, setAsk] = useState(''); const [saving, setSaving] = useState<string | null>(null);
   const items = results.items.filter(item => safe(item.thumb));
   const open = index !== null ? items[index] ?? null : null;
   const step = (delta: number) => setIndex(i => i === null ? i : (i + delta + items.length) % items.length);
@@ -21,7 +22,10 @@ export default function ImageResults({ results, project, onError }: { results: R
   useEffect(() => {
     if (index === null) return;
     const key = (event: KeyboardEvent) => {
+      // Na barra de pedido, as setas andam no texto.
+      const typing = event.target instanceof HTMLInputElement;
       if (event.key === 'Escape') setIndex(null);
+      else if (typing) return;
       else if (event.key === 'ArrowRight' && items.length > 1) { event.preventDefault(); step(1); }
       else if (event.key === 'ArrowLeft' && items.length > 1) { event.preventDefault(); step(-1); }
     };
@@ -30,11 +34,20 @@ export default function ImageResults({ results, project, onError }: { results: R
     // `step` só usa o tamanho da lista.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index, items.length]);
-  async function save(item: ImageItem) {
+  /** A imagem salva uma vez serve para todos os pedidos: a mensagem só aponta para ela (sem cópia). */
+  async function save(item: ImageItem): Promise<FileInfo | null> {
     const key = `${item.provider}:${item.id}`;
+    if (saved[key]) return saved[key];
     setSaving(key);
-    try { const file = await native<FileInfo>('image_save', { item, project }); setSaved(prev => ({ ...prev, [key]: file.name })); }
-    catch (e) { onError(errorText(e)); } finally { setSaving(null); }
+    try { const file = await native<FileInfo>('image_save', { item, project }); setSaved(prev => ({ ...prev, [key]: file })); return file; }
+    catch (e) { onError(errorText(e)); return null; } finally { setSaving(null); }
+  }
+  async function submit(item: ImageItem) {
+    const text = ask.trim();
+    if (!text || !onAsk || saving) return;
+    const file = await save(item);
+    if (!file) return;
+    setAsk(''); setIndex(null); onAsk(file, text);
   }
   const credit = (item: ImageItem) => `${item.author ? `${item.author} · ` : ''}${PROVIDER[item.provider] ?? item.provider}`;
   const actions = (item: ImageItem) => {
@@ -66,6 +79,10 @@ export default function ImageResults({ results, project, onError }: { results: R
         <button type="button" className="icon-button" aria-label="Fechar (Esc)" autoFocus onClick={() => setIndex(null)}><CloseIcon size={18} /></button>
       </div>
       <img key={`${open.provider}:${open.id}`} src={safe(open.full) ? open.full : open.thumb} alt="" referrerPolicy="no-referrer" onClick={e => e.stopPropagation()} />
+      {onAsk && <form className="image-ask" onClick={e => e.stopPropagation()} onSubmit={e => { e.preventDefault(); void submit(open); }}>
+        <input value={ask} onChange={e => setAsk(e.target.value)} placeholder="Pedir algo sobre esta imagem (ex.: coloca de wallpaper)" aria-label="Pedir algo sobre esta imagem" maxLength={2000} />
+        <button type="submit" className="ghost-button" disabled={!ask.trim() || saving === `${open.provider}:${open.id}`}>{saving === `${open.provider}:${open.id}` ? 'Salvando…' : 'Pedir'}</button>
+      </form>}
       {items.length > 1 && <>
         <button type="button" className="iris-nav prev" aria-label="Anterior (←)" onClick={e => { e.stopPropagation(); step(-1); }}><ChevronLeftIcon size={26} /></button>
         <button type="button" className="iris-nav next" aria-label="Próxima (→)" onClick={e => { e.stopPropagation(); step(1); }}><ChevronRightIcon size={26} /></button>

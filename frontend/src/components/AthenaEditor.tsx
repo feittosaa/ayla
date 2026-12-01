@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { closeBrackets, closeBracketsKeymap, insertBracket } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { lineCutKeys } from '../services/LineCut';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { Annotation, Compartment, EditorState, Prec, StateEffect, StateField, Transaction, type Range } from '@codemirror/state';
@@ -373,7 +374,7 @@ export default function AthenaEditor(props: Props) {
       extensions: [
         language, language.language.data.of({ closeBrackets: pairs }), closeBrackets(), plugin, drawn, history(), findField,
         Prec.highest(keymap.of((['Enter', 'Tab', 'ArrowUp', 'ArrowDown'] as const).map(key => ({ key, run: () => options.current.onSuggestKey(key) })))),
-        Prec.high(keymap.of([{ key: 'Enter', run: leavePair }])),
+        Prec.high(keymap.of([{ key: 'Enter', run: leavePair }])), lineCutKeys,
         keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap]),
         EditorView.lineWrapping, placeholder('Comece a escrever…'),
         EditorView.contentAttributes.of({ 'aria-label': 'Conteúdo da nota', spellcheck: 'true' }),

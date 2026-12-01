@@ -89,3 +89,32 @@ export function maskedEdit(previous: string, raw: string, caret: number, max: nu
   if (raw.length > previous.length && before < digits.length && /\D/.test(value[position] ?? '')) position++;
   return { value, caret: position };
 }
+
+/** Item com período: primeiro e último dia (AAAA-MM-DD) e quantos dias dura. */
+export type Span = { date: string; end_date: string; days: number };
+/** Faixas dos itens de vários dias em cada semana da grade: cada item ganha uma linha (a mesma em
+ * todos os dias da semana), para a faixa atravessar os dias sem trocar de altura. `days` são as
+ * semanas da grade, de domingo a sábado; `lanes` diz quantas linhas cada semana reserva. */
+export type Bar<T extends Span> = { item: T; week: number; column: number; span: number; lane: number; starts: boolean; ends: boolean };
+export function layoutBars<T extends Span>(days: string[], items: T[]): { bars: Bar<T>[]; lanes: number[] } {
+  const bars: Bar<T>[] = [];
+  const lanes: number[] = [];
+  const long = items.filter(i => i.days > 1).sort((a, b) => a.date.localeCompare(b.date) || b.days - a.days);
+  for (let week = 0; week * 7 < days.length; week++) {
+    const [first, last] = [days[week * 7], days[week * 7 + 6]];
+    const taken: string[][] = [];
+    for (const item of long) {
+      if (item.end_date < first || item.date > last) continue;
+      const from = item.date < first ? first : item.date;
+      const to = item.end_date > last ? last : item.end_date;
+      const column = days.indexOf(from) - week * 7;
+      const span = days.indexOf(to) - days.indexOf(from) + 1;
+      let lane = 0;
+      while ((taken[lane] ?? []).some(d => d >= from && d <= to)) lane++;
+      (taken[lane] ??= []).push(...days.slice(week * 7 + column, week * 7 + column + span));
+      bars.push({ item, week, column, span, lane, starts: item.date === from, ends: item.end_date === to });
+    }
+    lanes.push(taken.length);
+  }
+  return { bars, lanes };
+}

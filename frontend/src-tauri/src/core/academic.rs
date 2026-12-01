@@ -34,7 +34,7 @@ pub fn terms(message: &str) -> String {
 
 pub fn terms_request(message: &str, rules: &str) -> Vec<Value> {
     vec![
-        json!({"role":"system","content":"Extraia o tema de uma pesquisa acadêmica. Responda só com JSON {\"pt\": \"termos em português\", \"en\": \"terms in English\"}, 2 a 6 palavras-chave cada, sem palavras como artigo, paper, pesquisa, estudo."}),
+        json!({"role":"system","content":format!("Extraia o tema de uma pesquisa acadêmica. Responda só com JSON {{\"pt\": \"termos em português\", \"en\": \"terms in English\", \"variantes\": [\"…\"]}}, 2 a 6 palavras-chave cada, sem palavras como artigo, paper, pesquisa, estudo. {}", super::images::VARIANTS)}),
         json!({"role":"user","content":format!("Pedido: {message}\nSugestão pelas regras: {rules}")}),
     ]
 }
@@ -146,6 +146,30 @@ pub fn scholar_url(query: &str) -> String {
 pub const SOURCES: &[(&str, &str)] = &[("openalex", "OpenAlex"), ("crossref", "Crossref"), ("arxiv", "arXiv"), ("scholar", "Google Acadêmico")];
 
 /// `only` vazio usa todas; senão, só as escolhidas na barra.
+/// O tema principal e as variantes (termos semelhantes) ao mesmo tempo: alterna os resultados,
+/// sem repetir o mesmo trabalho (pelo título).
+pub async fn search_many(client: &reqwest::Client, pt: &str, en: &str, variants: &[String], only: &[String]) -> (Vec<Work>, Vec<&'static str>) {
+    let mut set = tokio::task::JoinSet::new();
+    let queries: Vec<(String, String)> = std::iter::once((pt.to_string(), en.to_string())).chain(variants.iter().map(|v| (v.clone(), v.clone()))).collect();
+    for (i, (pt, en)) in queries.into_iter().enumerate() {
+        let (client, only) = (client.clone(), only.to_vec());
+        set.spawn(async move { (i, search(&client, &pt, &en, &only).await) });
+    }
+    let mut results = set.join_all().await;
+    results.sort_by_key(|(i, _)| *i);
+    let mut works: Vec<Work> = Vec::new();
+    let mut failed: Vec<&'static str> = Vec::new();
+    let longest = results.iter().map(|(_, (w, _))| w.len()).max().unwrap_or(0);
+    let key = |w: &Work| w.title.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    for round in 0..longest {
+        for (_, (list, _)) in &results {
+            if let Some(w) = list.get(round) { if !works.iter().any(|o| key(o) == key(w)) { works.push(w.clone()); } }
+        }
+    }
+    for (_, (_, f)) in &results { for p in f { if !failed.contains(p) { failed.push(p); } } }
+    (works, failed)
+}
+
 pub async fn search(client: &reqwest::Client, pt: &str, en: &str, only: &[String]) -> (Vec<Work>, Vec<&'static str>) {
     let wants = |id: &str| only.is_empty() || only.iter().any(|o| o == id);
     let select = "id,doi,display_name,publication_year,authorships,primary_location,open_access,cited_by_count,abstract_inverted_index";
