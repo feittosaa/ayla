@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useContextMenu } from './useContextMenu';
 import { listen } from '@tauri-apps/api/event';
 import ProjectSources, { type ProjectSource } from './ProjectSources';
 import ProjectLook, { IconMask } from './ProjectLook';
@@ -7,7 +8,7 @@ import Chat from './Chat';
 import MemoryPanel from './MemoryPanel';
 import AppVersion from './AppVersion';
 import { native, errorText, fileLabels, formatBytes, type Conversation, type FileInfo, type Project, type Snapshot } from '../services/Desktop';
-import { ChevronLeftIcon, ChevronRightIcon, CloudIcon, DatabaseIcon, EyeOffIcon, WarningIcon, ImageIcon, ComputerIcon, FileIcon, PencilIcon, PinIcon, PlusIcon, SidebarIcon, TrashIcon } from './Icons';
+import { ChevronLeftIcon, ChevronRightIcon, CloudIcon, DatabaseIcon, EyeOffIcon, WarningIcon, ImageIcon, ComputerIcon, FileIcon, PencilIcon, PinIcon, UnreadIcon, PlusIcon, SidebarIcon, TrashIcon } from './Icons';
 import BrandMark from './BrandMark';
 import BasesDialog from './BasesDialog';
 import { listBases, onBasesChanged, basesChanged, type Base } from '../services/Bases';
@@ -61,9 +62,14 @@ function readPinnedConversations(key: string): string[] {
 
 export default function Space({ snapshot, refresh, project, active, compact = false, quickOpening, onDeleted, onOpenSettings, onOpenNote, onOpenSource, projects = [], onOpenProject, onNewProject, onBack, incoming }: Props) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const menu = useContextMenu();
   // Cada conversa respondendo fica montada (oculta) para a resposta seguir enquanto outra é aberta.
   const [slots, setSlots] = useState<Slot[]>([{ key: 'c0', conversation: null, busy: false }]);
-  const [activeKey, setActiveKey] = useState('c0');
+  const [activeKey, setActiveState] = useState('c0');
+  // A conversa ativa também numa referência: o efeito que desmonta as conversas paradas pode rodar
+  // depois de um clique em "Nova conversa" com o valor antigo e apagaria a conversa recém-criada.
+  const activeKeyRef = useRef('c0');
+  const setActiveKey = useCallback((key: string) => { activeKeyRef.current = key; setActiveState(key); }, []);
   const conversation = slots.find(s => s.key === activeKey)?.conversation ?? null;
   /** Troca a conversa em todas as abas onde ela aparece (título, permissão). */
   const replaceConversation = useCallback((id: string, change: (c: Conversation) => Conversation | null) => {
@@ -82,6 +88,8 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
   const [compactSidebar, setCompactSidebar] = useState(false);
   const sidebar = compact ? compactSidebar : narrow ? overlaySidebar : normalSidebar;
   const setSidebar = compact ? setCompactSidebar : narrow ? setOverlaySidebar : setNormalSidebar;
+  // "Nova conversa" põe o cursor na barra de mensagem (cada clique é um pedido novo de foco).
+  const [newChatFocus, setNewChatFocus] = useState<number | null>(null);
   const focusComposer = compact && active ? quickOpening : null;
   useLayoutEffect(() => {
     if (focusComposer == null) return;
@@ -135,16 +143,28 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
       return at <= 0 ? prev : [prev[at], ...prev.slice(0, at), ...prev.slice(at + 1)];
     });
   }, []);
-  /** Uma conversa que terminou de responder fora da tela deixa de ficar montada. */
+  /** Não lida: destaque na lateral até abrir a conversa (guardado no banco). */
+  const markUnread = useCallback((id: string, unread: boolean) => {
+    setConversations(prev => prev.map(c => c.id === id ? { ...c, unread } : c));
+    setSlots(prev => prev.map(s => s.conversation?.id === id ? { ...s, conversation: { ...s.conversation, unread } } : s));
+    void native('conversation_unread', { id, unread }).catch(e => setError(errorText(e)));
+  }, []);
+  // Para saber, quando uma resposta termina, se a pessoa está olhando para aquela conversa.
+  const watching = useRef({ activeKey: 'c0', view: 'chat' as View, active: true, slots: [] as Slot[] });
+  /** Uma conversa que terminou de responder fora da tela deixa de ficar montada e fica não lida. */
   const setSlotBusy = useCallback((key: string, busy: boolean) => {
+    const now = watching.current;
+    const slot = now.slots.find(s => s.key === key);
+    if (slot && slot.busy && !busy && slot.conversation && (key !== now.activeKey || now.view !== 'chat' || !now.active)) markUnread(slot.conversation.id, true);
     setSlots(prev => {
       const slot = prev.find(s => s.key === key);
       if (!slot || slot.busy === busy) return prev;
       return prev.map(s => s.key === key ? { ...s, busy } : s);
     });
-  }, []);
-  useEffect(() => { setSlots(prev => prev.some(s => s.key !== activeKey && !s.busy) ? prev.filter(s => s.key === activeKey || s.busy) : prev); }, [slots, activeKey]);
+  }, [markUnread]);
+  useEffect(() => { setSlots(prev => { const active = activeKeyRef.current; return prev.some(s => s.key !== active && !s.busy) ? prev.filter(s => s.key === active || s.busy) : prev; }); }, [slots, activeKey]);
   const busyIds = new Set(slots.filter(s => s.busy && s.conversation).map(s => s.conversation!.id));
+  useEffect(() => { watching.current = { activeKey, view, active, slots }; });
   /** Atualiza uma conversa na lista (e a aberta) sem trocar de conversa. */
   const patch = useCallback((item: Conversation) => {
     setConversations(prev => prev.map(c => c.id === item.id ? item : c));
@@ -219,6 +239,7 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming]);
   function openConversation(item: Conversation | null) {
+    if (item?.unread) markUnread(item.id, false);
     const open = item && slots.find(s => s.conversation?.id === item.id);
     const current = slots.find(s => s.key === activeKey);
     if (open) setActiveKey(open.key);
@@ -229,9 +250,11 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
     }
     setView('chat');
     if (compact || narrow) setSidebar(false);
+    if (!item) setNewChatFocus(n => (n ?? 0) + 1);
   }
 
   return <div className="chat-layout">
+    {menu.element}
     {addingBase && <BasesDialog hidden={hidden} onClose={() => setAddingBase(false)} onRestored={() => { basesChanged(); void refresh(); }} />}
     {(compact || narrow) && sidebar && <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setSidebar(false)} />}
     {sidebar && <aside className="sidebar" aria-label={project ? `Projeto ${project.name}` : 'Conversas'}>
@@ -284,13 +307,18 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
               <small>Mensagens e arquivos dela somem. O que a Ayla aprendeu fica em Memória.</small>
               <div className="row-actions"><button className="danger-action" onClick={() => void remove(item)}>Apagar</button><button className="ghost-button" onClick={() => setConfirming(null)}>Cancelar</button></div>
             </div>
-          : <div key={item.id} className="conversation-row">
-              <button className="conversation-item" aria-current={view === 'chat' && item.id === conversation?.id ? 'page' : undefined} onClick={() => openConversation(item)} onDoubleClick={() => { setEditing(item.id); setDraftTitle(item.title); }} title={busyIds.has(item.id) ? `${item.title} · respondendo…` : item.title}>{busyIds.has(item.id) && <span className="conversation-spinner" role="status" aria-label="Respondendo"><i /><i /><i /></span>}{item.private && <span className="conversation-private" role="img" aria-label="Sensível" title="Sensível: fica só neste computador"><EyeOffIcon size={13} /></span>}{item.title}</button>
+          : <div key={item.id} className="conversation-row" onContextMenu={menu.open(() => [
+              { label: 'Abrir', onSelect: () => openConversation(item) },
+              { label: item.unread ? 'Marcar como lida' : 'Marcar como não lida', icon: <UnreadIcon size={15} />, onSelect: () => markUnread(item.id, !item.unread) },
+              { label: pinnedIds.has(item.id) ? 'Desafixar do topo' : 'Fixar no topo', icon: <PinIcon size={15} />, onSelect: () => pinConversation(item.id, !pinnedIds.has(item.id)) },
+              { label: 'Renomear', icon: <PencilIcon size={15} />, onSelect: () => { setConfirming(null); setEditing(item.id); setDraftTitle(item.title); } },
+              'separator',
+              { label: 'Apagar…', icon: <TrashIcon size={15} />, danger: true, disabled: busyIds.has(item.id), onSelect: () => { setEditing(null); setConfirming(item.id); } },
+            ], `Opções de “${item.title}”`)}>
+              <button className={item.unread ? 'conversation-item unread' : 'conversation-item'} aria-current={view === 'chat' && item.id === conversation?.id ? 'page' : undefined} onClick={() => openConversation(item)} onDoubleClick={() => { setEditing(item.id); setDraftTitle(item.title); }} title={busyIds.has(item.id) ? `${item.title} · respondendo…` : item.title}>{busyIds.has(item.id) && <span className="conversation-spinner" role="status" aria-label="Respondendo"><i /><i /><i /></span>}{item.unread && <span className="conversation-unread" role="img" aria-label="Não lida" />}{item.private && <span className="conversation-private" role="img" aria-label="Sensível" title="Sensível: fica só neste computador"><EyeOffIcon size={13} /></span>}{item.title}</button>
               <span className="row-tools">
                 <button className="icon-button tiny conversation-pin" aria-pressed={pinnedIds.has(item.id)} title={pinnedIds.has(item.id) ? 'Desafixar do topo' : 'Fixar no topo'}
                   aria-label={`${pinnedIds.has(item.id) ? 'Desafixar' : 'Fixar'} “${item.title}”`} onClick={() => pinConversation(item.id, !pinnedIds.has(item.id))}><PinIcon size={15} /></button>
-                <button className="icon-button tiny" aria-label={`Renomear “${item.title}”`} title="Renomear" onClick={() => { setConfirming(null); setEditing(item.id); setDraftTitle(item.title); }}><PencilIcon size={15} /></button>
-                <button className="icon-button tiny" aria-label={`Apagar “${item.title}”`} title="Apagar" disabled={busyIds.has(item.id)} onClick={() => { setEditing(null); setConfirming(item.id); }}><TrashIcon size={15} /></button>
               </span>
             </div>)}
         {error && view === 'chat' && <p className="sidebar-error" role="alert">{error}</p>}
@@ -300,7 +328,7 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
 
     {/* A conversa fica montada ao ver a visão geral ou a memória: uma resposta em andamento continua. */}
     {slots.map(slot => <div key={slot.key} className="chat-slot" hidden={view !== 'chat' || slot.key !== activeKey}>
-      <Chat snapshot={snapshot} refresh={refresh} project={project} conversation={slot.conversation} onConversation={item => onConversation(slot.key, item)} onBusy={busy => { setSlotBusy(slot.key, busy); if (busy && slot.conversation) toTop(slot.conversation.id); }} onShowSidebar={sidebar ? undefined : () => setSidebar(true)} active={active && view === 'chat' && slot.key === activeKey} focusComposer={slot.key === activeKey ? focusComposer : null} onOpenSettings={onOpenSettings} onOpenNote={onOpenNote} attach={slot.attach}
+      <Chat snapshot={snapshot} refresh={refresh} project={project} conversation={slot.conversation} onConversation={item => onConversation(slot.key, item)} onBusy={busy => { setSlotBusy(slot.key, busy); if (busy && slot.conversation) toTop(slot.conversation.id); }} onShowSidebar={sidebar ? undefined : () => setSidebar(true)} active={active && view === 'chat' && slot.key === activeKey} focusComposer={slot.key === activeKey ? focusComposer ?? newChatFocus : null} onOpenSettings={onOpenSettings} onOpenNote={onOpenNote} attach={slot.attach}
         bases={slot.key === activeKey ? picked : []} onBasesUsed={() => setPicked([])} onRemoveBase={id => setPicked(prev => prev.filter(p => p.id !== id))}
         onDiscarded={id => setConversations(prev => prev.filter(c => c.id !== id))} />
     </div>)}

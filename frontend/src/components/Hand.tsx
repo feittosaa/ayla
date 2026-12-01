@@ -3,6 +3,7 @@ import BrandMark from './BrandMark';
 import ChatHand, { type HandCard } from './ChatHand';
 import Confirm from './Confirm';
 import HandDotfiles from './HandDotfiles';
+import HandGrub from './HandGrub';
 import HandPrograms from './HandPrograms';
 import HandRoutines from './HandRoutines';
 import HandShortcuts from './HandShortcuts';
@@ -13,17 +14,17 @@ import './Hand.css';
 import { baseOf, nameOf, short, size, when, type Achado, type Lote, type Resultado, type Saida } from '../services/Hand';
 
 type Estado = { pastas: string[]; padrao: boolean; capturas: string; home: string; ferramentas: Record<string, boolean> };
-type Section = 'tarefa' | 'rotinas' | 'buscar' | 'programas' | 'atalhos' | 'dotfiles' | 'comandos' | 'historico' | 'pastas';
+type Section = 'tarefa' | 'rotinas' | 'buscar' | 'programas' | 'atalhos' | 'dotfiles' | 'grub' | 'comandos' | 'historico' | 'pastas';
 
 /** Seções: "Pedir uma tarefa" fica no alto, como a nova conversa da Ayla; o resto são ferramentas.
  * Capturas, organizar pastas, teclado, mouse e janelas são pedidos na tarefa (ou na conversa). */
 const tools: { id: Section; label: string; cmd: string }[] = [
   { id: 'rotinas', label: 'Rotinas', cmd: 'cron' }, { id: 'buscar', label: 'Buscar arquivos', cmd: 'find' }, { id: 'programas', label: 'Programas', cmd: 'apps' },
-  { id: 'atalhos', label: 'Atalhos e macros', cmd: 'bind' }, { id: 'dotfiles', label: 'Dotfiles', cmd: 'git' }, { id: 'comandos', label: 'Comandos', cmd: 'sh' },
+  { id: 'atalhos', label: 'Atalhos e macros', cmd: 'bind' }, { id: 'dotfiles', label: 'Dotfiles', cmd: 'git' }, { id: 'grub', label: 'Tema do GRUB', cmd: 'grub' }, { id: 'comandos', label: 'Comandos', cmd: 'sh' },
   { id: 'historico', label: 'Histórico', cmd: 'log' }, { id: 'pastas', label: 'Pastas liberadas', cmd: 'chmod' },
 ];
-const titles: Record<Section, string> = { tarefa: 'Pedir uma tarefa', rotinas: 'Rotinas', buscar: 'Buscar arquivos', programas: 'Programas', atalhos: 'Atalhos e macros', dotfiles: 'Dotfiles', comandos: 'Comandos', historico: 'Histórico', pastas: 'Pastas liberadas' };
-const cmds: Record<Section, string> = { tarefa: 'hand', rotinas: 'cron', buscar: 'find', programas: 'apps', atalhos: 'bind', dotfiles: 'git', comandos: 'sh', historico: 'log', pastas: 'chmod' };
+const titles: Record<Section, string> = { tarefa: 'Pedir uma tarefa', rotinas: 'Rotinas', buscar: 'Buscar arquivos', programas: 'Programas', atalhos: 'Atalhos e macros', dotfiles: 'Dotfiles', grub: 'Tema do GRUB', comandos: 'Comandos', historico: 'Histórico', pastas: 'Pastas liberadas' };
+const cmds: Record<Section, string> = { tarefa: 'hand', rotinas: 'cron', buscar: 'find', programas: 'apps', atalhos: 'bind', dotfiles: 'git', grub: 'grub', comandos: 'sh', historico: 'log', pastas: 'chmod' };
 const tipos: [string, string][] = [['imagem', 'Imagens'], ['pdf', 'PDFs'], ['documento', 'Textos e documentos'], ['video', 'Vídeos'], ['audio', 'Áudio'], ['compactado', 'Compactados'], ['instalador', 'Instaladores'], ['pasta', 'Pastas']];
 
 /** Hand: a mão da Ayla no computador. Tudo neste computador, nada vai para a nuvem. */
@@ -65,6 +66,7 @@ export default function Hand({ active }: { active: boolean }) {
         {section === 'programas' && <HandPrograms active={active && section === 'programas'} fail={fail} />}
         {section === 'atalhos' && <HandShortcuts active={active && section === 'atalhos'} fail={fail} />}
         {section === 'dotfiles' && <HandDotfiles active={active && section === 'dotfiles'} />}
+        {section === 'grub' && <HandGrub active={active && section === 'grub'} />}
         {section === 'comandos' && <Commands />}
         {section === 'historico' && <History active={active && section === 'historico'} home={home} fail={fail} />}
         {section === 'pastas' && <Folders estado={estado} reload={load} fail={fail} />}

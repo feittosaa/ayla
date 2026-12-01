@@ -37,6 +37,10 @@ fn has(text: &str, terms: &[&str]) -> bool {
 
 /// Pedido explícito de busca de imagens.
 pub fn request(message: &str) -> Option<Kind> {
+    // "Baixa os vídeos das abas abertas no meu Zen": é do Hand (abas do navegador), não busca de imagens.
+    if super::hand::pede_mover_esses(message).is_some() || super::hand::pedido(message).is_some_and(|p| matches!(p, super::hand::Pedido::AbasBaixar { .. })) {
+        return None;
+    }
     let text = fold(message);
     if !has(&text, NOUNS) || has(&text, CREATE) {
         return None;
@@ -102,12 +106,25 @@ pub fn terms(message: &str) -> String {
 /// Pedido ao modelo local: termos curtos em português e em inglês (as fontes buscam melhor em inglês).
 pub fn terms_request(message: &str, rules: &str) -> Vec<Value> {
     vec![
-        json!({"role":"system","content":"Extraia o assunto de uma busca de imagens. Responda só com JSON {\"pt\": \"termos em português\", \"en\": \"terms in English\"}, 1 a 5 palavras cada, sem palavras como imagem, foto, wallpaper, apresentação, livre."}),
+        json!({"role":"system","content":format!("Extraia o assunto de uma busca de imagens. Responda só com JSON {{\"pt\": \"termos em português\", \"en\": \"terms in English\", \"variantes\": [\"…\"]}}, 1 a 5 palavras cada, sem palavras como imagem, foto, wallpaper, apresentação, livre. {VARIANTS}")}),
         json!({"role":"user","content":format!("Pedido: {message}\nSugestão pelas regras: {rules}")}),
     ]
 }
+/// Pedido das variantes, igual para todas as buscas.
+pub const VARIANTS: &str = "Em \"variantes\", até 3 buscas alternativas em inglês com termos semelhantes (sinônimos, nomes populares, temas próximos), diferentes de \"en\", para achar mais resultados.";
 pub fn terms_schema() -> Value {
-    json!({"type":"object","properties":{"pt":{"type":"string"},"en":{"type":"string"}},"required":["pt","en"],"additionalProperties":false})
+    json!({"type":"object","properties":{"pt":{"type":"string"},"en":{"type":"string"},"variantes":{"type":"array","items":{"type":"string"},"maxItems":3}},"required":["pt","en","variantes"],"additionalProperties":false})
+}
+/// Até 3 variantes do modelo, limpas, sem repetir o termo principal nem umas às outras.
+pub fn parse_variants(raw: &str, main: &str) -> Vec<String> {
+    let value: Value = serde_json::from_str(raw.trim()).unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for v in value["variantes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let v: String = clean_terms(v.trim()).chars().take(100).collect();
+        if !v.is_empty() && !v.eq_ignore_ascii_case(main) && !out.iter().any(|o| o.eq_ignore_ascii_case(&v)) { out.push(v); }
+        if out.len() == 3 { break; }
+    }
+    out
 }
 pub fn parse_terms(raw: &str) -> Option<(String, String)> {
     let value: Value = serde_json::from_str(raw.trim()).ok()?;
@@ -262,6 +279,36 @@ pub fn sources(kind: Kind) -> &'static [&'static str] {
 pub fn chosen(kind: Kind, only: &[String]) -> Vec<&'static str> {
     let all: &[&str] = &["unsplash", "pexels", "pixabay", "wallhaven"];
     if only.is_empty() { sources(kind).to_vec() } else { all.iter().copied().filter(|p| only.iter().any(|o| o == p)).collect() }
+}
+
+/// Busca o termo principal e as variantes ao mesmo tempo e junta: alterna entre as buscas (a
+/// primeira de cada, depois a segunda…), sem repetir imagens; falhas sem repetição.
+pub async fn search_many(client: &reqwest::Client, kind: Kind, queries: &[String], keys: &Keys, providers: &[&'static str]) -> (Vec<Item>, Vec<String>) {
+    let mut set = tokio::task::JoinSet::new();
+    for (i, q) in queries.iter().enumerate() {
+        let (client, keys, q, providers) = (client.clone(), keys.clone(), q.clone(), providers.to_vec());
+        set.spawn(async move { (i, search(&client, kind, &q, &keys, &providers).await) });
+    }
+    let mut results = set.join_all().await;
+    results.sort_by_key(|(i, _)| *i);
+    let lists: Vec<Vec<Item>> = results.iter().map(|(_, (items, _))| items.clone()).collect();
+    let mut failed: Vec<String> = Vec::new();
+    for (_, (_, f)) in &results { for p in f { if !failed.contains(p) { failed.push(p.clone()); } } }
+    (interleave(lists), failed)
+}
+
+/// Junta listas alternando entre elas, sem repetir a mesma imagem (fonte e id).
+pub fn interleave(lists: Vec<Vec<Item>>) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    for round in 0..longest {
+        for list in &lists {
+            if let Some(item) = list.get(round) {
+                if !out.iter().any(|o| o.provider == item.provider && o.id == item.id) { out.push(item.clone()); }
+            }
+        }
+    }
+    out
 }
 
 pub async fn search(client: &reqwest::Client, kind: Kind, query: &str, keys: &Keys, providers: &[&'static str]) -> (Vec<Item>, Vec<String>) {
@@ -432,6 +479,13 @@ mod tests {
         assert_eq!(terms("me acha um wallpaper de cidade cyberpunk"), "cidade cyberpunk");
         assert_eq!(terms("fotos livres de café para mockup"), "cafe");
         assert_eq!(parse_terms(r#"{"pt":"montanhas","en":"snowy mountains"}"#), Some(("montanhas".into(), "snowy mountains".into())));
+        assert_eq!(parse_variants(r#"{"pt":"x","en":"snowy mountains","variantes":["Snowy Mountains","alpine peaks","mountain wallpapers","winter range","extra"]}"#, "snowy mountains"),
+            ["alpine peaks", "mountain", "winter range"], "sem repetir o principal, sem 'wallpapers', até 3");
+        assert!(parse_variants(r#"{"pt":"x","en":"y"}"#, "y").is_empty());
+        let item = |provider: &'static str, id: &str| Item { provider, id: id.into(), thumb: String::new(), full: String::new(), page: String::new(), author: String::new(), author_url: String::new(),
+            license: "livre", license_name: "", license_url: "", width: 1, height: 1, download_ping: None, attribution: None };
+        let merged = interleave(vec![vec![item("pexels", "1"), item("pexels", "2")], vec![item("pexels", "1"), item("unsplash", "9")], vec![]]);
+        assert_eq!(merged.iter().map(|i| (i.provider, i.id.as_str())).collect::<Vec<_>>(), [("pexels", "1"), ("pexels", "2"), ("unsplash", "9")], "alterna e não repete");
         assert_eq!(parse_terms(r#"{"pt":"wallpapers legais de one piece","en":"one piece wallpapers 4K"}"#), Some(("one piece".into(), "one piece".into())));
         assert_eq!(clean_terms("wallpapers"), "wallpapers", "não esvazia");
         assert_eq!(request("procura pra mim uns 5 wallpapers legais de one piece"), Some(Kind::Wallpaper));
@@ -440,6 +494,8 @@ mod tests {
         assert_eq!(request("me manda umas fotos de praia"), Some(Kind::Reference));
         assert_eq!(request("3 imagens de gato preto"), Some(Kind::Reference), "quantidade também indica pedido");
         assert_eq!(request("como troco o wallpaper do hyprland?"), None);
+        assert_eq!(request("baixa todos os videos de wallpaper abertos no site desktophut em todas as abas abertas no meu zen"), None, "abas do navegador são do Hand");
+        assert_eq!(request("passa esses wallpapers pra pasta Wallpapers/animated"), None, "mover o que acabou de ser baixado é do Hand");
         assert_eq!(terms("procura pra mim uns 5 wallpapers legais de one piece"), "one piece");
         assert_eq!(count("procura pra mim uns 5 wallpapers legais de one piece"), Some(5));
         assert_eq!(count("me mostra três fotos de praia"), Some(3));

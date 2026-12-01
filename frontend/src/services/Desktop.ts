@@ -41,7 +41,7 @@ export type Fact = { id: string; content: string; kind: string; privacy: Privacy
 export type Project = { id: string; name: string; description: string; created_at: number; updated_at: number; conversations: number; memories: number; folder?: string | null; icon?: string | null; icon_svg?: string | null; color?: string | null };
 export type MemoryList = { facts: Fact[]; enabled: boolean; ready: boolean };
 /** `private`: tem resposta privada de uma extensão local (ícone de sensível na lateral). */
-export type Conversation = { id: string; title: string; cloud_consent: boolean; project_id: string | null; private?: boolean };
+export type Conversation = { id: string; title: string; cloud_consent: boolean; project_id: string | null; private?: boolean; unread?: boolean };
 export type FileKind = 'image' | 'gif' | 'pdf' | 'text' | 'audio' | 'video';
 export type FileInfo = { id: string; name: string; kind: FileKind; bytes: number; created_at: number; conversation_id: string | null; project_id: string | null; message_id: number | null };
 export const fileLabels: Record<FileKind, string> = { image: 'Imagem', gif: 'GIF', pdf: 'PDF', text: 'Texto', audio: 'Áudio', video: 'Vídeo' };

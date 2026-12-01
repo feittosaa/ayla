@@ -43,6 +43,8 @@ export const LockIcon = ({ size }: Props) => <Icon size={size}><rect x="5" y="11
 export const ImportIcon = ({ size }: Props) => <Icon size={size}><path d="M12 3v12M7 10l5 5 5-5M4 17v3h16v-3" /></Icon>;
 export const KeyIcon = ({ size }: Props) => <Icon size={size}><circle cx="8" cy="15" r="4" /><path d="M10.8 12.2 20 3M16 7l3 3M14 9l2 2" /></Icon>;
 export const UnlockIcon = ({ size }: Props) => <Icon size={size}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 7.5-2" /></Icon>;
+/** Envelope com um ponto: marcar como não lida. */
+export const UnreadIcon = ({ size }: Props) => <Icon size={size}><path d="M13 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6" /><path d="M3 8l9 6 4-2.7" /><circle cx="19" cy="6" r="3" /></Icon>;
 export const PinIcon = ({ size }: Props) => <Icon size={size}><path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z" /></Icon>;
 export const ColumnsIcon = ({ size }: Props) => <Icon size={size}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M12 4v16" /></Icon>;
 export const GitIcon = ({ size }: Props) => <Icon size={size}><circle cx="6" cy="6" r="2.2" /><circle cx="6" cy="18" r="2.2" /><circle cx="18" cy="8" r="2.2" /><path d="M6 8.2v7.6M18 10.2c0 4-4 4.5-10.2 6.6" /></Icon>;

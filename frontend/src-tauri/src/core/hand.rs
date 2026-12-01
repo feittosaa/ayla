@@ -288,8 +288,9 @@ pub struct IrisRegistro {
 pub trait IrisOrigem {
     /// Caminho do arquivo guardado e o registro dele.
     fn tirar(&self, id: &str) -> Result<(PathBuf, IrisRegistro), String>;
-    /// Depois de mover: o arquivo sai da Iris (registro e pasta dele nos dados da Ayla).
-    fn esquecer(&self, registro: &IrisRegistro) -> Result<(), String>;
+    /// Depois de mover para `para`: a cópia sai dos dados da Ayla e o registro passa a apontar
+    /// para o novo lugar (anexos continuam abrindo; a Iris o mostra como arquivo do sistema).
+    fn esquecer(&self, registro: &IrisRegistro, para: &Path) -> Result<(), String>;
     /// Desfazer: o arquivo em `de` volta para a Iris com o mesmo registro.
     fn devolver(&self, de: &Path, registro: &IrisRegistro) -> Result<(), String>;
 }
@@ -305,6 +306,50 @@ fn unique_target(to: &Path, taken: &mut HashSet<PathBuf>) -> PathBuf {
     }
     taken.insert(target.clone());
     target
+}
+
+/// Plano para mover arquivos soltos para `pasta`, sem sobrescrever nada.
+pub fn plan_mover(arquivos: &[PathBuf], pasta: &Path) -> Vec<Passo> {
+    let mut taken = HashSet::new();
+    let mut steps: Vec<Passo> = arquivos.iter().filter_map(|de| {
+        let para = unique_target(&pasta.join(de.file_name()?), &mut taken);
+        Some(Passo::Mover { de: de.to_string_lossy().into_owned(), para: para.to_string_lossy().into_owned() })
+    }).collect();
+    if !pasta.exists() { steps.insert(0, Passo::Pasta { caminho: pasta.to_string_lossy().into_owned() }); }
+    steps
+}
+
+/// "pasta Wallpapers/animated": a pasta liberada pelo nome e as subpastas depois dela (criadas se
+/// faltarem). Nunca sai da pasta de partida (sem `..`).
+pub fn pasta_com_subpasta(texto: &str, pastas: &[PathBuf]) -> Option<PathBuf> {
+    let plain = fold(texto);
+    let inicio = plain.find("pasta ").map(|i| i + 6).unwrap_or(0);
+    let bruto: String = texto.chars().skip(plain[..inicio].chars().count()).collect();
+    let bruto = bruto.trim().trim_matches(|c: char| c == '.' || c == ',' || c == '!' || c == '?' || c == '"' || c == '“' || c == '”' || c == '`');
+    let mut partes = bruto.split('/').map(str::trim).filter(|p| !p.is_empty());
+    let primeira = partes.next()?;
+    // Várias palavras ("área de trabalho/Vídeos"): o nome vale até a barra.
+    let base = pasta_destino(primeira, pastas)?;
+    let resto: Vec<&str> = partes.collect();
+    if resto.iter().any(|p| *p == ".." || *p == "." || p.contains('\\')) { return None; }
+    // Subpasta que já existe com outra caixa ("animated" × "Animated"): usa a existente.
+    Some(resto.iter().fold(base, |dir, p| {
+        let existente = fs::read_dir(&dir).into_iter().flatten().flatten().find(|e| e.path().is_dir() && fold(&e.file_name().to_string_lossy()) == fold(p));
+        existente.map(|e| e.path()).unwrap_or_else(|| dir.join(p))
+    }))
+}
+
+/// "move esses wallpapers pra pasta X" (ou "passa eles pra pasta X"): verbo de mover, "esses/eles"
+/// e a pasta. Só vale logo depois de uma resposta que baixou ou achou arquivos.
+pub fn pede_mover_esses(text: &str) -> Option<String> {
+    let w = words(text);
+    let has = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
+    let verbo = ["move", "mova", "mover", "passa", "passe", "passar", "poe", "ponha", "coloca", "coloque", "colocar", "leva", "leve", "levar", "manda", "mande", "mandar", "transfere", "transfira", "guarda", "guarde", "salva", "salve"];
+    let esses = ["esses", "essas", "eles", "elas", "estes", "estas", "isso", "todos", "todas", "baixados", "baixadas"];
+    if !(has(&verbo) && has(&esses) && has(&["pasta"])) { return None; }
+    let plain = fold(text);
+    let destino: String = text.chars().skip(plain.rfind("pasta ")? + 6).collect();
+    (!destino.trim().is_empty()).then(|| destino.trim().to_string())
 }
 
 /// Plano para levar arquivos da Iris (id, nome) para `pasta`, sem sobrescrever nada.
@@ -521,7 +566,7 @@ pub fn apply(plan: &[Passo], allowed: &[PathBuf], titulo: &str, iris: Option<&dy
                 if Path::new(para).exists() { return Err("o destino já existe".to_string()); }
                 let (from, registro) = iris.tirar(arquivo)?;
                 move_path(&from, Path::new(para)).map_err(|e| e.to_string())?;
-                if let Err(error) = iris.esquecer(&registro) {
+                if let Err(error) = iris.esquecer(&registro, Path::new(para)) {
                     // Sem atualizar o registro, o arquivo volta para não sumir da Iris.
                     let _ = move_path(Path::new(para), &from);
                     return Err(error);
@@ -657,6 +702,24 @@ fn caminho(arg: &str, home: &Path) -> Option<PathBuf> {
         else if arg.starts_with('~') { return None } else if Path::new(arg).is_absolute() { PathBuf::from(arg) } else { home.join(arg) };
     let path = PathBuf::from(path.to_string_lossy().trim_end_matches('/').to_string()).components().filter(|c| !matches!(c, Component::CurDir)).collect::<PathBuf>();
     (!path.components().any(|c| matches!(c, Component::ParentDir))).then_some(path)
+}
+
+/// `mv` de arquivos guardados na Iris (`<dados>/files/<id>/<nome>`) para uma pasta: os ids e a
+/// pasta, para virar passos da Iris (o registro acompanha e dá para desfazer) em vez de um `mv` cru.
+pub fn mv_da_iris(comando: &str, home: &Path, dados: &Path) -> Option<(Vec<String>, PathBuf)> {
+    let w = palavras(comando.trim())?;
+    if w[0] != "mv" { return None; }
+    let (opcoes, nomes): (Vec<&String>, Vec<&String>) = w[1..].iter().filter(|a| a.as_str() != "--").partition(|a| a.starts_with('-'));
+    if opcoes.iter().any(|o| !["-v", "-n"].contains(&o.as_str())) || nomes.len() < 2 { return None; }
+    let paths: Vec<PathBuf> = nomes.iter().map(|a| caminho(a, home)).collect::<Option<_>>()?;
+    let (destino, origens) = paths.split_last()?;
+    let files = dados.join("files");
+    let ids = origens.iter().map(|o| {
+        let rest = o.strip_prefix(&files).ok()?;
+        let parts: Vec<_> = rest.components().collect();
+        (parts.len() == 2).then(|| parts[0].as_os_str().to_string_lossy().into_owned())
+    }).collect::<Option<Vec<_>>>()?;
+    (destino.is_dir() && !destino.starts_with(dados)).then(|| (ids, destino.clone()))
 }
 
 /// Comando que roda sem pedir confirmação, ou `None` (pede, como antes). `dados`: pasta da Ayla.
@@ -872,6 +935,13 @@ pub enum Pedido {
     /// Ajustar o vídeo do papel de parede atual à resolução da tela ("ajusta a resolução do meu
     /// wallpaper"): cópia ao lado do original, aplicada no lugar dele.
     AjustarFundo,
+    /// Baixar os vídeos das abas abertas no Zen de um site ("baixa os vídeos abertos no site X em
+    /// todas as abas"): lista as abas e espera a aprovação antes de baixar. Sem `pasta`, vão para a
+    /// Iris; com ela ("salva na pasta Wallpapers"), para essa pasta liberada.
+    AbasBaixar { site: String, pasta: Option<String> },
+    /// "move esses wallpapers pra pasta Wallpapers/animated" logo depois do download das abas: leva
+    /// o que a resposta anterior baixou. `destino`: o texto depois de "pasta".
+    MoverEsses { destino: String },
 }
 
 /// Pedido para tirar arquivos da Iris e pôr numa pasta. A pasta vem depois de "pasta" ou da última
@@ -895,7 +965,10 @@ fn pedido_iris(text: &str, w: &[String]) -> Option<Pedido> {
     if name.is_empty() || name.len() > 4 { return None; }
     let has = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
     let tipo = if has(&["video", "videos"]) { Tipo::Video } else if has(&["pdf", "pdfs"]) { Tipo::Pdf } else { Tipo::Imagem };
-    Some(Pedido::DaIris { pasta: name.join(" "), quantos: super::images::count(text), tipo })
+    // "pasta Wallpapers/animated": `words` separa na barra; o caminho escrito vale inteiro.
+    let escrito = text.split_whitespace().map(|t| t.trim_matches(|c: char| ".,!?\"“”`".contains(c))).find(|t| t.contains('/') && words(t) == name);
+    let pasta = escrito.map(str::to_string).unwrap_or_else(|| name.join(" "));
+    Some(Pedido::DaIris { pasta, quantos: super::images::count(text), tipo })
 }
 
 /// "os wallpapers que eu baixei" sem dizer onde: pode ser pela Ayla (Iris) ou pelo navegador
@@ -905,6 +978,20 @@ pub fn origem_ambigua(text: &str) -> bool {
     let has = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
     has(&["baixei", "salvei", "baixados", "baixadas", "baixou", "salvou"])
         && !has(&["downloads", "download", "navegador", "internet", "browser", "iris", "ayla", "site", "sites", "zen", "firefox", "chrome", "chromium", "celular", "torrent", "telegram", "whatsapp", "discord", "email", "e-mail"])
+}
+
+/// "baixa os vídeos abertos no site X em todas as abas do meu Zen": verbo de baixar, vídeos e as
+/// abas do navegador. O site vem depois de "site" (vazio se não foi dito).
+pub fn pede_baixar_abas(w: &[String]) -> Option<String> {
+    let has = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
+    let abas = has(&["aba", "abas"]) || (has(&["aberto", "abertos", "aberta", "abertas"]) && has(&["zen", "firefox", "navegador", "browser"]));
+    if !(has(&["baixa", "baixe", "baixar", "salva", "salve", "salvar", "pega", "pegue", "pegar", "download", "downloads"]) && has(&["video", "videos", "wallpaper", "wallpapers"]) && abas) { return None; }
+    let stop = ["do", "da", "de", "no", "na", "o", "a", "os", "as", "em", "nas", "nos", "todas", "todos", "abertos", "abertas", "aberto", "aberta", "e", "meu", "minha", "dos", "das", "pelo", "pela", "que", "estao", "esta", "pro", "pra", "para"];
+    let site = w.iter().position(|x| x == "site" || x == "sites" || x == "pagina" || x == "paginas")
+        .and_then(|p| w[p + 1..].iter().find(|x| !stop.contains(&x.as_str()) && !["aba", "abas", "zen", "firefox", "navegador"].contains(&x.as_str())))
+        .or_else(|| w.iter().find(|x| x.contains('.') && !x.starts_with('.') && !x.ends_with('.')))
+        .cloned().unwrap_or_default();
+    Some(site)
 }
 
 /// "ajusta a resolução do meu wallpaper", "diminui o wallpaper pra 1080p", "deixa o papel de parede
@@ -1128,6 +1215,7 @@ pub fn pedido(message: &str) -> Option<Pedido> {
         || (w.first().is_some_and(|x| ["ayla", "por", "pode", "voce", "me", "favor"].contains(&x.as_str())) && w.iter().take(4).any(|x| list.contains(&x.as_str())));
     // Arquivos da Iris para uma pasta: direto, sem a tela.
     if let Some(found) = pedido_iris(text, &w) { return Some(found); }
+    if let Some(site) = pede_baixar_abas(&w) { return Some(Pedido::AbasBaixar { site, pasta: pasta_citada(text) }); }
     if pede_ajuste_de_fundo(&w) { return Some(Pedido::AjustarFundo); }
     if pede_papel_de_parede(&w) { return Some(Pedido::PapelDeParede(text.to_string())); }
     // Tarefa dita para o computador: "no computador, …", "Hand, …", "usa o computador para …".
@@ -1383,6 +1471,22 @@ mod tests {
         assert_eq!(pedido("No computador, põe o relatório na área de trabalho"), Some(Pedido::Tarefa("põe o relatório na área de trabalho".into())));
         assert_eq!(pedido("handebol é legal"), None, "\"hand\" só como prefixo separado");
         assert_eq!(pedido("abre o Firefox"), Some(Pedido::Programa("firefox".into())), "um programa só continua direto");
+        assert_eq!(pedido("baixa todos os videos de wallpaper abertos no site desktophut em todas as abas abertas no meu zen"), Some(Pedido::AbasBaixar { site: "desktophut".into(), pasta: None }));
+        assert_eq!(pedido("Hand: baixe os vídeos das abas do desktophut.com"), Some(Pedido::AbasBaixar { site: "desktophut.com".into(), pasta: None }));
+        assert_eq!(pedido("baixa os videos das abas do meu zen"), Some(Pedido::AbasBaixar { site: String::new(), pasta: None }), "sem site: o Hand pergunta qual");
+        assert_eq!(pedido("baixa os videos das abas do site desktophut.com"), Some(Pedido::AbasBaixar { site: "desktophut.com".into(), pasta: None }));
+        assert_eq!(pedido("baixa os videos de wallpaper das abas do site desktophut do meu zen e salva na pasta Wallpapers"), Some(Pedido::AbasBaixar { site: "desktophut".into(), pasta: Some("wallpapers".into()) }));
+        assert_eq!(pede_mover_esses("move esses wallpapers pra pasta Wallpapers/animated"), Some("Wallpapers/animated".into()));
+        assert_eq!(pede_mover_esses("move a pasta Wallpapers"), None);
+        assert_eq!(pedido("move esses videos novos da iris pra pasta Wallpapers/animated"), Some(Pedido::DaIris { pasta: "Wallpapers/animated".into(), quantos: None, tipo: Tipo::Video }));
+        let liberadas = vec![PathBuf::from("/tmp/ayla-teste-inexistente/Wallpapers")];
+        assert_eq!(pasta_com_subpasta("Wallpapers/animated", &liberadas), Some(PathBuf::from("/tmp/ayla-teste-inexistente/Wallpapers/animated")));
+        assert_eq!(pasta_com_subpasta("Wallpapers/../x", &liberadas), None);
+        let raiz = std::env::temp_dir().join(format!("ayla-subpasta-{}", std::process::id()));
+        fs::create_dir_all(raiz.join("Pictures/Wallpapers/Animated")).unwrap();
+        assert_eq!(pasta_com_subpasta("Wallpapers/animated", &[raiz.join("Pictures")]), Some(raiz.join("Pictures/Wallpapers/Animated")), "acha a pasta existente com outra caixa e dentro das liberadas");
+        let _ = fs::remove_dir_all(raiz);
+        assert_eq!(pedido("baixa um wallpaper de cidade"), None);
         assert_eq!(pedido("Hand, organiza meus Downloads"), Some(Pedido::Organizar { pasta: "downloads".into(), por_data: false }), "o que dá sem a tela vai direto");
     }
 
@@ -1470,7 +1574,7 @@ mod tests {
             let name = format!("{id}.jpg");
             Ok((self.dados.join(id).join(&name), IrisRegistro { id: id.into(), name, kind: "image".into(), bytes: 1, created_at: 1, conversation_id: None, project_id: None, message_id: None, creditos: Some("{}".into()) }))
         }
-        fn esquecer(&self, registro: &IrisRegistro) -> Result<(), String> {
+        fn esquecer(&self, registro: &IrisRegistro, _para: &Path) -> Result<(), String> {
             self.registro.borrow_mut().retain(|r| r != &registro.id);
             fs::remove_dir_all(self.dados.join(&registro.id)).map_err(|e| e.to_string())
         }
@@ -1480,6 +1584,19 @@ mod tests {
             self.registro.borrow_mut().push(registro.id.clone());
             Ok(())
         }
+    }
+
+    #[test]
+    fn mv_de_arquivo_da_iris_vira_passo_da_iris() {
+        let root = temp("mv-iris");
+        let (home, dados) = (root.clone(), root.join(".local/share/ayla"));
+        fs::create_dir_all(home.join("Pictures/Wallpapers")).unwrap();
+        let arquivo = dados.join("files/abc/foto.jpg");
+        assert_eq!(mv_da_iris(&format!("mv '{}' ~/Pictures/Wallpapers/", arquivo.display()), &home, &dados), Some((vec!["abc".to_string()], home.join("Pictures/Wallpapers"))));
+        assert_eq!(mv_da_iris("mv ~/a.jpg ~/Pictures/Wallpapers", &home, &dados), None, "fora da Iris");
+        assert_eq!(mv_da_iris(&format!("mv {} ~/Pictures/nao-existe", arquivo.display()), &home, &dados), None, "destino precisa ser pasta");
+        assert_eq!(mv_da_iris(&format!("cp {} ~/Pictures/Wallpapers", arquivo.display()), &home, &dados), None);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

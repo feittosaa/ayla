@@ -281,3 +281,7 @@
 .message-created { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .diagram .edgeLabel, .diagram .edgeLabel p { border-radius: 999px; }
 .conversation-private { display: inline-flex; vertical-align: -2px; margin-right: 6px; color: var(--ayla-text-faint); }
+
+/* Não lida: título em negrito e ponto na cor de destaque, até abrir a conversa. */
+.conversation-item.unread { font-weight: 650; color: var(--ayla-text); }
+.conversation-unread { display: inline-block; flex: none; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--ayla-accent); vertical-align: 1px; }

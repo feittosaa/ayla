@@ -15,7 +15,7 @@ pub fn achar() -> Option<PathBuf> {
     hypr.into_iter().chain([home.join("dotfiles"), home.join(".dotfiles")]).find_map(|d| topo(&d)).filter(|t| t != &home)
 }
 
-fn topo(dir: &Path) -> Option<PathBuf> {
+pub fn topo(dir: &Path) -> Option<PathBuf> {
     let out = git(dir, &["rev-parse", "--show-toplevel"]).ok()?;
     Some(PathBuf::from(out.trim()))
 }

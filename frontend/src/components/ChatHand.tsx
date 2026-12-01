@@ -3,6 +3,7 @@ import { FileIcon, FolderIcon } from './Icons';
 import { HandPlan } from './HandPlan';
 import HandCommand from './HandCommand';
 import HandTask, { type HandTaskCard } from './HandTask';
+import HandAbas, { type HandAbasCard } from './HandAbas';
 import HandWallpaper, { type HandWallpaperCard } from './HandWallpaper';
 import { nameOf, short, size, when, type Achado, type HandStep, type Saida } from '../services/Hand';
 import { errorText, native } from '../services/Desktop';
@@ -17,6 +18,7 @@ export type HandCard = { home?: string } & (
   | { tipo: 'comando'; id: string; comando: string; saida?: Saida }
   | ({ tipo: 'tarefa' } & HandTaskCard)
   | ({ tipo: 'papel_de_parede' } & HandWallpaperCard)
+  | ({ tipo: 'abas' } & HandAbasCard)
   // Pergunta esperando resposta ("pela Ayla ou pelo navegador?"): o texto já diz tudo.
   | { tipo: 'pergunta'; objetivo: string }
   // Rotina montada pela conversa: chega desligada; "Ativar" liga (se não faltar nada).
@@ -39,6 +41,7 @@ export default function ChatHand({ item }: { item: HandCard }) {
       case 'comando': return <HandCommand id={item.id} command={item.comando} ran={item.saida} />;
       case 'tarefa': return <HandTask task={item} />;
       case 'papel_de_parede': return <HandWallpaper card={item} />;
+      case 'abas': return <HandAbas card={item} />;
       case 'pergunta': return null;
       case 'rotina': return <RoutineCard id={item.id} nome={item.nome} resumo={item.resumo} falta={item.falta} />;
     }

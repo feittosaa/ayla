@@ -48,6 +48,10 @@ pub struct Conversation {
     /// Tem resposta privada (de uma extensão local): a lateral mostra o ícone de sensível.
     #[serde(default)]
     pub private: bool,
+    /// Marcada como não lida (pela pessoa, ou por uma resposta que terminou com ela em outra
+    /// conversa): a lateral destaca até ela abrir a conversa.
+    #[serde(default)]
+    pub unread: bool,
 }
 /// Espaço focado em algo específico, com conversas e memórias próprias.
 #[derive(Clone, Debug, Serialize)]
@@ -102,6 +106,10 @@ pub struct Reminder {
     pub fired: bool,
     /// Antecedências dos avisos, em minutos (0 = na hora). Vazio quando não avisa.
     pub alerts: Vec<i64>,
+    /// Quantos dias cada ocorrência ocupa (1 = um dia; mais, um período de dia todo).
+    pub days: i64,
+    /// Período livre (folga, férias, descanso): pinta os dias no calendário.
+    pub free: bool,
 }
 /// Trecho de um arquivo guardado (Iris).
 #[derive(Clone, Debug, Serialize)]
@@ -116,7 +124,7 @@ pub struct Chunk {
 fn in_list(count: usize, first: usize) -> String {
     (first..first + count).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
 }
-const SCHEMA: u32 = 16;
+const SCHEMA: u32 = 19;
 const FACT_COLUMNS: &str = "id,content,kind,privacy,origin,conversation_id,created_at,updated_at,project_id";
 const SCOPE_FILTER: &str = "(project_id IS ?S1 OR (?S2 AND project_id IS NULL))";
 fn scoped(sql: &str) -> String {
@@ -304,6 +312,36 @@ impl Store {
             tx.execute_batch("PRAGMA user_version=16;")?;
             tx.commit()?;
         }
+        // v17: itens de vários dias (`days`, a partir do início) e período livre (`free`: folga, férias).
+        if version < 17 {
+            let tx = conn.transaction()?;
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('reminders') WHERE name='days')", [], |r| r.get(0))?;
+            if !exists { tx.execute_batch("ALTER TABLE reminders ADD COLUMN days INTEGER NOT NULL DEFAULT 1; ALTER TABLE reminders ADD COLUMN free INTEGER NOT NULL DEFAULT 0;")?; }
+            tx.execute_batch("PRAGMA user_version=17;")?;
+            tx.commit()?;
+        }
+        // v18: anexos por referência. Uma mensagem aponta para arquivos (`message_files`); a mesma
+        // imagem pode estar em várias mensagens sem cópia. `files.message_id` fica como a mensagem
+        // dona (a que trouxe o arquivo). Registro com caminho absoluto: arquivo levado para uma
+        // pasta do sistema (a Iris mostra como "Sistema"; o anexo continua abrindo).
+        if version < 18 {
+            let tx = conn.transaction()?;
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS message_files(message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                    file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE, PRIMARY KEY(message_id,file_id));
+                CREATE INDEX IF NOT EXISTS message_files_file ON message_files(file_id);
+                INSERT OR IGNORE INTO message_files(message_id,file_id) SELECT message_id,id FROM files WHERE message_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS files_sha ON files(sha256);
+                PRAGMA user_version=18;")?;
+            tx.commit()?;
+        }
+        // v19: conversa marcada como não lida.
+        if version < 19 {
+            let tx = conn.transaction()?;
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name='unread')", [], |r| r.get(0))?;
+            if !exists { tx.execute_batch("ALTER TABLE conversations ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;")?; }
+            tx.execute_batch("PRAGMA user_version=19;")?;
+            tx.commit()?;
+        }
         Ok(Self { conn })
     }
     /// v7 (Athena): índice das notas Markdown. O arquivo continua sendo a fonte de verdade; o
@@ -404,6 +442,7 @@ impl Store {
             cloud_consent: false,
             project_id: project.map(Into::into),
             private: false,
+            unread: false,
         };
         self.conn.execute(
             "INSERT INTO conversations(id,title,project_id) VALUES(?1,?2,?3)",
@@ -416,7 +455,7 @@ impl Store {
         self.conn
             // Modificada mais recente primeiro: a última mensagem (ids crescem com o tempo); as
             // recém-criadas, ainda sem mensagens, ficam no topo.
-            .prepare("SELECT c.id,c.title,c.cloud_consent,c.project_id,EXISTS(SELECT 1 FROM messages p WHERE p.conversation_id=c.id AND p.origin='privado') FROM conversations c WHERE c.project_id IS ?1
+            .prepare("SELECT c.id,c.title,c.cloud_consent,c.project_id,EXISTS(SELECT 1 FROM messages p WHERE p.conversation_id=c.id AND p.origin='privado'),c.unread FROM conversations c WHERE c.project_id IS ?1
                 ORDER BY (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) IS NOT NULL, (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) DESC, c.rowid DESC")?
             .query_map([project], |r| {
                 Ok(Conversation {
@@ -425,11 +464,16 @@ impl Store {
                     cloud_consent: r.get(2)?,
                     project_id: r.get(3)?,
                     private: r.get(4)?,
+                    unread: r.get(5)?,
                 })
             })?
             .collect()
     }
     /// Título escolhido pela pessoa (1 a 120 caracteres).
+    /// Marca (ou desmarca) a conversa como não lida.
+    pub fn set_unread(&self, id: &str, unread: bool) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE conversations SET unread=?2 WHERE id=?1", params![id, unread])? > 0)
+    }
     pub fn rename_conversation(&self, id: &str, title: &str) -> rusqlite::Result<bool> {
         let title: String = title.trim().chars().take(120).collect();
         Ok(self.conn.execute("UPDATE conversations SET title=?2, title_manual=1 WHERE id=?1", params![id, title])? == 1)
@@ -557,12 +601,12 @@ impl Store {
                 extras: r.get::<_, Option<String>>(5)?.and_then(|e| serde_json::from_str(&e).ok()), attachments: Vec::new(), versions: Vec::new() }, r.get(6)?, r.get(7)?)))?
             .collect::<rusqlite::Result<_>>()?;
         rows.reverse();
-        let attached = self.conversation_files(id)?;
+        let attached = self.linked_files(id)?;
         let mut siblings = self.conn.prepare("SELECT id FROM messages WHERE conversation_id=?1 AND role=?2 AND parent_id IS ?3 ORDER BY id")?;
         let mut out = Vec::with_capacity(rows.len());
         for (mut message, parent, files_from) in rows {
             let owner = files_from.unwrap_or(message.id);
-            message.attachments = attached.iter().filter(|f| f.message_id == Some(owner)).cloned().collect();
+            message.attachments = attached.iter().filter(|(m, _)| *m == owner).map(|(_, f)| f.clone()).collect();
             message.versions = siblings.query_map(params![id, message.role, parent], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
             out.push(message);
         }
@@ -602,7 +646,7 @@ impl Store {
     /// recebê-las: origem da resposta, extras (notas, fichas, fontes…) e arquivos anexados.
     pub fn history_turns(&self, id: &str, upto: Option<i64>, limit: usize, chars: usize) -> rusqlite::Result<Vec<HistoryTurn>> {
         let Some(upto) = upto else { return Ok(Vec::new()) };
-        let mut rows: Vec<HistoryTurn> = self.conn.prepare(&format!("{PATH_CTE} SELECT m.role,m.content,m.origin,m.extras,EXISTS(SELECT 1 FROM files f WHERE f.message_id=m.id) OR m.files_from IS NOT NULL FROM messages m JOIN path ON m.id=path.id WHERE m.conversation_id=?1 AND m.complete=1 ORDER BY m.id DESC LIMIT ?3"))?
+        let mut rows: Vec<HistoryTurn> = self.conn.prepare(&format!("{PATH_CTE} SELECT m.role,m.content,m.origin,m.extras,EXISTS(SELECT 1 FROM message_files mf WHERE mf.message_id=m.id) OR m.files_from IS NOT NULL FROM messages m JOIN path ON m.id=path.id WHERE m.conversation_id=?1 AND m.complete=1 ORDER BY m.id DESC LIMIT ?3"))?
             .query_map(params![id, upto, limit as i64], |r| Ok(HistoryTurn { role: r.get(0)?, content: r.get(1)?, origin: r.get(2)?, extras: r.get(3)?, files: r.get(4)? }))?
             .collect::<rusqlite::Result<_>>()?;
         let mut remaining = chars;
@@ -678,7 +722,7 @@ impl Store {
     /// Arquivos de uma pergunta (os da versão original, quando ela os reaproveita).
     pub fn message_files(&self, conversation: &str, message: i64) -> rusqlite::Result<Vec<FileInfo>> {
         let owner: i64 = self.conn.query_row("SELECT COALESCE(files_from,id) FROM messages WHERE id=?1 AND conversation_id=?2", params![message, conversation], |r| r.get(0))?;
-        Ok(self.conversation_files(conversation)?.into_iter().filter(|f| f.message_id == Some(owner)).collect())
+        Ok(self.linked_files(conversation)?.into_iter().filter(|(m, _)| *m == owner).map(|(_, f)| f).collect())
     }
     /// Mostra esta versão: o caminho passa por ela e segue pelas respostas mais recentes abaixo.
     pub fn select_version(&self, conversation: &str, message: i64) -> rusqlite::Result<()> {
@@ -713,7 +757,10 @@ impl Store {
                 // Anexos reaproveitados continuam da pergunta original.
                 if placement.files_from.is_none() {
                     for file in attachments {
-                        tx.execute("UPDATE files SET conversation_id=?2, message_id=?3, kept=1 WHERE id=?1", params![file, id, message])?;
+                        // Anexo novo (da caixa de mensagem) passa a ser da conversa; um arquivo que já
+                        // estava na Iris só ganha a referência.
+                        tx.execute("UPDATE files SET conversation_id=?2, message_id=?3, kept=1 WHERE id=?1 AND kept=0 AND message_id IS NULL", params![file, id, message])?;
+                        tx.execute("INSERT OR IGNORE INTO message_files(message_id,file_id) SELECT ?2,id FROM files WHERE id=?1", params![file, message])?;
                     }
                 }
                 message
@@ -722,7 +769,8 @@ impl Store {
         tx.execute("INSERT INTO messages(conversation_id,role,content,complete,origin,parent_id) VALUES(?1,'assistant',?2,?3,?4,?5)",params![id,assistant,complete,origin,message])?;
         let reply = tx.last_insert_rowid();
         for file in created {
-            tx.execute("UPDATE files SET conversation_id=?2, message_id=?3, kept=1 WHERE id=?1", params![file, id, reply])?;
+            tx.execute("UPDATE files SET conversation_id=?2, message_id=?3, kept=1 WHERE id=?1 AND message_id IS NULL", params![file, id, reply])?;
+            tx.execute("INSERT OR IGNORE INTO message_files(message_id,file_id) SELECT ?2,id FROM files WHERE id=?1", params![file, reply])?;
         }
         tx.execute("UPDATE conversations SET leaf_id=?2 WHERE id=?1", params![id, reply])?;
         tx.commit()
@@ -755,9 +803,32 @@ impl Store {
         let mut rows = self.conn.prepare(&format!("SELECT {FILE_COLUMNS} FROM files WHERE id=?1"))?.query_map([id], Self::file_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.pop())
     }
-    /// Arquivos já enviados numa conversa, do mais recente ao mais antigo.
+    /// Arquivos já enviados numa conversa (próprios ou referências), do mais recente ao mais antigo.
     pub fn conversation_files(&self, conversation: &str) -> rusqlite::Result<Vec<FileInfo>> {
-        self.conn.prepare(&format!("SELECT {FILE_COLUMNS} FROM files WHERE conversation_id=?1 AND message_id IS NOT NULL ORDER BY message_id DESC, rowid"))?.query_map([conversation], Self::file_row)?.collect()
+        let mut seen = std::collections::HashSet::new();
+        Ok(self.linked_files(conversation)?.into_iter().map(|(_, f)| f).filter(|f| seen.insert(f.id.clone())).collect())
+    }
+    /// Anexos de cada mensagem da conversa: (mensagem, arquivo).
+    fn linked_files(&self, conversation: &str) -> rusqlite::Result<Vec<(i64, FileInfo)>> {
+        let columns = FILE_COLUMNS.split(',').map(|c| format!("f.{c}")).collect::<Vec<_>>().join(",");
+        self.conn.prepare(&format!("SELECT {columns}, mf.message_id FROM message_files mf JOIN files f ON f.id=mf.file_id JOIN messages m ON m.id=mf.message_id
+                WHERE m.conversation_id=?1 ORDER BY mf.message_id DESC, f.rowid"))?
+            .query_map([conversation], |r| Ok((r.get(10)?, Self::file_row(r)?)))?.collect()
+    }
+    /// Arquivo já guardado com o mesmo conteúdo (nos dados da Ayla), para não guardar de novo.
+    pub fn file_by_sha(&self, sha256: &str) -> rusqlite::Result<Option<(FileInfo, bool)>> {
+        let mut rows = self.conn.prepare(&format!("SELECT {FILE_COLUMNS}, kept FROM files WHERE sha256=?1 AND path LIKE 'files/%' ORDER BY kept DESC, rowid LIMIT 1"))?
+            .query_map([sha256], |r| Ok((Self::file_row(r)?, r.get(10)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.pop())
+    }
+    /// Anexo que foi para o lugar de um arquivo já guardado: passa a apontar para ele.
+    pub fn mark_kept(&self, id: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE files SET kept=1 WHERE id=?1", [id])?;
+        Ok(())
+    }
+    /// Arquivo levado para outra pasta (sistema) ou de volta: o registro passa a apontar para lá.
+    pub fn set_file_path(&self, id: &str, path: &str) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE files SET path=?2 WHERE id=?1", params![id, path])? > 0)
     }
     /// Iris: imagens, GIFs, vídeos e PDFs guardados (anexos enviados, imagens geradas pelo chat
     /// e arquivos adicionados direto), com a origem: quem enviou, a conversa e o projeto.
@@ -768,7 +839,7 @@ impl Store {
             .prepare(&format!("SELECT {columns}, m.role, c.title, p.id, p.name FROM files f
                 LEFT JOIN messages m ON m.id=f.message_id LEFT JOIN conversations c ON c.id=f.conversation_id
                 LEFT JOIN projects p ON p.id=CASE WHEN c.id IS NOT NULL THEN c.project_id ELSE f.project_id END
-                WHERE f.kind IN ('image','gif','video','pdf') AND (f.message_id IS NOT NULL OR f.kept=1)
+                WHERE f.kind IN ('image','gif','video','pdf') AND (f.message_id IS NOT NULL OR f.kept=1) AND f.path LIKE 'files/%'
                 ORDER BY f.created_at DESC, f.rowid DESC"))?
             .query_map([], |row| {
                 let project = match row.get::<_, Option<String>>(12)? {
@@ -781,7 +852,7 @@ impl Store {
     }
     /// Arquivos de um projeto (ou gerais), enviados ou adicionados direto em Arquivos.
     pub fn project_files(&self, project: Option<&str>) -> rusqlite::Result<Vec<FileInfo>> {
-        self.conn.prepare(&format!("SELECT {FILE_COLUMNS} FROM files WHERE project_id IS ?1 AND kept=1 ORDER BY created_at DESC, rowid DESC"))?.query_map([project], Self::file_row)?.collect()
+        self.conn.prepare(&format!("SELECT {FILE_COLUMNS} FROM files WHERE project_id IS ?1 AND kept=1 AND path LIKE 'files/%' ORDER BY created_at DESC, rowid DESC"))?.query_map([project], Self::file_row)?.collect()
     }
     /// Athena: data e tamanho indexados de cada nota (caminho absoluto).
     pub fn note_stamps(&self) -> rusqlite::Result<std::collections::HashMap<String, (i64, i64)>> {
@@ -872,28 +943,29 @@ impl Store {
     }
     /// Lembrete pedido na conversa: avisa em `due`, que também é o início da série.
     pub fn add_reminder(&self, text: &str, due: i64, repeat: &str, conversation: Option<&str>) -> rusqlite::Result<Reminder> {
-        let reminder = Reminder { id: id(), text: text.to_string(), due, repeat: repeat.to_string(), conversation_id: conversation.map(String::from), start: due, all_day: false, notify: true, fired: false, alerts: vec![0] };
+        let reminder = Reminder { id: id(), text: text.to_string(), due, repeat: repeat.to_string(), conversation_id: conversation.map(String::from), start: due, all_day: false, notify: true, fired: false, alerts: vec![0], days: 1, free: false };
         self.save_event(&reminder)?;
         Ok(reminder)
     }
     /// Cria ou substitui um item do calendário (mantém a data de criação e a conversa de origem).
     pub fn save_event(&self, item: &Reminder) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO reminders(id,text,due,repeat,created_at,conversation_id,start,all_day,notify,fired,alerts) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+            "INSERT INTO reminders(id,text,due,repeat,created_at,conversation_id,start,all_day,notify,fired,alerts,days,free) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
              ON CONFLICT(id) DO UPDATE SET text=excluded.text, due=excluded.due, repeat=excluded.repeat, start=excluded.start,
-               all_day=excluded.all_day, notify=excluded.notify, fired=excluded.fired, alerts=excluded.alerts",
+               all_day=excluded.all_day, notify=excluded.notify, fired=excluded.fired, alerts=excluded.alerts, days=excluded.days, free=excluded.free",
             params![item.id, item.text, item.due, item.repeat, now(), item.conversation_id, item.start, item.all_day, !item.alerts.is_empty(), item.fired,
-                serde_json::to_string(&item.alerts).unwrap_or_else(|_| "[]".into())],
+                serde_json::to_string(&item.alerts).unwrap_or_else(|_| "[]".into()), item.days.max(1), item.free],
         )?;
         Ok(())
     }
     fn read_reminders(&self, filter: &str, until: Option<i64>) -> rusqlite::Result<Vec<Reminder>> {
         self.conn
-            .prepare(&format!("SELECT id,text,due,repeat,conversation_id,COALESCE(start,due),all_day,notify,fired,alerts FROM reminders WHERE {filter} ORDER BY due, rowid"))?
+            .prepare(&format!("SELECT id,text,due,repeat,conversation_id,COALESCE(start,due),all_day,notify,fired,alerts,days,free FROM reminders WHERE {filter} ORDER BY due, rowid"))?
             .query_map([until], |r| Ok(Reminder {
                 id: r.get(0)?, text: r.get(1)?, due: r.get(2)?, repeat: r.get(3)?, conversation_id: r.get(4)?,
                 start: r.get(5)?, all_day: r.get(6)?, notify: r.get(7)?, fired: r.get(8)?,
                 alerts: r.get::<_, Option<String>>(9)?.and_then(|a| serde_json::from_str(&a).ok()).unwrap_or_default(),
+                days: r.get::<_, i64>(10)?.max(1), free: r.get(11)?,
             }))?
             .collect()
     }
@@ -1388,7 +1460,7 @@ mod tests {
         // Calendário: o único que avisou continua nos eventos; o evento sem aviso nunca avisa.
         let once = db.add_reminder("dentista", 3_000, "none", None).unwrap();
         assert!(db.mark_fired(&once.id).unwrap());
-        let quiet = Reminder { id: id(), text: "feriado".into(), due: 1_000, repeat: "yearly".into(), conversation_id: None, start: 1_000, all_day: true, notify: false, fired: false, alerts: vec![] };
+        let quiet = Reminder { id: id(), text: "feriado".into(), due: 1_000, repeat: "yearly".into(), conversation_id: None, start: 1_000, all_day: true, notify: false, fired: false, alerts: vec![], days: 1, free: false };
         db.save_event(&quiet).unwrap();
         assert_eq!(db.reminders(Some(10_000)).unwrap().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), Vec::<&str>::new());
         let all = db.events().unwrap();
@@ -1397,9 +1469,58 @@ mod tests {
         let edited = Reminder { text: "feriado nacional".into(), ..quiet.clone() };
         db.save_event(&edited).unwrap();
         assert_eq!(db.events().unwrap().iter().filter(|r| r.id == quiet.id).map(|r| r.text.as_str()).collect::<Vec<_>>(), ["feriado nacional"]);
+        // Período de vários dias, marcado como livre, volta igual.
+        let vacation = Reminder { id: id(), text: "férias".into(), days: 11, free: true, ..quiet.clone() };
+        db.save_event(&vacation).unwrap();
+        assert_eq!(db.events().unwrap().into_iter().find(|r| r.id == vacation.id), Some(vacation));
         drop(db);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
+    #[test]
+    fn conversa_marcada_como_nao_lida() {
+        let path = std::env::temp_dir().join(format!("ayla-unread-{}.db", id()));
+        let db = Store::open(&path).unwrap();
+        let chat = db.create_conversation("Viagem", None).unwrap();
+        assert!(!db.conversations(None).unwrap()[0].unread, "começa lida");
+        assert!(db.set_unread(&chat.id, true).unwrap());
+        assert!(db.conversations(None).unwrap()[0].unread);
+        assert!(db.set_unread(&chat.id, false).unwrap());
+        assert!(!db.conversations(None).unwrap()[0].unread);
+        assert!(!db.set_unread("nao-existe", true).unwrap());
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+
+    #[test]
+    fn anexo_por_referencia_sem_copia() {
+        let path = std::env::temp_dir().join(format!("ayla-ref-{}.db", id()));
+        let db = Store::open(&path).unwrap();
+        let chat = db.create_conversation("teste", None).unwrap();
+        // Imagem salva em Arquivos (fica) e um anexo novo da caixa de mensagem.
+        let saved = FileInfo { id: "img".into(), name: "a.jpg".into(), kind: Kind::Image, bytes: 3, created_at: 1, conversation_id: None, project_id: None, message_id: None, path: "files/img/a.jpg".into(), extracted: None };
+        let pending = FileInfo { id: "anexo".into(), name: "b.jpg".into(), path: "files/anexo/b.jpg".into(), ..saved.clone() };
+        db.insert_file(&saved, "sha-a", true).unwrap();
+        db.insert_file(&pending, "sha-b", false).unwrap();
+        assert_eq!(db.file_by_sha("sha-a").unwrap().map(|(f, kept)| (f.id, kept)), Some(("img".to_string(), true)));
+        // A mesma imagem salva em duas mensagens: só referências, ela continua em Arquivos.
+        db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "coloca de wallpaper", "ok", true, &["img".into(), "anexo".into()], &[], None).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "e de novo", "ok", true, &["img".into()], &[], None).unwrap();
+        let users: Vec<Vec<String>> = db.messages(&chat.id).unwrap().into_iter().filter(|m| m.role == "user").map(|m| m.attachments.into_iter().map(|f| f.id).collect()).collect();
+        assert_eq!(users, [vec!["img".to_string(), "anexo".to_string()], vec!["img".to_string()]]);
+        assert_eq!(db.file("img").unwrap().unwrap().conversation_id, None, "a salva não vira da conversa");
+        assert_eq!(db.file("anexo").unwrap().unwrap().conversation_id.as_deref(), Some(chat.id.as_str()), "o anexo novo é da conversa");
+        assert_eq!(db.project_files(None).unwrap().iter().filter(|f| f.id == "img").count(), 1);
+        // Levada para uma pasta do sistema: sai da Iris e de Arquivos, mas o anexo continua apontando.
+        assert!(db.set_file_path("img", "/home/x/Pictures/Wallpapers/a.jpg").unwrap());
+        assert!(!db.media_files().unwrap().iter().any(|(f, ..)| f.id == "img"));
+        assert!(!db.project_files(None).unwrap().iter().any(|f| f.id == "img"));
+        assert!(db.file_by_sha("sha-a").unwrap().is_none(), "fora dos dados da Ayla não conta como cópia guardada");
+        let first = db.messages(&chat.id).unwrap().into_iter().find(|m| m.role == "user").unwrap();
+        assert_eq!(first.attachments[0].path, "/home/x/Pictures/Wallpapers/a.jpg");
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+
     #[test]
     fn iris_indexa_busca_no_escopo_e_apaga_com_o_arquivo() {
         let path = std::env::temp_dir().join(format!("ayla-iris-{}.db", id()));
@@ -1436,14 +1557,14 @@ mod tests {
         let path = root.join("ayla.db");
         {
             let db = Store::open(&path).unwrap();
-            db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired;
+            db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free;
                 INSERT INTO reminders VALUES('r1','regar as plantas',5000,'daily',1,NULL); PRAGMA user_version=10;").unwrap();
         }
         let db = Store::open(&path).unwrap();
         assert_eq!(db.version().unwrap(), SCHEMA);
         let item = db.reminders(None).unwrap().pop().unwrap();
         assert_eq!((item.start, item.due, item.notify, item.fired, item.all_day, item.alerts), (5000, 5000, true, false, false, vec![0]), "início = próximo aviso; aviso na hora");
-        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("ayla-antes-v16-")));
+        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("ayla-antes-v19-")));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1455,10 +1576,10 @@ mod tests {
         let db = Store::open(&path).unwrap();
         let chat = db.create_conversation("teste", None).unwrap();
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "antes", "resposta antiga", true, &[], &[], None).unwrap();
-        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; PRAGMA user_version=8;").unwrap();
+        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; PRAGMA user_version=8;").unwrap();
         drop(db);
         let db = Store::open(&path).unwrap();
-        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("ayla-antes-v16-")), "backup antes da migração");
+        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("ayla-antes-v19-")), "backup antes da migração");
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "busca imagens de gato", "Encontrei 1 imagem", true, &[], &[], None).unwrap();
         db.set_last_reply_extras(&chat.id, r#"{"images":{"query":"gato","items":[{"id":"1"}],"links":[]},"sources":[{"id":"artigo:0","name":"[1] X","pages":[],"url":"https://doi.org/1"}]}"#).unwrap();
         drop(db);
@@ -1548,7 +1669,7 @@ mod tests {
         let db = Store::open(&path).unwrap();
         let chat = db.create_conversation("teste", None).unwrap();
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0,"a","b",true,&[],&[],None).unwrap();
-        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; ALTER TABLE messages DROP COLUMN origin; PRAGMA user_version=7;").unwrap();
+        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; ALTER TABLE messages DROP COLUMN origin; PRAGMA user_version=7;").unwrap();
         drop(db);
         let db = Store::open(&path).unwrap();
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0,"c","d",true,&[],&[],Some("cloud_search")).unwrap();

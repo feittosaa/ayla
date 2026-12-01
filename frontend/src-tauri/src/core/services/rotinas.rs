@@ -203,7 +203,7 @@ async fn mensagem_ayla(app: &tauri::AppHandle, state: &Core, nome: &str, pedido:
     let model = models::choose(&state.models()?, Capability::Text, state.budget(&prefs), prefs.context_tokens, None).map_err(|_| "Sem modelo local para escrever a mensagem")?;
     let now = agora();
     let eventos = state.store.lock().map_err(|_| "Dados ocupados")?.events().unwrap_or_default().into_iter()
-        .map(|r| (r.text, reminders::from_unix(r.start), reminders::Repeat::parse(&r.repeat), r.all_day, r.alerts)).collect::<Vec<_>>();
+        .map(reminders::AgendaItem::from).collect::<Vec<_>>();
     let agenda = reminders::agenda_block(&eventos, now, 1);
     let mut contexto = format!("Agora: {}.{agenda}", now.format("%A, %d/%m/%Y %H:%M"));
     if let Some(p) = preco { contexto.push_str(&format!("\nPreço checado agora: R$ {}.", rotinas::formatar(p))); }

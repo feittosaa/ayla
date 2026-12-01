@@ -415,32 +415,73 @@ pub fn alert_label(minutes: i64) -> String {
     }
 }
 
+/// Ocorrências que tocam o período de `from` a `to`, contando que cada uma dura `days` dias
+/// (as férias que começaram antes de `from` e ainda continuam também entram).
+pub fn spanning(start: NaiveDateTime, repeat: Repeat, days: i64, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDateTime> {
+    occurrences(start, repeat, from - Duration::days(days.max(1) - 1), to)
+}
+
+/// Item do calendário como a agenda da conversa o enxerga.
+pub struct AgendaItem {
+    pub text: String,
+    pub start: NaiveDateTime,
+    pub repeat: Repeat,
+    pub all_day: bool,
+    pub alerts: Vec<i64>,
+    /// Dias de cada ocorrência (1 = um dia).
+    pub days: i64,
+    /// Período livre (folga, férias, descanso).
+    pub free: bool,
+}
+
+impl From<crate::core::store::Reminder> for AgendaItem {
+    fn from(r: crate::core::store::Reminder) -> Self {
+        Self { text: r.text, start: from_unix(r.start), repeat: Repeat::parse(&r.repeat), all_day: r.all_day, alerts: r.alerts, days: r.days.max(1), free: r.free }
+    }
+}
+
+/// "sexta, 21/11", com "hoje" e "amanhã" quando couber.
+fn describe_day(day: NaiveDate, now: NaiveDateTime) -> String {
+    describe(day.and_time(NaiveTime::MIN), now).split(" às ").next().unwrap_or_default().to_string()
+}
+
 /// Agenda para a conversa local: as ocorrências de ontem até `days` dias à frente, com os avisos.
-/// `items` são (texto, início, repetição, dia todo, avisos).
-pub fn agenda_block(items: &[(String, NaiveDateTime, Repeat, bool, Vec<i64>)], now: NaiveDateTime, days: i64) -> String {
+/// Períodos de vários dias aparecem uma vez, com o primeiro e o último dia.
+pub fn agenda_block(items: &[AgendaItem], now: NaiveDateTime, days: i64) -> String {
     let (from, to) = (now.date() - Duration::days(1), now.date() + Duration::days(days));
     let mut lines: Vec<(NaiveDateTime, String)> = Vec::new();
-    for (text, start, repeat, all_day, alerts) in items {
-        for when in occurrences(*start, *repeat, from, to) {
-            let day = describe(when, now);
-            let day = if *all_day { format!("{} (dia todo)", day.split(" às ").next().unwrap_or(&day)) } else { day };
-            let mut line = format!("- {day}: {}", text.replace('\n', " "));
-            if *repeat != Repeat::None { line.push_str(repeat_label(*repeat, *start)); }
-            if alerts.is_empty() {
+    for item in items {
+        for when in spanning(item.start, item.repeat, item.days, from, to) {
+            let last = when.date() + Duration::days(item.days - 1);
+            let day = if item.days > 1 {
+                format!("de {} a {} ({} dias)", describe_day(when.date(), now), describe_day(last, now), item.days)
+            } else if item.all_day {
+                format!("{} (dia todo)", describe_day(when.date(), now))
+            } else {
+                describe(when, now)
+            };
+            let mut line = format!("- {day}: {}", item.text.replace('\n', " "));
+            if item.repeat != Repeat::None { line.push_str(repeat_label(item.repeat, item.start)); }
+            if item.free { line.push_str(" · período livre (folga/descanso)"); }
+            if item.alerts.is_empty() {
                 line.push_str(" · sem aviso");
             } else {
-                let mut sorted = alerts.clone();
+                let mut sorted = item.alerts.clone();
                 sorted.sort_unstable_by(|a, b| b.cmp(a));
                 line.push_str(&format!(" · aviso {}", sorted.iter().map(|m| alert_label(*m)).collect::<Vec<_>>().join(" e ")));
             }
-            if when < now { line.push_str(" · já passou"); }
+            if item.days > 1 && when.date() <= now.date() && now.date() <= last {
+                line.push_str(" · em andamento");
+            } else if (if item.days > 1 { last.and_time(NaiveTime::MIN) + Duration::days(1) } else { when }) <= now {
+                line.push_str(" · já passou");
+            }
             lines.push((when, line));
         }
     }
     lines.sort();
     let shown: Vec<String> = lines.iter().take(80).map(|(_, l)| l.clone()).collect();
     let header = format!(
-        "\n\nAgenda da pessoa (calendário da Athena, horário local; agora é {}, {}), de ontem até {} dias à frente. Use estes itens quando ela perguntar sobre agenda, compromissos, eventos, lembretes ou avisos; não invente itens. Para criar, ela pode pedir \"me lembra…\" ou usar o calendário da Athena.",
+        "\n\nAgenda da pessoa (calendário da Athena, horário local; agora é {}, {}), de ontem até {} dias à frente. Use estes itens quando ela perguntar sobre agenda, compromissos, eventos, lembretes, avisos ou folgas; não invente itens. Para criar, ela pode pedir \"me lembra…\" ou usar o calendário da Athena.",
         WEEKDAYS[now.weekday().num_days_from_monday() as usize], now.format("%d/%m/%Y %H:%M"), days
     );
     if shown.is_empty() {
@@ -619,18 +660,35 @@ mod tests {
     }
 
     #[test]
+    fn periodo_que_comeca_antes_aparece_no_intervalo() {
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        // Férias de 28/11 a 07/12 (10 dias): a grade de dezembro começa em 01/12 e ainda as vê.
+        let ferias = at(2026, 11, 28, 9, 0);
+        assert_eq!(spanning(ferias, Repeat::None, 10, day(1), day(31)), vec![ferias]);
+        assert!(spanning(ferias, Repeat::None, 3, day(1), day(31)).is_empty(), "terminou em 30/11");
+        // Todo ano: a do ano que vem também conta.
+        assert_eq!(spanning(ferias, Repeat::Yearly, 10, day(1), NaiveDate::from_ymd_opt(2027, 12, 1).unwrap()).len(), 2);
+    }
+
+    #[test]
     fn agenda_para_a_conversa() {
+        let item = |text: &str, start, repeat, all_day, alerts: Vec<i64>, days, free| AgendaItem { text: text.into(), start, repeat, all_day, alerts, days, free };
         let items = vec![
-            ("Dentista".to_string(), at(2026, 11, 21, 15, 0), Repeat::None, false, vec![60, 0]),
-            ("Academia".to_string(), at(2026, 11, 2, 7, 0), Repeat::Weekly, false, vec![]),
-            ("Aniversário da Ana".to_string(), at(2026, 11, 22, 9, 0), Repeat::Yearly, true, vec![1440]),
-            ("Velho".to_string(), at(2026, 10, 1, 9, 0), Repeat::None, false, vec![]),
+            item("Dentista", at(2026, 11, 21, 15, 0), Repeat::None, false, vec![60, 0], 1, false),
+            item("Academia", at(2026, 11, 2, 7, 0), Repeat::Weekly, false, vec![], 1, false),
+            item("Aniversário da Ana", at(2026, 11, 22, 9, 0), Repeat::Yearly, true, vec![1440], 1, false),
+            item("Velho", at(2026, 10, 1, 9, 0), Repeat::None, false, vec![], 1, false),
+            // Começou antes de ontem e ainda continua: entra, em andamento.
+            item("Férias", at(2026, 11, 10, 9, 0), Repeat::None, true, vec![], 15, true),
+            item("Feriadão", at(2026, 11, 13, 9, 0), Repeat::None, true, vec![], 3, false),
         ];
         let block = agenda_block(&items, now(), 7);
         assert!(block.contains("- amanhã às 15:00: Dentista · aviso 1 hora antes e na hora"), "{block}");
         assert!(block.contains("- segunda, 23/11 às 07:00: Academia (toda segunda) · sem aviso"), "{block}");
         assert!(block.contains("- domingo, 22/11 (dia todo): Aniversário da Ana (todo ano) · aviso 1 dia antes"), "{block}");
         assert!(!block.contains("Velho"), "fora do período");
+        assert!(block.contains("- de terça, 10/11 a terça, 24/11 (15 dias): Férias · período livre (folga/descanso) · sem aviso · em andamento"), "{block}");
+        assert!(!block.contains("Feriadão"), "terminou antes de ontem");
         assert!(block.find("Dentista").unwrap() < block.find("Aniversário").unwrap(), "em ordem de data");
         assert!(agenda_block(&[], now(), 7).contains("Nada marcado"));
     }

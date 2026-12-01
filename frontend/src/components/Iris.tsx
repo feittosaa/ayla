@@ -4,6 +4,7 @@ import { emit, listen } from '@tauri-apps/api/event';
 import MediaView from './MediaView';
 import { preloadPdf } from '../services/PdfJs';
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, CursorTextIcon, ExpandIcon, FileIcon, FolderIcon, PencilIcon, PlusIcon, RefreshIcon, SidebarIcon, TrashIcon, VideoIcon } from './Icons';
+import { useContextMenu } from './useContextMenu';
 import { errorText, native } from '../services/Desktop';
 import { localPath, mediaUrl, openInSystem, revealInFolder, type MediaRef } from '../services/Media';
 import { setMediaVersions } from '../services/Wiki';
@@ -392,6 +393,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   const [sheet, setSheet] = useState(false);
   // Renomear pela barra do visualizador (a extensão fica; nas pastas da Athena, os links das notas acompanham).
   const [renaming, setRenaming] = useState<string | null>(null);
+  const menu = useContextMenu();
   const renameBusy = useRef(false);
   async function renameCurrent(item: Item, name: string) {
     if (renameBusy.current) return;
@@ -403,7 +405,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
       const result = await native<{ path?: string; root?: string; file?: string; name?: string; relinked?: number }>('iris_rename', { ...mediaOf(item), name: name.trim() });
       await load();
       setOpen(result.file ? item.key : `${result.root}|${result.path}`);
-      setUpscaled(result.relinked ? `Renomeada · links atualizados em ${result.relinked} ${result.relinked === 1 ? 'nota' : 'notas'}.` : 'Renomeada.');
+      // Renomear não abre aviso: o nome novo já aparece no lugar (só o erro avisa).
     } catch (e) { setUpscaled(`Não deu para renomear: ${errorText(e)}`); } finally { renameBusy.current = false; }
   }
   async function afterEdit(result: EditResult) {
@@ -470,6 +472,19 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     if (item.file || !item.root || !item.path) return;
     void revealInFolder({ root: item.root, path: item.path }).catch(e => setError(errorText(e)));
   }
+  // Clique direito num arquivo da grade: as mesmas ações do visualizador.
+  const editable = (item: Item) => item.kind === 'video' || (item.kind === 'image' && !/\.gif$/i.test(item.name));
+  const cardMenu = (item: Item) => menu.open(() => [
+    { label: 'Abrir', icon: <ExpandIcon size={15} />, onSelect: () => setOpen(item.key) },
+    ...(onOpenInAyla ? [{ label: 'Abrir na Ayla', icon: <BrandMark name="ayla" size={15} />, onSelect: () => void openInAyla(item) }] : []),
+    { label: 'Abrir no visualizador do sistema', onSelect: () => system(item) },
+    ...(!item.file && item.root && item.path ? [{ label: 'Mostrar no explorador de arquivos', icon: <FolderIcon size={15} />, onSelect: () => reveal(item) }] : []),
+    'separator',
+    { label: 'Renomear', icon: <CursorTextIcon size={15} />, onSelect: () => { setOpen(item.key); setRenaming(item.name.replace(/\.[^.]+$/, '')); } },
+    ...(editable(item) ? [{ label: 'Editar', icon: <PencilIcon size={15} />, onSelect: () => { setOpen(item.key); setUpscaled(''); setUpscaling(false); setEditing(true); } }] : []),
+    ...(item.kind === 'image' ? ['separator' as const, { label: 'Excluir imagem…', icon: <TrashIcon size={15} />, danger: true, confirm: `Mover “${item.name}” para a lixeira do sistema?`, confirmLabel: 'Mover para a lixeira',
+      onSelect: () => void native('iris_trash_image', mediaOf(item)).then(load).catch(e => setError(errorText(e))) }] : []),
+  ], `Opções de ${item.name}`);
   const choose = (next: Kind) => { setKind(next); setDesigning(false); setShown(PAGE); };
 
   function selectFolder(next: 'athena' | 'computer', folder: FolderSelection) {
@@ -576,7 +591,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
             {groups.map(group => <section key={group.label} className="iris-month" aria-label={group.label}>
               {group.label && <h2>{group.label}</h2>}
               <div className="iris-grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${tileSize}px), 1fr))` }}>
-                {group.items.map(item => <div key={item.key} className="iris-card-wrap">
+                {group.items.map(item => <div key={item.key} className="iris-card-wrap" onContextMenu={picking ? undefined : cardMenu(item)}>
                   <button className={`iris-card ${item.kind}${picked.has(item.key) ? ' picked' : ''}`} title={`${item.name}\n${itemLocation(item)}`}
                     aria-pressed={picking ? picked.has(item.key) : undefined} onClick={event => clickCard(item, event)}>
                     <span className="iris-thumb"><Thumb key={`${item.date}-${item.bytes}`} item={item} />{picking && <span className="iris-check" aria-hidden="true" />}</span>
@@ -593,6 +608,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     {picking && !designing && <IrisBatch items={pickedItems} folders={[...pickedFolders.values()]} onClear={clearPicks}
       onChanged={() => { setPicked(new Set()); setPickedFolders(new Map()); anchor.current = null; void load(); }} />}
     </section>
+    {menu.element}
     {current && <div className="iris-viewer" role="dialog" aria-modal="true" aria-label={current.name} onClick={() => { if (!confirmTrash) closeViewer(); }}>
       <header className="iris-viewer-bar" onClick={e => e.stopPropagation()}>
         <span className="iris-viewer-title">{renaming !== null

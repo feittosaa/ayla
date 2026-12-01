@@ -581,7 +581,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
                   {m.designs?.length ? <ChatDesigns items={m.designs} /> : null}
                   {m.hand ? <ChatHand item={m.hand} /> : null}
                   {m.ficha ? <ChatFicha item={m.ficha} conversa={conversationId} onOpen={onOpenNote} /> : null}
-                  {m.extra !== undefined && extensions.Resultados && <extensions.Resultados dados={m.extra} onError={setError} />}
+                  {m.extra !== undefined && extensions.Resultados && <extensions.Resultados dados={m.extra} project={project?.id ?? null} onError={setError} onAsk={busy ? undefined : (file, text) => void send(undefined, undefined, undefined, { text, files: [file] })} />}
                   {m.images && <ImageResults results={m.images} project={project?.id ?? null} onError={setError} onAsk={busy ? undefined : (file, text) => void send(undefined, undefined, undefined, { text, files: [file] })} />}
                   {m.created?.length && onOpenNote ? <p className="message-created">{m.created.map(item => <button key={item.note} type="button" className="file-chip link-chip" title={item.note} onClick={() => onOpenNote(item.note)}><FileIcon size={14} />Abrir “{item.title}” na Athena</button>)}</p> : null}
                   {m.sources?.length ? <p className="message-sources"><span>Fontes</span>{m.sources.map(source => {
