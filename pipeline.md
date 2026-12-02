@@ -788,3 +788,14 @@ Athena e outros órgãos → Biblioteca e retrospectivas. Mercúrio permanece co
 - Backup: `python backend/backup.py`. Restauração: fechar a Ayla, preservar o banco atual e copiar o backup para o caminho do banco. `AYLA_DB_PATH` substitui o banco legado. O banco nativo fica no diretório de dados do Tauri; `AYLA_DATA_DIR` permite um diretório descartável em desenvolvimento. Use o backup nativo na tela de ajustes para os novos dados.
 
 As variáveis documentadas em `backend/.env.example` são recursos de desenvolvimento, não a experiência de instalação do produto. O arquivo não é carregado automaticamente. Neste ambiente, o Cargo foi validado com cache temporário em `/tmp/ayla-p0-cargo`; isso não é requisito do projeto.
+
+## Inteligência da Ayla (branch `feature/ayla-inteligencia`, prioridade máxima desde 02/12/2026)
+
+**Problema:** o modelo local pequeno entende mal os pedidos; o roteamento por palavra-chave (ex.: fichas) é rígido; memória e contexto por conversa ficam aquém de um Claude/ChatGPT; cada órgão novo exigiria código específico.
+
+**Decisões confirmadas (02/12/2026):**
+- **Ferramentas:** registro único em Rust onde cada órgão declara ferramentas (buscar, ler, criar, editar, apagar com confirmação em dois passos). Conversa local, nuvem e MCP usam o mesmo registro, exposto como servidor MCP; a Ayla também vira cliente MCP. As regras por palavra-chave migram aos poucos.
+- **Nuvem x órgãos:** a nuvem planeja, o computador executa. A nuvem recebe só o pedido público e o esquema das ferramentas (sem dados). Execução e resultados ficam locais, e o texto que usa dados de órgãos é escrito pelo modelo local. A regra de que dados dos órgãos nunca vão à nuvem continua.
+- **Fine-tuning:** depois, com base em avaliação; só se RAG e ferramentas não bastarem.
+
+**Fases propostas:** 1) conjunto de avaliação; 2) registro de ferramentas (Athena e fichas primeiro); 3) planejamento na nuvem + execução local; 4) memória e contexto (resumo contínuo, fatos por conversa, RAG com escopo e privacidade); 5) servidor/cliente MCP; 6) fine-tuning, se justificado.
