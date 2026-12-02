@@ -4469,6 +4469,20 @@ fn fala_de_ficha(extras: &Value) -> bool {
         || extras["created"].as_array().is_some_and(|l| l.iter().any(|c| c["note"].as_str().is_some_and(|n| n.to_lowercase().ends_with(".pdf"))))
 }
 
+/// As últimas trocas da conversa (neste computador), em texto curto, para o entendimento do pedido.
+pub(super) fn conversa_recente(state: &Core, conversation: Option<&str>, edit_of: Option<i64>, regenerate: Option<i64>) -> String {
+    let Some(conversation) = conversation else { return String::new() };
+    let Ok(db) = state.store.lock() else { return String::new() };
+    let Ok((placement, _)) = db.placement(conversation, edit_of, regenerate) else { return String::new() };
+    conversa_recente_em(&db, conversation, placement.parent)
+}
+
+pub(super) fn conversa_recente_em(db: &store::Store, conversation: &str, parent: Option<i64>) -> String {
+    let turns: Vec<(String, String)> = db.context(conversation, parent, 4, 2000).unwrap_or_default().iter()
+        .filter_map(|m| Some((m["role"].as_str()?.to_string(), m["content"].as_str()?.to_string()))).collect();
+    super::understand::recent_text(&turns)
+}
+
 /// Pedido de mudança logo depois de uma resposta sobre uma ficha, sem dizer qual ("altera o nome
 /// dele…"): vai para a ficha, neste computador.
 pub(super) fn segue_ficha(state: &Core, conversation: Option<&str>, edit_of: Option<i64>, regenerate: Option<i64>, message: &str) -> bool {
@@ -5747,7 +5761,7 @@ pub async fn chat(
                 Some(choice) => super::research::confirmed_route(&request.message, choice),
                 // Nota escrita a partir das notas: sem a pergunta do cartão, fica neste computador.
                 None if writing_note => AutoRoute::Local,
-                None => super::research::automatic_route(&state,&prefs,&request.message,&token).await,
+                None => super::research::automatic_route(&state,&prefs,&request.message,&state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default(),&token).await,
             }
         } else { AutoRoute::Local };
         // Sem a resposta da pessoa, a dúvida fica neste computador. Mensagens anteriores retidas
@@ -5808,11 +5822,12 @@ pub async fn chat(
         // O Automático já pode ter feito isso antes do envio; sem imagem, reaproveita.
         let plan=if use_cloud{Understanding::unknown()}else if let Some(done)=state.understood.lock().ok().and_then(|mut k|k.take()).filter(|(m,_)|*m==request.message).map(|(_,u)|u){done}else{
             let _=events.send(json!({"type":"status","text":"Entendendo o pedido…"}));
+            let recent_for_understanding=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
             let planned=async{
                 let list=state.models().ok()?;
                 let kind=if images.is_empty(){Capability::Text}else{Capability::Vision};
                 let model=models::choose(&list,kind,state.budget(&prefs),prefs.context_tokens,request.model.as_deref()).ok()?;
-                understand(&state,&model,&prefs,with_images(&request.message,&images).ok()?,&token).await
+                understand(&state,&model,&prefs,with_images(&request.message,&images).ok()?,&recent_for_understanding,&token).await
             }.await;
             planned.unwrap_or_else(Understanding::unknown)
         };
@@ -7968,10 +7983,11 @@ mod tests {
         let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
         eprintln!("modelo: {}", model.name);
         let token = CancellationToken::new();
+        let usar_historico = std::env::var("AYLA_AVAL_SEM_HISTORICO").is_err();
         let mut medidas = Vec::new();
         for caso in super::super::avaliacao::casos().unwrap() {
             let inicio = Instant::now();
-            let u = super::super::understand::understand(&core, &model, &prefs, serde_json::json!(caso.mensagem), &token).await;
+            let u = super::super::understand::understand(&core, &model, &prefs, serde_json::json!(caso.mensagem), &if usar_historico { super::super::understand::recent_text(&caso.historico) } else { String::new() }, &token).await;
             let ms = inicio.elapsed().as_millis();
             match u {
                 Some(u) => for (campo, m) in super::super::avaliacao::medir_modelo(&caso, &u) { medidas.push((caso.id.clone(), campo, m)); },

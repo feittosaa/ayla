@@ -130,13 +130,13 @@ fn public_route(message: &str) -> AutoRoute {
 /// inequívoco (trava) fica local; sem entendimento ou em dúvida, a pessoa escolhe (`Ask`).
 /// O entendimento fica guardado para a resposta usar na busca.
 pub async fn automatic_route(state: &super::services::Core, prefs: &super::preferences::Preferences,
-    message: &str, cancel: &tokio_util::sync::CancellationToken) -> AutoRoute {
+    message: &str, recent: &str, cancel: &tokio_util::sync::CancellationToken) -> AutoRoute {
     use super::understand::{guard, understand, Privacy};
     if guard(message) { return AutoRoute::Local; }
     let Ok(models) = state.models() else { return AutoRoute::Ask };
     let Ok(model) = super::models::choose(&models, super::models::Capability::Text, state.budget(prefs), prefs.context_tokens, None)
         else { return AutoRoute::Ask };
-    let Some(found) = understand(state, &model, prefs, json!(message), cancel).await else { return AutoRoute::Ask };
+    let Some(found) = understand(state, &model, prefs, json!(message), recent, cancel).await else { return AutoRoute::Ask };
     // A agenda é dado da Athena: fica neste computador em qualquer modo. Pedidos ao computador
     // (Hand) também. Designs são montados pelo
     // modelo local e guardados na Iris.
@@ -188,7 +188,7 @@ pub async fn automatic_check(state: tauri::State<'_, super::services::Core>, mes
     }
     // O classificador usa o modelo local: espera a vez como as respostas.
     let _gate = state.take_gate(&token, || {}).await?;
-    let route = automatic_route(&state, &prefs, &message, &token).await;
+    let route = automatic_route(&state, &prefs, &message, &super::services::conversa_recente(&state, conversation.as_deref(), edit_of, regenerate), &token).await;
     let search = route == AutoRoute::Search || suggests_web_search(&message);
     // O pedido usa notas da Athena: elas só vão junto se estiverem tranquilas e a pessoa aceitar.
     let plan = state.understood.lock().ok().and_then(|kept| kept.clone()).filter(|(m, _)| *m == message).map(|(_, plan)| plan);
@@ -229,7 +229,7 @@ pub async fn cloud_notes_check(state: tauri::State<'_, super::services::Core>, m
     let Ok(model) = super::models::choose(&models, super::models::Capability::Text, state.budget(&prefs), prefs.context_tokens, None)
         else { return Ok(json!({"notes": []})) };
     let _gate = state.take_gate(&token, || {}).await?;
-    let Some(plan) = super::understand::understand(&state, &model, &prefs, json!(message), &token).await else { return Ok(json!({"notes": []})) };
+    let Some(plan) = super::understand::understand(&state, &model, &prefs, json!(message), &super::services::conversa_recente(&state, conversation.as_deref(), edit_of, regenerate), &token).await else { return Ok(json!({"notes": []})) };
     use super::note_offer::{offer, Offer};
     let skip = super::note_offer::sibling_paths(&state, conversation.as_deref(), edit_of, regenerate);
     Ok(match offer(&state, &prefs, &message, &plan, project.as_deref(), &skip, &token).await {
@@ -406,7 +406,7 @@ mod tests {
             ("Pesquise nas minhas notas uma receita de frango", AutoRoute::Ask),
             ("Qual a melhor dieta para o meu caso?", AutoRoute::Ask),
         ] {
-            assert_eq!(automatic_route(&state,&prefs,prompt,&token).await,expected,"{prompt}");
+            assert_eq!(automatic_route(&state,&prefs,prompt,"",&token).await,expected,"{prompt}");
         }
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();

@@ -10,7 +10,7 @@ use serde_json::Value;
 pub const CASOS: &str = include_str!("../../../../benchmarks/avaliacao/entendimento.jsonl");
 
 #[derive(Debug)]
-pub struct Caso { pub id: String, pub mensagem: String, pub esperado: Value }
+pub struct Caso { pub id: String, pub mensagem: String, pub historico: Vec<(String, String)>, pub esperado: Value }
 
 pub fn casos() -> Result<Vec<Caso>, String> {
     CASOS.lines().filter(|l| !l.trim().is_empty()).enumerate().map(|(i, linha)| {
@@ -18,6 +18,7 @@ pub fn casos() -> Result<Vec<Caso>, String> {
         Ok(Caso {
             id: v["id"].as_str().ok_or(format!("linha {}: sem id", i + 1))?.to_string(),
             mensagem: v["mensagem"].as_str().ok_or(format!("linha {}: sem mensagem", i + 1))?.to_string(),
+            historico: v["historico"].as_array().map(|h| h.iter().filter_map(|t| Some((t[0].as_str()?.to_string(), t[1].as_str()?.to_string()))).collect()).unwrap_or_default(),
             esperado: v["esperado"].as_object().map(|o| Value::Object(o.clone())).ok_or(format!("linha {}: sem esperado", i + 1))?,
         })
     }).collect()
@@ -84,7 +85,7 @@ mod tests {
     #[test]
     fn os_casos_sao_validos_e_sem_ids_repetidos() {
         let lista = casos().unwrap();
-        assert!(lista.len() >= 30);
+        assert!(lista.len() >= 40 && lista.iter().filter(|c| !c.historico.is_empty()).count() >= 10);
         let mut ids: Vec<_> = lista.iter().map(|c| c.id.as_str()).collect();
         ids.sort();
         let antes = ids.len();
@@ -95,7 +96,7 @@ mod tests {
 
     #[test]
     fn medir_modelo_compara_so_o_que_o_caso_declara() {
-        let caso = Caso { id: "x".into(), mensagem: "m".into(), esperado: serde_json::json!({"ficha": true, "privacidade": "local"}) };
+        let caso = Caso { id: "x".into(), mensagem: "m".into(), historico: Vec::new(), esperado: serde_json::json!({"ficha": true, "privacidade": "local"}) };
         let mut u = Understanding::unknown();
         u.ficha = true;
         u.privacy = Privacy::Public;
