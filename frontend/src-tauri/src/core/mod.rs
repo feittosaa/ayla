@@ -1,6 +1,8 @@
 //! Serviços nativos compartilhados pelo desktop e, posteriormente, pelos adaptadores.
 pub mod academic;
 pub mod athena;
+#[cfg(test)]
+pub mod avaliacao;
 pub mod bases;
 pub mod athena_git;
 pub mod athena_lock;

@@ -7950,6 +7950,41 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Mede o entendimento de pedidos do modelo local real (fase 1 da frente de inteligência).
+    /// `AYLA_AVAL_DADOS` aponta para a pasta de dados instalada: só os modelos e runtimes são ligados
+    /// (links); o banco é uma cópia descartável. Relatório em `AYLA_AVAL_SAIDA` (opcional).
+    #[tokio::test]
+    #[ignore = "usa o modelo de texto instalado; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_do_entendimento_com_o_modelo_real() {
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        // Cópias descartáveis do banco e das preferências: o app real nunca é aberto por este teste.
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        eprintln!("modelo: {}", model.name);
+        let token = CancellationToken::new();
+        let mut medidas = Vec::new();
+        for caso in super::super::avaliacao::casos().unwrap() {
+            let inicio = Instant::now();
+            let u = super::super::understand::understand(&core, &model, &prefs, serde_json::json!(caso.mensagem), &token).await;
+            let ms = inicio.elapsed().as_millis();
+            match u {
+                Some(u) => for (campo, m) in super::super::avaliacao::medir_modelo(&caso, &u) { medidas.push((caso.id.clone(), campo, m)); },
+                None => { eprintln!("{}: sem entendimento ({ms} ms)", caso.id); medidas.push((caso.id.clone(), "resposta", (false, "JSON válido".into(), "inválido".into()))); }
+            }
+        }
+        let (_, _, texto) = super::super::avaliacao::relatorio(&format!("entendimento · {}", model.name), &medidas);
+        eprintln!("{texto}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// Modelos reais já baixados em /var/tmp/ayla-benchmark; dados em pasta temporária.
     #[tokio::test]
     #[ignore = "usa modelos reais locais (Gemma 4 E4B + EmbeddingGemma); sem downloads"]

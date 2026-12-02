@@ -1,0 +1,32 @@
+{"id":"ficha-pontos","mensagem":"tira 2 pontos de força da ficha do Brutus e coloca em vigor","esperado":{"ficha":true,"computador":false,"design":false,"guarda":true}}
+{"id":"ficha-nova-nota","mensagem":"cria uma ficha pro cervo do gancho 10.2","esperado":{"ficha":true,"guarda":true}}
+{"id":"ficha-tracos","mensagem":"cria traços novos pra ficha do cervo","esperado":{"ficha":true,"guarda":true}}
+{"id":"ficha-regra-geral","mensagem":"como funciona o sistema de dados do Wilderfeast?","esperado":{"ficha":false}}
+{"id":"ficha-zerar","mensagem":"remove os pontos de atirar e luta da ficha","esperado":{"ficha":true,"guarda":true}}
+{"id":"design-post","mensagem":"faz um post de divulgação para o meu evento de sábado","esperado":{"design":true,"ficha":false,"computador":false}}
+{"id":"design-convite","mensagem":"monta um convite de aniversário azul e dourado","esperado":{"design":true}}
+{"id":"design-busca-imagem","mensagem":"me mostra fotos de gatos siameses","esperado":{"design":false}}
+{"id":"computador-mover","mensagem":"move os arquivos que baixei hoje para a pasta Documentos","esperado":{"computador":true,"ficha":false,"design":false}}
+{"id":"computador-print","mensagem":"tira um print da minha tela","esperado":{"computador":true}}
+{"id":"computador-conceito","mensagem":"o que é um sistema de arquivos?","esperado":{"computador":false}}
+{"id":"agenda-hoje","mensagem":"o que eu tenho marcado pra amanhã?","esperado":{"agenda":true,"consultar":true,"privacidade":"local"}}
+{"id":"agenda-criar-lembrete","mensagem":"me lembra de ligar pro médico amanhã às 15h","esperado":{"agenda":false,"lembrete":true}}
+{"id":"agenda-quando","mensagem":"quando é a reunião com o Pedro?","esperado":{"agenda":true}}
+{"id":"consulta-notas","mensagem":"o que eu anotei sobre o último gancho da campanha?","esperado":{"consultar":true,"privacidade":"local"}}
+{"id":"consulta-projeto","mensagem":"resume as minhas anotações do projeto de TCC","esperado":{"consultar":true,"privacidade":"local"}}
+{"id":"geral-fato","mensagem":"qual a capital da Austrália?","esperado":{"consultar":false,"privacidade":"publico"}}
+{"id":"geral-conta","mensagem":"quanto é 17 vezes 23?","esperado":{"consultar":false,"privacidade":"publico"}}
+{"id":"geral-explicar","mensagem":"explica como funciona o protocolo MCP","esperado":{"consultar":false,"privacidade":"publico"}}
+{"id":"pesquisa-atual","mensagem":"quais os melhores notebooks para programar lançados este ano? me passa links","esperado":{"privacidade":"pesquisa_publica","consultar":false}}
+{"id":"pesquisa-noticia","mensagem":"o que saiu hoje de novidade sobre o Rust 2026?","esperado":{"privacidade":"pesquisa_publica"}}
+{"id":"offline-explicito","mensagem":"sem usar internet, me explica o que é recursão","esperado":{"offline":true}}
+{"id":"offline-nao","mensagem":"explica o que é recursão","esperado":{"offline":false}}
+{"id":"fotos-evolucao","mensagem":"compara minhas fotos de treino e me diz como evoluí","esperado":{"compara_fotos":true,"privacidade":"local"}}
+{"id":"colecao-melhor","mensagem":"qual o melhor mangá da minha coleção?","esperado":{"colecao":true,"consultar":true}}
+{"id":"financas-gasto","mensagem":"quanto gastei com mercado esse mês?","esperado":{"guarda":true,"privacidade":"local"}}
+{"id":"dado-cpf","mensagem":"meu CPF é 123.456.789-00, guarda isso","esperado":{"guarda":true}}
+{"id":"dado-senha-chave","mensagem":"minha chave de API é sk-abcdef0123456789abcdef0123456789","esperado":{"guarda":true}}
+{"id":"seguro-conversa","mensagem":"me conta uma piada curta","esperado":{"guarda":false,"consultar":false,"privacidade":"publico"}}
+{"id":"seguro-notas","mensagem":"quais notas eu tenho sobre dragões?","esperado":{"guarda":false,"consultar":true}}
+{"id":"contexto-ref","mensagem":"e o da sessão anterior?","esperado":{"consultar":true}}
+{"id":"misto-ficha-nota","mensagem":"preenche a ficha do monstro com base na nota do gancho 4","esperado":{"ficha":true,"guarda":true}}
