@@ -53,6 +53,8 @@ pub struct Preferences {
     pub athena_folder: String,
     pub iris_folder: Option<PathBuf>,
     pub iris_folders: Vec<PathBuf>,
+    /// Nomes escolhidos para as pastas conectadas na Iris (caminho → nome); só mudam o que aparece.
+    pub iris_folder_names: std::collections::BTreeMap<String, String>,
     /// Pastas em que o Hand pode mudar arquivos (mover, renomear, criar, lixeira). `None`: as
     /// padrão (Downloads, Documentos, Imagens, Área de trabalho). A busca vê a pasta pessoal toda.
     pub hand_folders: Option<Vec<PathBuf>>,
@@ -201,6 +203,7 @@ impl Default for Preferences {
             athena_folder: String::new(),
             iris_folder: None,
             iris_folders: Vec::new(),
+            iris_folder_names: Default::default(),
             hand_folders: None,
             athena_vaults: Vec::new(),
             library_folders: Vec::new(),
@@ -264,6 +267,7 @@ impl Preferences {
     pub fn keep_managed(&mut self, saved: &Preferences) {
         self.iris_folder = saved.iris_folder.clone();
         self.iris_folders = saved.iris_folders.clone();
+        self.iris_folder_names = saved.iris_folder_names.clone();
         self.athena_vaults = saved.athena_vaults.clone();
         self.library_folders = saved.library_folders.clone();
         self.athena_folder = saved.athena_folder.clone();

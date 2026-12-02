@@ -530,13 +530,25 @@ export default function AthenaNote(props: Props) {
   // Ctrl+F: na nota com o foco ou, sem foco em nenhuma, na última clicada (ou na única visível).
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f') return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const letter = event.key.toLowerCase();
+      if (letter !== 'f' && letter !== 'a') return;
       const box = scroller.current; if (!box || !box.offsetParent) return;
       const focused = document.activeElement;
       const owner = focused instanceof HTMLElement ? focused.closest('.note-scroll') : null;
       const visible = [...document.querySelectorAll<HTMLElement>('.note-scroll')].filter(n => n.offsetParent);
       const mine = owner ? owner === box : (lastNote && visible.includes(lastNote) ? lastNote === box : visible[0] === box);
       if (!mine) return;
+      // Ctrl+A na nota em edição: seleciona o texto todo do arquivo. Com o foco fora do editor (botão da barra, fundo da
+      // página), o navegador marcaria só o que está desenhado (o editor só desenha as linhas à vista) e a seleção se desfaz.
+      if (letter === 'a') {
+        const view = editor.current;
+        if (!tab.editing || !view || focused === view.contentDOM || (focused instanceof HTMLElement && focused.closest('input, textarea, select, [contenteditable="true"]'))) return;
+        event.preventDefault();
+        view.focus();
+        view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+        return;
+      }
       event.preventDefault();
       const picked = tab.editing ? (() => { const v = editor.current; if (!v) return ''; const r = v.state.selection.main; return v.state.sliceDoc(r.from, r.to); })()
         : (window.getSelection()?.toString() ?? '');

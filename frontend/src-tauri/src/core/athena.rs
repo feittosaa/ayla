@@ -628,6 +628,24 @@ pub fn trash(root: &Path, relative: &str) -> Result<(), String> {
     fs::rename(&source, &target).map_err(|_| "Não foi possível mover a nota para a lixeira".into())
 }
 
+/// Move um anexo (imagem, vídeo, PDF) ou texto para `.trash/` da raiz, sem apagar de vez.
+pub fn trash_attachment(root: &Path, relative: &str) -> Result<(), String> {
+    let relative = safe_folder(relative).filter(|p| attachment_mime(p).is_some() || is_txt(p)).ok_or("Arquivo inválido")?;
+    let source = root.join(&relative);
+    if !source.is_file() { return Err("Arquivo não encontrado".into()); }
+    let bin = root.join(".trash");
+    fs::create_dir_all(&bin).map_err(|_| "Não foi possível criar a lixeira")?;
+    let stem = relative.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let extension = relative.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+    let mut target = bin.join(format!("{stem}.{extension}"));
+    let mut n = 2;
+    while target.exists() {
+        target = bin.join(format!("{stem} {n}.{extension}"));
+        n += 1;
+    }
+    fs::rename(&source, &target).map_err(|_| "Não foi possível mover o arquivo para a lixeira".into())
+}
+
 /// Pasta inteira para a lixeira da raiz (`.trash/<nome>`), com tudo o que tiver dentro.
 pub fn trash_folder(root: &Path, relative: &str) -> Result<(), String> {
     let relative = safe_folder(relative).filter(|p| !p.as_os_str().is_empty()).ok_or("Pasta inválida")?;
@@ -1468,6 +1486,19 @@ mod tests {
         assert!(paste_image(&root, &note, "fora", "", stamp, b"texto").is_err());
         assert_eq!(read(&root, &note).unwrap().0, format!("{embed}{another}"));
         assert_eq!(attachments(&root).len(), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn anexo_vai_para_a_lixeira_sem_ser_apagado() {
+        let root = std::env::temp_dir().join(format!("ayla-trash-anexo-{}", crate::core::store::id()));
+        fs::create_dir_all(root.join("Imagens/Fichas")).unwrap();
+        fs::write(root.join("Imagens/Fichas/Cervo.pdf"), b"%PDF-1.4").unwrap();
+        fs::write(root.join("Nota.md"), "x").unwrap();
+        trash_attachment(&root, "Imagens/Fichas/Cervo.pdf").unwrap();
+        assert!(!root.join("Imagens/Fichas/Cervo.pdf").exists() && root.join(".trash/Cervo.pdf").is_file());
+        assert!(trash_attachment(&root, "Nota.md").is_err(), "nota apaga pelo caminho dela");
+        assert!(trash_attachment(&root, "../fora.pdf").is_err());
         let _ = fs::remove_dir_all(&root);
     }
 

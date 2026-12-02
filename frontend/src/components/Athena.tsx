@@ -223,7 +223,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
   useEffect(() => { try { localStorage.setItem(FOCUS, focus); } catch { /* sem armazenamento */ } }, [focus]); const [sidebar, setSidebar] = useState(true);
   const [statuses, setStatuses] = useState(['', '']); const [confirming, setConfirming] = useState<number | null>(null);
   /** Nota a apagar pela lixeira da barra lateral, à espera da confirmação no modal. */
-  const [trashing, setTrashing] = useState<{ root: string; path: string; title: string } | null>(null);
+  const [trashing, setTrashing] = useState<{ root: string; path: string; title: string; file?: boolean } | null>(null);
   const menu = useContextMenu();
   const [selected, setSelected] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -636,10 +636,10 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
     if (tab) await trashNote(tab.root, tab.path, index);
   }
   /** Manda a nota para a lixeira (.trash) da raiz, gravando antes o que estiver pendente. */
-  async function trashNote(root: string, path: string, pane?: number) {
+  async function trashNote(root: string, path: string, pane?: number, file?: boolean) {
     try {
       if (pane === undefined) await flushAll(); else await flushers.current[pane]?.();
-      await native('athena_trash', { root, path });
+      await native(file ? 'athena_trash_file' : 'athena_trash', { root, path });
       setConfirming(null); setTrashing(null); drop(t => same(t, root, path)); load(); loadOverview();
     } catch (e) { setTrashing(null); setError(errorText(e)); }
   }
@@ -1036,6 +1036,8 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
     { label: 'Renomear', icon: <PencilIcon size={15} />, onSelect: () => setFileEdit({ root, path: item.path, name: item.title.replace(/\.[^.]+$/, '') }) },
     ...(/\.txt$/i.test(item.path) && !lockOf(root, item.path) ? [{ label: 'Proteger com senha', icon: <LockIcon size={15} />, onSelect: () => setLockDialog({ mode: 'protect', root, path: item.path, file: true }) }] : []),
     ...revealItem(root, item.path),
+    'separator',
+    { label: 'Apagar arquivo…', icon: <TrashIcon size={15} />, danger: true, onSelect: () => setTrashing({ root, path: item.path, title: item.title, file: true }) },
   ], `Opções de ${item.title}`);
   const folderMenu = (root: Root, folder: string, label: string) => menu.open(() => {
     const here = () => { setFocus(root.id); setExpanded(prev => [...new Set([...prev, `${root.id}|${folder}`])]); };
@@ -1346,9 +1348,9 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
     {trashing && <div className="dialog-backdrop" onClick={() => setTrashing(null)}>
       <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="athena-trash-title" onClick={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') setTrashing(null); }}>
         <h2 id="athena-trash-title">Apagar “{trashing.title}”?</h2>
-        <p>A nota vai para a lixeira (.trash) de {rootOf(trashing.root)?.name ?? 'Athena'} e sai da lista. Dá para recuperá-la de lá depois.</p>
+        <p>{trashing.file ? 'O arquivo' : 'A nota'} vai para a lixeira (.trash) de {rootOf(trashing.root)?.name ?? 'Athena'} e sai da lista. Dá para recuperar de lá depois.</p>
         <div className="row-actions">
-          <button className="danger-action" onClick={() => void trashNote(trashing.root, trashing.path)}>Apagar</button>
+          <button className="danger-action" onClick={() => void trashNote(trashing.root, trashing.path, undefined, trashing.file)}>Apagar</button>
           <button className="ghost-button" autoFocus onClick={() => setTrashing(null)}>Cancelar</button>
         </div>
       </div>
