@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } 
 import { emit, listen } from '@tauri-apps/api/event';
 import MediaView from './MediaView';
 import { preloadPdf } from '../services/PdfJs';
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, CursorTextIcon, ExpandIcon, FileIcon, FolderIcon, PencilIcon, PlusIcon, RefreshIcon, SidebarIcon, TrashIcon, VideoIcon } from './Icons';
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, CursorTextIcon, ExpandIcon, FileIcon, FolderIcon, ImageIcon, PencilIcon, PlusIcon, RefreshIcon, SidebarIcon, TrashIcon, VideoIcon } from './Icons';
 import { useContextMenu } from './useContextMenu';
 import { errorText, native } from '../services/Desktop';
 import { localPath, mediaUrl, openInSystem, revealInFolder, type MediaRef } from '../services/Media';
@@ -107,9 +107,11 @@ function Thumb({ item }: { item: Item }) {
 /** Seleção para as ações em lote: no modo Selecionar (ou com Ctrl), clicar numa pasta marca a pasta. */
 type FolderPick = { picking: boolean; picked: (root: string, path: string) => boolean; pick: (root: string, path: string, name: string) => void };
 
-function LibraryFolder({ root, selected, selectFolder, actions, drop, pick }: {
+function LibraryFolder({ root, selected, selectFolder, actions, drop, pick, rename }: {
   root: LibraryRoot; selected: FolderSelection | null; selectFolder: (selection: FolderSelection) => void;
   actions?: React.ReactNode; drop?: FolderDrop; pick: FolderPick;
+  /** Renomear só o que aparece na Iris: `editing` troca o nome por um campo; Enter grava, Esc desiste, vazio volta ao original. */
+  rename?: { editing: boolean; start: () => void; done: (name: string | null) => void };
 }) {
   const choose = (event: React.MouseEvent, path: string, name: string) => {
     if (pick.picking || event.ctrlKey || event.metaKey) pick.pick(root.id, path, name);
@@ -143,7 +145,14 @@ function LibraryFolder({ root, selected, selectFolder, actions, drop, pick }: {
     <div className="iris-action-row iris-root-row" data-root-id={actions ? root.id : undefined} data-drop={drop && (drop.after ? 'after' : 'before')}>
       {root.available && directories.has('') && <button type="button" className="iris-caret" aria-expanded={expanded}
         aria-label={`Subpastas de ${root.name}`} onClick={() => setExpanded(value => !value)}>▸</button>}
-      <button className={pick.picking ? 'iris-dir picking' : 'iris-dir'} title={root.path} aria-pressed={pressed('')} onClick={event => choose(event, '', root.name)}>{root.name}</button>
+      <span className="iris-dir-wrap" data-tip={root.path}>
+      {rename?.editing
+        ? <input className="iris-folder-rename" autoFocus defaultValue={root.name} maxLength={80} aria-label={`Novo nome de ${root.path}`} placeholder="Nome da pasta"
+            onFocus={e => e.currentTarget.select()} onBlur={e => rename.done(e.currentTarget.value)}
+            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') { e.stopPropagation(); rename.done(null); } }} />
+        : <button className={pick.picking ? 'iris-dir picking' : 'iris-dir'} aria-pressed={pressed('')} onClick={event => choose(event, '', root.name)}
+            onDoubleClick={rename ? () => rename.start() : undefined}>{root.name}</button>}
+      </span>
       {actions && <div className="iris-row-actions">{actions}</div>}
     </div>
     {root.available ? <div className="iris-dir-children" hidden={!expanded}>{directoryTree('')}</div> : <p role="status">Pasta indisponível</p>}
@@ -235,6 +244,17 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     } catch (e) { setError(errorText(e)); }
     finally { setChanging(false); }
   }
+  const [renamingRoot, setRenamingRoot] = useState<string | null>(null);
+  async function renameFolder(root: LibraryRoot, name: string | null) {
+    setRenamingRoot(null);
+    if (name === null || name.trim() === root.name) return;
+    setChanging(true);
+    try {
+      await native('iris_rename_folder', { root: root.id, name });
+      await load();
+    } catch (e) { setError(errorText(e)); }
+    finally { setChanging(false); }
+  }
   async function moveFolder(root: string, placement: FolderDrop) {
     if (root === placement.target) return;
     setChanging(true);
@@ -294,6 +314,62 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
       return next;
     });
     anchor.current = item.key;
+  }
+  // Selecionar arrastando: segurar o clique no fundo (ou num cartão) e arrastar marca o que o retângulo toca.
+  // Ctrl/Shift somam ao que já estava marcado; as coordenadas ficam no conteúdo, então rolar durante o arrasto funciona.
+  const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const dragged = useRef(false);
+  function startDrag(event: React.PointerEvent<HTMLElement>) {
+    const area = grid.current;
+    if (event.button !== 0 || !area || !(event.target instanceof HTMLElement) || event.target.closest('.iris-controls, .iris-reveal, input, select, a, .iris-more')) return;
+    const origin = { x: event.clientX, y: event.clientY };
+    const additive = picking || event.ctrlKey || event.metaKey || event.shiftKey;
+    const base = additive ? new Set(picked) : new Set<string>();
+    let last = origin;
+    let active = false;
+    let frame = 0;
+    const toContent = (x: number, y: number) => { const r = area.getBoundingClientRect(); return { x: x - r.left + area.scrollLeft, y: y - r.top + area.scrollTop }; };
+    const start = toContent(origin.x, origin.y);
+    const update = () => {
+      const now = toContent(last.x, last.y);
+      const x = Math.min(start.x, now.x), y = Math.min(start.y, now.y), w = Math.abs(now.x - start.x), h = Math.abs(now.y - start.y);
+      setBox({ x, y, w, h });
+      const next = new Set(base);
+      for (const el of area.querySelectorAll<HTMLElement>('.iris-card-wrap[data-key]')) {
+        const r = el.getBoundingClientRect();
+        const c = toContent(r.left, r.top);
+        if (c.x < x + w && c.x + r.width > x && c.y < y + h && c.y + r.height > y) next.add(el.dataset.key!);
+      }
+      setPicked(next);
+    };
+    const tick = () => {
+      const r = area.getBoundingClientRect();
+      const edge = last.y < r.top + 40 ? -1 : last.y > r.bottom - 40 ? 1 : 0;
+      if (edge) { area.scrollTop += edge * 18; update(); }
+      frame = requestAnimationFrame(tick);
+    };
+    const move = (e: globalThis.PointerEvent) => {
+      last = { x: e.clientX, y: e.clientY };
+      if (!active) {
+        if (Math.hypot(last.x - origin.x, last.y - origin.y) < 6) return;
+        active = true; dragged.current = true;
+        setPicking(true);
+        window.getSelection()?.removeAllRanges();
+        frame = requestAnimationFrame(tick);
+      }
+      update();
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      cancelAnimationFrame(frame);
+      setBox(null);
+      if (active) setTimeout(() => { dragged.current = false; }, 0);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   }
   const folderPick: FolderPick = {
     picking,
@@ -485,6 +561,17 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     ...(item.kind === 'image' ? ['separator' as const, { label: 'Excluir imagem…', icon: <TrashIcon size={15} />, danger: true, confirm: `Mover “${item.name}” para a lixeira do sistema?`, confirmLabel: 'Mover para a lixeira',
       onSelect: () => void native('iris_trash_image', mediaOf(item)).then(load).catch(e => setError(errorText(e))) }] : []),
   ], `Opções de ${item.name}`);
+  // Clique direito na imagem aberta: pôr como papel de parede (o mesmo serviço do cartão do Hand).
+  const viewerMenu = (item: Item) => menu.open(() => [
+    { label: 'Definir como papel de parede', icon: <ImageIcon size={15} />, onSelect: () => void setWallpaper(item) },
+  ], `Opções de ${item.name}`);
+  async function setWallpaper(item: Item) {
+    try {
+      const path = await localPath(mediaOf(item));
+      await native('hand_papel_de_parede', { caminho: path });
+      setUpscaled(`“${item.name}” é o papel de parede agora.`);
+    } catch (e) { setUpscaled(`Não deu para definir o papel de parede: ${errorText(e)}`); }
+  }
   const choose = (next: Kind) => { setKind(next); setDesigning(false); setShown(PAGE); };
 
   function selectFolder(next: 'athena' | 'computer', folder: FolderSelection) {
@@ -529,7 +616,10 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
           </div>
           {active && systemRoots.map((root, index, roots) => <LibraryFolder key={root.id} root={root} selected={selection}
             selectFolder={folder => selectFolder('computer', folder)} drop={drop?.target === root.id ? drop : undefined} pick={folderPick}
+            rename={{ editing: renamingRoot === root.id, start: () => setRenamingRoot(root.id), done: name => void renameFolder(root, name) }}
             actions={<>
+              <button type="button" className="icon-button tip-end" data-tip="Renomear" aria-label={`Renomear ${root.name}`} disabled={changing}
+                onClick={() => setRenamingRoot(root.id)}><CursorTextIcon size={15} /></button>
               {roots.length > 1 && <button type="button" className="icon-button iris-grip tip-end"
                 aria-label={`Reordenar ${root.name}`} data-tip="Arraste ou use as setas ↑ ↓" disabled={changing}
                 onKeyDown={event => {
@@ -576,7 +666,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
       </header>
       {error && <p role="alert" className="app-error">{error} <button className="link-button" onClick={() => setError('')}>Fechar</button></p>}
     {designing && <main className="iris-grid-area"><IrisDesigns active={active && designing} onCount={setDesignCount} onExported={() => void load()} /></main>}
-    <main className="iris-grid-area" ref={grid} hidden={designing}>
+    <main className="iris-grid-area" ref={grid} hidden={designing} onPointerDown={startDrag} onClickCapture={event => { if (dragged.current) { event.preventDefault(); event.stopPropagation(); } }}>
       <div className="iris-controls">
       <button className={picking ? 'ghost-button iris-pick-toggle active' : 'ghost-button iris-pick-toggle'} aria-pressed={picking}
         onClick={() => { if (picking) clearPicks(); else setPicking(true); }}>{picking ? 'Cancelar seleção' : 'Selecionar'}</button>
@@ -591,7 +681,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
             {groups.map(group => <section key={group.label} className="iris-month" aria-label={group.label}>
               {group.label && <h2>{group.label}</h2>}
               <div className="iris-grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${tileSize}px), 1fr))` }}>
-                {group.items.map(item => <div key={item.key} className="iris-card-wrap" onContextMenu={picking ? undefined : cardMenu(item)}>
+                {group.items.map(item => <div key={item.key} data-key={item.key} className="iris-card-wrap" onContextMenu={picking ? undefined : cardMenu(item)}>
                   <button className={`iris-card ${item.kind}${picked.has(item.key) ? ' picked' : ''}`} title={`${item.name}\n${itemLocation(item)}`}
                     aria-pressed={picking ? picked.has(item.key) : undefined} onClick={event => clickCard(item, event)}>
                     <span className="iris-thumb"><Thumb key={`${item.date}-${item.bytes}`} item={item} />{picking && <span className="iris-check" aria-hidden="true" />}</span>
@@ -604,6 +694,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
             </section>)}
             {shown < visible.length && <div ref={more} className="iris-more" aria-hidden="true" />}
           </>}
+      {box && <div className="iris-marquee" aria-hidden="true" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
     </main>
     {picking && !designing && <IrisBatch items={pickedItems} folders={[...pickedFolders.values()]} onClear={clearPicks}
       onChanged={() => { setPicked(new Set()); setPickedFolders(new Map()); anchor.current = null; void load(); }} />}
@@ -644,7 +735,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
         <button className="ghost-button" disabled={trashing} onClick={() => void trashCurrent(current)}>Mover para a lixeira</button>
         {trashError && <span role="alert">{trashError}</span>}
       </div>}
-      <div className="iris-stage" onClick={e => e.stopPropagation()}>
+      <div className="iris-stage" onClick={e => e.stopPropagation()} onContextMenu={current.kind === 'image' && !editing ? viewerMenu(current) : undefined}>
         {/* Com o editor aberto, o vídeo do visualizador sai (um player a menos aberto). */}
         {!editing && <MediaView key={current.key + current.date + current.bytes} media={mediaOf(current)} name={current.name} kind={current.kind} version={`${current.date}-${current.bytes}`} autoPlay onError={setError} />}
       </div>

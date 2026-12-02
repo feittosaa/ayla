@@ -672,8 +672,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
             {bases.map(base => <li key={base.id} className="file-chip base-chip"><DatabaseIcon size={14} /><span className="file-name">{base.id.startsWith('project-source:') || base.id.startsWith('imagens:') || base.id.startsWith('academico:') ? 'Fonte' : 'Base'}: {base.name}</span>
               <button type="button" className="chip-remove" aria-label={`Tirar a base ${base.name}`} disabled={busy} onClick={() => onRemoveBase?.(base.id)}><CloseIcon size={14} /></button></li>)}
           </ul>}
-          <textarea ref={field} rows={1} aria-label="Mensagem" value={input} readOnly={listening !== 'idle'} disabled={busy}
-            placeholder={listening === 'recording' ? 'Fale; o texto aparece aqui…' : image ? 'Descreva a imagem que você quer…' : designing ? 'Descreva o design: tipo (post, story, cartaz…), textos e estilo…' : handing ? 'Diga o que fazer no computador (ex.: põe os wallpapers da Iris na pasta Wallpapers)…' : 'Fale com a Ayla…'}
+          <textarea ref={field} rows={1} aria-label="Mensagem" value={input} readOnly={listening !== 'idle'}
+            placeholder={busy ? 'Pode ir escrevendo a próxima mensagem; envie quando a resposta terminar…' : listening === 'recording' ? 'Fale; o texto aparece aqui…' : image ? 'Descreva a imagem que você quer…' : designing ? 'Descreva o design: tipo (post, story, cartaz…), textos e estilo…' : handing ? 'Diga o que fazer no computador (ex.: põe os wallpapers da Iris na pasta Wallpapers)…' : 'Fale com a Ayla…'}
             onChange={e => { setInput(e.target.value); setReviewed(false); }} onPaste={paste}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (canSend) void send(); } }} />
           <div className="composer-actions">
