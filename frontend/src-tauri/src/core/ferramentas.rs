@@ -37,6 +37,19 @@ As ferramentas rodam no computador da pessoa; você não vê os resultados agora
 está no computador dela (ex.: \"os links que estão no meu navegador\"). Responda somente JSON no formato \
 {\"chamadas\":[{\"ferramenta\":\"nome\",\"argumentos\":{...}}]}, com a lista vazia quando nenhuma ferramenta for necessária. Ferramentas:\n";
 
+/// Esquema do plano quando é o modelo local que planeja (resposta neste computador).
+pub fn plano_esquema() -> Value {
+    json!({"type":"object","properties":{"chamadas":{"type":"array","maxItems":3,"items":{"type":"object","properties":{
+        "ferramenta":{"type":"string","enum":catalogo().iter().map(|f| f.nome).collect::<Vec<_>>()},
+        "argumentos":{"type":"object","properties":{"filtro":{"type":"string"}},"required":["filtro"],"additionalProperties":false}},
+        "required":["ferramenta","argumentos"],"additionalProperties":false}}},"required":["chamadas"],"additionalProperties":false})
+}
+
+/// Bloco para a resposta neste computador: nada sai daqui, então não há julgamento.
+pub fn bloco_local(ferramenta: &str, itens: &[Item]) -> String {
+    format!("{}\nNão invente endereços: use só estes, exatamente como estão.", bloco(ferramenta, itens))
+}
+
 /// Lê o plano devolvido (aceita texto em volta do JSON). Só ferramentas do catálogo; até 3 chamadas.
 pub fn plano(raw: &str) -> Vec<Chamada> {
     let (Some(a), Some(b)) = (raw.find('{'), raw.rfind('}')) else { return Vec::new() };

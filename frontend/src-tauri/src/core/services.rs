@@ -4605,6 +4605,30 @@ async fn usar_ferramentas(state: &Core, prefs: &Preferences, api: cloud::Api, ba
     Ok(())
 }
 
+/// Ferramentas numa resposta neste computador: plano do modelo local, execução local, sem nada
+/// para a nuvem. Devolve o bloco para as instruções.
+async fn ferramentas_locais(state: &Core, prefs: &Preferences, model: &models::Model, message: &str,
+    events: &Channel<Value>, extras: &std::sync::Mutex<Value>, token: &CancellationToken) -> String {
+    use super::ferramentas as f;
+    let _ = events.send(json!({"type":"status","text":"Consultando este computador…"}));
+    let mensagens = vec![json!({"role":"system","content":format!("{}{}", f::PLANEJAR, f::esquema())}), json!({"role":"user","content":message})];
+    let Ok(raw) = state.runtime.complete_json(model, prefs, mensagens, f::plano_esquema(), token).await else { return String::new() };
+    let mut bloco = String::new();
+    for chamada in f::plano(&raw) {
+        let rotulo = match chamada.ferramenta.as_str() { "abas_do_navegador" => "abas do navegador", outra => outra };
+        match f::executar(&chamada, &super::hand::home()) {
+            Ok(itens) if !itens.is_empty() => {
+                bloco.push_str(&f::bloco_local(&chamada.ferramenta, &itens));
+                let _ = events.send(json!({"type":"routing","text":format!("{} {} das {rotulo} · resposta neste computador", itens.len(), if itens.len() == 1 { "item" } else { "itens" })}));
+                send_kept(events, extras, json!({"type":"sources","files":itens.iter().map(|i| json!({"id":format!("aba:{}",i.conteudo),"name":i.titulo,"pages":[]})).collect::<Vec<_>>()}));
+            }
+            Ok(_) => bloco.push_str(&format!("\n\n(A ferramenta {} não encontrou nada; diga isso à pessoa e não invente endereços.)", chamada.ferramenta)),
+            Err(erro) => bloco.push_str(&format!("\n\n(A ferramenta {} não pôde ser usada: {erro}. Diga isso à pessoa e não invente endereços.)", chamada.ferramenta)),
+        }
+    }
+    bloco
+}
+
 /// Pedido de mudança logo depois de uma resposta sobre uma ficha, sem dizer qual ("altera o nome
 /// dele…"): vai para a ficha, neste computador.
 pub(super) fn segue_ficha(state: &Core, conversation: Option<&str>, edit_of: Option<i64>, regenerate: Option<i64>, message: &str) -> bool {
@@ -6124,6 +6148,13 @@ pub async fn chat(
                     let textos = escrita_da_pessoa(&state, 1000, 300).unwrap_or_default();
                     system.push_str(&super::estilo::bloco(&estilo, &super::estilo::exemplos(&textos, &request.message, 3)));
                     let _ = events.send(json!({"type":"routing","text":if criada { format!("Aprendi o seu jeito de escrever e salvei em {}", super::estilo::CAMINHO) } else { format!("No seu jeito de escrever ({})", super::estilo::CAMINHO) }}));
+                }
+            }
+            // Ferramentas (abas do navegador) numa resposta neste computador: o modelo local planeja e
+            // usa os itens reais, em vez de inventar endereços.
+            if plan.ferramentas {
+                if let Ok(model) = &selection {
+                    system.push_str(&ferramentas_locais(&state, &prefs, model, &request.message, &events, &extras, &token).await);
                 }
             }
             // Agenda (calendário da Athena): só em respostas neste computador, de ontem até 30 dias.
@@ -8223,7 +8254,11 @@ mod tests {
         let token = CancellationToken::new();
         let usar_historico = std::env::var("AYLA_AVAL_SEM_HISTORICO").is_err();
         let mut medidas = Vec::new();
-        for caso in super::super::avaliacao::casos().unwrap() {
+        // AYLA_AVAL_CASO: só os casos cujo id contém o texto; AYLA_AVAL_VEZES: repete cada um.
+        let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
+        let vezes: usize = std::env::var("AYLA_AVAL_VEZES").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let casos: Vec<_> = super::super::avaliacao::casos().unwrap().into_iter().filter(|c| c.id.contains(&filtro)).collect();
+        for caso in casos.iter().flat_map(|c| std::iter::repeat(c).take(vezes)) {
             let inicio = Instant::now();
             let u = super::super::understand::understand(&core, &model, &prefs, serde_json::json!(caso.mensagem), &if usar_historico { super::super::understand::recent_text(&caso.historico) } else { String::new() }, &token).await;
             let ms = inicio.elapsed().as_millis();
@@ -8234,6 +8269,52 @@ mod tests {
         }
         let (_, _, texto) = super::super::avaliacao::relatorio(&format!("entendimento · {}", model.name), &medidas);
         eprintln!("{texto}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Mede o entendimento feito pela nuvem conectada (o plano do ChatGPT, sem API paga), com os
+    /// mesmos casos fictícios. Usa o login real do cofre; o banco é uma cópia descartável.
+    /// `AYLA_AVAL_NUVEM_MODELO` escolhe o modelo (sem ele, lista os disponíveis e usa o automático);
+    /// `AYLA_AVAL_ESFORCO` define o raciocínio (low, medium…).
+    #[tokio::test]
+    #[ignore = "chama a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_do_entendimento_na_nuvem() {
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-nuvem-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+        let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+        let modelo = match std::env::var("AYLA_AVAL_NUVEM_MODELO") {
+            Ok(m) => m,
+            Err(_) => {
+                let lista = cloud::models(api, &base, &secret, false).await.unwrap();
+                eprintln!("modelos: {}", lista.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", "));
+                cloud::automatic_model(&platform, &lista).unwrap().to_string()
+            }
+        };
+        let esforco = std::env::var("AYLA_AVAL_ESFORCO").ok();
+        let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
+        let token = CancellationToken::new();
+        let mut medidas = Vec::new();
+        let mut tempos = Vec::new();
+        for caso in super::super::avaliacao::casos().unwrap().into_iter().filter(|c| c.id.contains(&filtro)) {
+            let inicio = Instant::now();
+            let u = super::super::understand::understand_cloud(api, &base, &secret, &modelo, esforco.as_deref(), &caso.mensagem,
+                &super::super::understand::recent_text(&caso.historico), &token).await;
+            tempos.push(inicio.elapsed().as_millis());
+            match u {
+                Some(u) => for (campo, m) in super::super::avaliacao::medir_modelo(&caso, &u) { medidas.push((caso.id.clone(), campo, m)); },
+                None => { eprintln!("{}: sem entendimento", caso.id); medidas.push((caso.id.clone(), "resposta", (false, "JSON válido".into(), "inválido".into()))); }
+            }
+        }
+        tempos.sort();
+        let (_, _, texto) = super::super::avaliacao::relatorio(&format!("entendimento na nuvem · {modelo} · esforço {}", esforco.as_deref().unwrap_or("padrão")), &medidas);
+        eprintln!("{texto}tempo mediano: {} ms · máximo: {} ms", tempos.get(tempos.len() / 2).copied().unwrap_or(0), tempos.last().copied().unwrap_or(0));
         if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
         drop(core);
         fs::remove_dir_all(root).unwrap();
