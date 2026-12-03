@@ -43,7 +43,8 @@ impl Anonimo {
 /// Troca `alvo` só onde ele não está grudado em outra letra ou número ("Ana" não muda "banana").
 /// `None` se não aparecer assim nenhuma vez.
 fn palavra_inteira(texto: &str, alvo: &str, por: &str) -> Option<String> {
-    let colado = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    // "_" e "-" separam palavras em nomes de arquivos ("contrato_carla.pdf").
+    let colado = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     let (mut saida, mut resto, mut achou) = (String::new(), texto, false);
     while let Some(i) = resto.find(alvo) {
         let antes = resto[..i].chars().next_back();
@@ -167,7 +168,8 @@ pub fn por_formato(texto: &str) -> Anonimo {
 pub const MARCAR: &str = "Você protege a privacidade de uma pessoa antes de um pedido dela ir para um serviço na nuvem. \
 Não responda ao pedido. Liste, copiados exatamente como aparecem, os trechos que identificam pessoas privadas ou lugares privados: \
 nomes e apelidos de pessoas comuns (amigos, família, colegas, chefe, clientes, vizinhos), nomes de escolas, empresas pequenas, condomínios \
-e lugares ligados à vida dela. Não liste: figuras públicas (políticos, artistas, atletas), personagens, obras, jogos, marcas, lojas e sites \
+e lugares ligados à vida dela, inclusive dentro de nomes de arquivos e pastas (em \"contrato_joao_silva.pdf\" liste \"joao_silva\"; \
+em \"Fotos Casamento Bruno e Carla\" liste \"Bruno\" e \"Carla\"). Não liste: figuras públicas (políticos, artistas, atletas), personagens, obras, jogos, marcas, lojas e sites \
 conhecidos, cidades, estados, países e bairros, nem o nome da própria assistente (Ayla) ou de programas. Trechos já trocados por marcadores \
 como [EMAIL_1] ficam como estão. \
 sensivel: true só quando a pessoa conta algo dela própria (ou de alguém próximo) sobre saúde física ou mental, sexualidade ou vida sexual, \
@@ -207,7 +209,22 @@ pub fn aplicar_marcas(a: &mut Anonimo, raw: &str) -> Option<bool> {
             .filter(|s| s.chars().count() >= 2 && !s.starts_with('[') && !generico(s) && !["ayla", "athena", "iris", "moneta"].contains(&s.to_lowercase().as_str())).collect();
         // Maiores primeiro: "Rafael Tavares" antes de "Rafael".
         itens.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
-        for item in itens { a.trocar(&item, tipo); }
+        for item in itens {
+            // "Joana" depois de "Joana Ribeiro": o mesmo marcador, para a nuvem saber que é a mesma
+            // pessoa (a pasta "Processo Joana Ribeiro" é a "pasta da Joana").
+            let prefixo = format!("[{tipo}_");
+            let mesma = a.trocas.iter().find(|(m, o)| m.starts_with(&prefixo) && o.split_whitespace().any(|w| w == item)).map(|(m, _)| m.clone());
+            match mesma {
+                Some(m) => { if let Some(novo) = palavra_inteira(&a.texto, &item, &m) { a.texto = novo; } }
+                None => a.trocar(&item, tipo),
+            }
+            // O mesmo nome escrito como em arquivos ("carla_menezes", "carla-menezes", "carla menezes"):
+            // um marcador próprio, para o caminho voltar exatamente como é.
+            let minusculo = item.to_lowercase();
+            for variante in [minusculo.clone(), minusculo.replace(' ', "_"), minusculo.replace(' ', "-"), item.replace(' ', "_"), item.replace(' ', "-")] {
+                if variante != item { a.trocar(&variante, tipo); }
+            }
+        }
     }
     v["sensivel"].as_bool()
 }
@@ -302,6 +319,82 @@ impl Restaurador {
     }
 }
 
+/// O que o Hand manda para um plano na nuvem: a tarefa, as janelas abertas, as pastas e a conversa,
+/// anonimizados juntos (decisão do usuário, 03/12/2026). O nome do usuário vira `[USUARIO]` nos
+/// caminhos; pastas padrão e extensões ficam; nomes de pessoas e lugares em pastas, arquivos,
+/// títulos de janelas e na tarefa viram marcadores. `titulos_inteiros`: o título de cada janela
+/// vira `[JANELA_n]` (só o programa fica), mais reservado, mas o plano perde o que o título diz
+/// (ex.: a pasta aberta no terminal). As capturas de tela nunca saem daqui.
+#[derive(Clone, Debug, Default)]
+pub struct Ambiente { pub anonimo: Anonimo, pub objetivo: String, pub janelas: String, pub pastas: String, pub contexto: String }
+
+/// Primeira etapa do ambiente, sem modelo: usuário, janelas e o que se reconhece pelo formato.
+pub fn ambiente_por_formato(home: &str, objetivo: &str, janelas: &[(String, String)], pastas: &str, contexto: &str, titulos_inteiros: bool) -> Anonimo {
+    let mut trocas = Vec::new();
+    let janelas_texto = janelas.iter().enumerate().map(|(i, (titulo, classe))| {
+        if !titulos_inteiros { return format!("{titulo} ({classe})"); }
+        let marcador = format!("[JANELA_{}]", i + 1);
+        trocas.push((marcador.clone(), titulo.clone()));
+        format!("{marcador} ({classe})")
+    }).collect::<Vec<_>>().join("; ");
+    let mut texto = [objetivo, janelas_texto.as_str(), pastas, contexto].join(TROCA);
+    let home = home.trim_end_matches('/');
+    if let Some(usuario) = home.rsplit('/').next().filter(|u| u.len() >= 2) {
+        let anonimo_home = format!("{}/[USUARIO]", &home[..home.len() - usuario.len() - 1]);
+        texto = texto.replace(home, &anonimo_home);
+        trocas.push(("[USUARIO]".into(), usuario.to_string()));
+    }
+    let mut a = por_formato(&texto);
+    trocas.extend(a.trocas);
+    a.trocas = trocas;
+    a
+}
+
+/// Separa o texto anonimizado do ambiente nas suas partes.
+pub fn ambiente_separar(a: Anonimo) -> Option<Ambiente> {
+    let partes: Vec<String> = a.texto.split(TROCA).map(str::to_string).collect();
+    let [objetivo, janelas, pastas, contexto]: [String; 4] = partes.try_into().ok()?;
+    Some(Ambiente { anonimo: a, objetivo, janelas, pastas, contexto })
+}
+
+/// As duas etapas sobre o ambiente do Hand. `None` se o modelo local falhar ou o assunto for sensível.
+#[allow(clippy::too_many_arguments)]
+pub async fn preparar_ambiente(state: &super::services::Core, model: &super::models::Model, prefs: &super::preferences::Preferences,
+    home: &str, objetivo: &str, janelas: &[(String, String)], pastas: &str, contexto: &str, titulos_inteiros: bool, cancel: &tokio_util::sync::CancellationToken) -> Option<Ambiente> {
+    let mut a = ambiente_por_formato(home, objetivo, janelas, pastas, contexto, titulos_inteiros);
+    // Duas leituras curtas (numa lista longa o modelo perde nomes): a tarefa com a conversa, e as
+    // janelas com as pastas, que quase não mudam entre um pedido e outro (lembradas por texto).
+    let partes: Vec<String> = a.texto.split(TROCA).map(str::to_string).collect();
+    let [obj, jan, pas, ctx]: [String; 4] = partes.try_into().ok()?;
+    let pedido = [obj, ctx].join("\n");
+    let ambiente = [jan, pas].join("\n");
+    static LEMBRADAS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+    let marcar = |texto: String| async move {
+        let mensagens = vec![json!({"role":"system","content":MARCAR}), json!({"role":"user","content":marcar_mensagem(&texto)})];
+        state.runtime.complete_json_sized(model, prefs, mensagens, marcar_esquema(), 500, 0.0, cancel).await.ok()
+    };
+    let raw_pedido = marcar(pedido).await?;
+    let lembrada = LEMBRADAS.lock().ok().and_then(|l| l.clone()).filter(|(t, _)| *t == ambiente).map(|(_, r)| r);
+    let raw_ambiente = match lembrada {
+        Some(raw) => raw,
+        None => {
+            let raw = marcar(ambiente.clone()).await?;
+            if let Ok(mut l) = LEMBRADAS.lock() { *l = Some((ambiente, raw.clone())); }
+            raw
+        }
+    };
+    // Os nomes das duas leituras valem para o texto todo; sensível é só o pedido (pastas não são assunto).
+    if aplicar_marcas(&mut a, &raw_pedido)? { return None; }
+    aplicar_marcas(&mut a, &raw_ambiente)?;
+    ambiente_separar(a)
+}
+
+/// Instrução para a nuvem no plano do Hand.
+pub const USAR_MARCADORES_HAND: &str = " Trechos como [USUARIO], [JANELA_1], [PESSOA_1] e [LUGAR_1] foram trocados no computador da pessoa: \
+use-os exatamente como estão (com colchetes, maiúsculas e número) nos caminhos, no comando e nos passos; o computador troca de volta antes de executar. \
+[USUARIO] é só o nome da pasta pessoal: caminhos como /home/[USUARIO]/Documentos são completos, reais e existem; use-os inteiros (nunca caminhos relativos) e não pergunte por eles. \
+Responda somente o objeto JSON com comando (texto), passos (lista de textos) e precisa (texto).";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +408,36 @@ mod tests {
         assert_eq!(e.texto, "como chego na [ENDERECO_1] saindo da [ENDERECO_2]?");
         let s = por_formato("minha senha do wifi é Casa@2024!, como compartilho?");
         assert!(!s.texto.contains("Casa@2024"), "{}", s.texto);
+    }
+
+    #[test]
+    fn ambiente_do_hand_troca_usuario_e_janelas_e_volta() {
+        let janelas = vec![("WhatsApp — Joana Ribeiro".to_string(), "zen".to_string()), ("lofi radio".to_string(), "zen".to_string())];
+        let mut a = ambiente_por_formato("/home/ana", "move o contrato pra pasta da Joana", &janelas,
+            "/home/ana/Documentos (subpastas: Processo Joana Ribeiro, Receitas)", "", true);
+        aplicar_marcas(&mut a, r#"{"pessoas":["Joana Ribeiro","Joana"],"lugares":[],"sensivel":false}"#);
+        let amb = ambiente_separar(a).unwrap();
+        assert_eq!(amb.janelas, "[JANELA_1] (zen); [JANELA_2] (zen)");
+        assert_eq!(amb.pastas, "/home/[USUARIO]/Documentos (subpastas: Processo [PESSOA_1], Receitas)");
+        assert_eq!(amb.objetivo, "move o contrato pra pasta da [PESSOA_1]");
+        assert_eq!(amb.anonimo.restaurar("mv -n \"/home/[USUARIO]/Downloads/contrato.pdf\" \"/home/[USUARIO]/Documentos/Processo [PESSOA_1]/\" ; [JANELA_1]"),
+            "mv -n \"/home/ana/Downloads/contrato.pdf\" \"/home/ana/Documentos/Processo Joana Ribeiro/\" ; WhatsApp — Joana Ribeiro");
+    }
+
+    #[test]
+    fn nome_em_arquivo_troca_e_volta_como_estava() {
+        let mut a = por_formato("copia o contrato_carla_menezes.pdf, o da Carla Menezes");
+        aplicar_marcas(&mut a, r#"{"pessoas":["Carla Menezes"],"lugares":[],"sensivel":false}"#);
+        assert_eq!(a.texto, "copia o contrato_[PESSOA_2].pdf, o da [PESSOA_1]");
+        assert_eq!(a.restaurar("cp contrato_[PESSOA_2].pdf · [PESSOA_1]"), "cp contrato_carla_menezes.pdf · Carla Menezes");
+    }
+
+    #[test]
+    fn titulos_de_janela_so_com_os_nomes_trocados() {
+        let janelas = vec![("WhatsApp — Joana Ribeiro".to_string(), "zen".to_string()), ("/home/ana/projetos/ayla : nvim".to_string(), "kitty".to_string())];
+        let mut a = ambiente_por_formato("/home/ana", "roda git status no projeto", &janelas, "", "", false);
+        aplicar_marcas(&mut a, r#"{"pessoas":["Joana Ribeiro"],"lugares":[],"sensivel":false}"#);
+        assert_eq!(ambiente_separar(a).unwrap().janelas, "WhatsApp — [PESSOA_1] (zen); /home/[USUARIO]/projetos/ayla : nvim (kitty)");
     }
 
     #[test]
@@ -349,10 +472,11 @@ mod tests {
         let mut a = por_formato("o Rafael Tavares e o Rafael da escola Colegio Santa Maria");
         let sensivel = aplicar_marcas(&mut a, r#"{"pessoas":["Rafael","Rafael Tavares","Ayla","ela","minha mãe","o pedreiro"],"lugares":["Colegio Santa Maria","[EMAIL_1]"],"sensivel":false}"#);
         assert_eq!(sensivel, Some(false));
-        assert_eq!(a.texto, "o [PESSOA_1] e o [PESSOA_2] da escola [LUGAR_1]");
-        assert_eq!(a.restaurar(&a.texto), "o Rafael Tavares e o Rafael da escola Colegio Santa Maria");
+        assert_eq!(a.texto, "o [PESSOA_1] e o [PESSOA_1] da escola [LUGAR_1]");
+        // O primeiro nome sozinho volta como o nome completo (o mesmo marcador).
+        assert_eq!(a.restaurar(&a.texto), "o Rafael Tavares e o Rafael Tavares da escola Colegio Santa Maria");
         let mut b = por_formato("a Ana comprou banana pra Ana Clara");
         aplicar_marcas(&mut b, r#"{"pessoas":["Ana","Ana Clara"],"lugares":[],"sensivel":false}"#);
-        assert_eq!(b.texto, "a [PESSOA_2] comprou banana pra [PESSOA_1]");
+        assert_eq!(b.texto, "a [PESSOA_1] comprou banana pra [PESSOA_1]");
     }
 }

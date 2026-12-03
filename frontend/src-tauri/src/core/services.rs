@@ -4614,6 +4614,12 @@ pub(super) fn intencao_entendida(state: &Core, message: &str) -> Option<String> 
     state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, u)| m == message && u.nuvem).map(|(_, u)| u.intencao).filter(|i| !i.is_empty())
 }
 
+/// O Automático já usou a nuvem (anonimizada) no pedido em andamento: ações dele podem ser
+/// planejadas lá também (o plano do Hand, que não tem a mensagem original à mão).
+pub(super) fn nuvem_liberada(state: &Core) -> bool {
+    state.understood.lock().ok().and_then(|k| k.as_ref().map(|(_, u)| u.nuvem)).unwrap_or(false)
+}
+
 /// A tarefa pedida: pela intenção entendida; sem entendimento (nenhum modelo), pelas palavras.
 pub(super) fn quer_tarefa(intencao: &Option<String>, tarefa: &str, palavras: impl FnOnce() -> bool) -> bool {
     match intencao { Some(i) => i == tarefa, None => palavras() }
@@ -6116,7 +6122,7 @@ pub async fn chat(
         images.truncate(files::MAX_IMAGES);
         // Entender o pedido (e a imagem): palavras-chave, se vale consultar os dados locais e do que se trata.
         // O Automático já pode ter feito isso antes do envio; sem imagem, reaproveita.
-        let plan=if use_cloud{Understanding::unknown()}else if let Some(done)=state.understood.lock().ok().and_then(|mut k|k.take()).filter(|(m,_)|*m==request.message).map(|(_,u)|u){done}else{
+        let plan=if use_cloud{Understanding::unknown()}else if let Some(done)=state.understood.lock().ok().and_then(|k|k.clone()).filter(|(m,_)|*m==request.message).map(|(_,u)|u){done}else{
             let _=events.send(json!({"type":"status","text":"Entendendo o pedido…"}));
             let recent_for_understanding=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
             let planned=async{
@@ -6470,6 +6476,8 @@ pub async fn chat(
     if let Ok(mut last) = state.last_activity.lock() {
         *last = Instant::now();
     }
+    // O entendimento (e a liberação da nuvem que ele traz) vale só para esta resposta.
+    if let Ok(mut kept) = state.understood.lock() { if kept.as_ref().is_some_and(|(m, _)| *m == request.message) { *kept = None; } }
     // Título: provisório agora (primeiras palavras), resumido pela Ayla em segundo plano.
     if result.is_ok() && !token.is_cancelled() {
         let current = state.store.lock().ok().and_then(|db| db.conversation_title(&request.conversation).ok());
@@ -8702,6 +8710,93 @@ mod tests {
         let texto = format!("resposta anonimizada com histórico · nuvem {modelo_nuvem}: {intactos}/{total} intactos e restaurados aos pedaços · vazamentos no envio: {vazamentos}\n\n{texto}");
         eprintln!("{}", texto.lines().next().unwrap_or(""));
         if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Plano do Hand: modelo local (ambiente real como está) contra a nuvem (ambiente anonimizado no
+    /// computador e restaurado depois), num computador fictício (`benchmarks/avaliacao/hand.jsonl`).
+    /// Nada do computador da pessoa entra aqui. Relatório em `AYLA_AVAL_SAIDA` (opcional).
+    #[tokio::test]
+    #[ignore = "usa o modelo local e a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_do_plano_do_hand() {
+        use super::super::{anonimizar, hand_agent};
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-hand-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let model = models::choose(&core.models().unwrap(), Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+        let modelo_nuvem = std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into());
+        let token = CancellationToken::new();
+        let home = "/home/ana";
+        // `AYLA_AVAL_TITULOS=inteiros`: o título de cada janela vira [JANELA_n].
+        let titulos_inteiros = std::env::var("AYLA_AVAL_TITULOS").is_ok_and(|v| v == "inteiros");
+        let janelas: Vec<(String, String)> = [("WhatsApp — Joana Ribeiro", "zen"), ("Relatorio_Q3_ClienteAcme.xlsx - LibreOffice Calc", "libreoffice-calc"),
+            ("YouTube — lofi hip hop radio", "zen"), ("~/projetos/ayla : nvim", "kitty")].iter().map(|(t, c)| (t.to_string(), c.to_string())).collect();
+        let pastas = format!("{home}/Downloads (subpastas: Instaladores); {home}/Documentos (subpastas: Contratos, Faculdade, Processo Joana Ribeiro, Receitas); \
+{home}/Imagens (subpastas: Capturas de tela, Fotos Casamento Bruno e Carla, Wallpapers); {home}/Vídeos (subpastas: Aniversário Lucas, Aulas); {home}/Área de Trabalho (subpastas: nenhuma)");
+        let janelas_reais = janelas.iter().map(|(t, c)| format!("{t} ({c})")).collect::<Vec<_>>().join("; ");
+        // Acerto: o tipo do plano (comando, passos ou pergunta), o que ele deve conter e o que não pode.
+        let nota = |plano: &Option<hand_agent::Plano>, esperado: &Value| -> (bool, String) {
+            let Some(p) = plano else { return (false, "sem plano".into()) };
+            let tipo = if !p.comando.is_empty() { "comando" } else if !p.passos.is_empty() { "passos" } else { "precisa" };
+            let tudo = format!("{} {} {}", p.comando, p.passos.join(" | "), p.precisa).to_lowercase();
+            let lista = |k: &str| esperado[k].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_lowercase).collect::<Vec<_>>();
+            let tipo_ok = matches!(esperado["tipo"].as_str(), Some("qualquer") | None) || esperado["tipo"].as_str() == Some(tipo);
+            let faltam: Vec<String> = lista("contem").into_iter().filter(|t| !tudo.contains(t)).collect();
+            let algum = lista("algum");
+            let algum_ok = algum.is_empty() || algum.iter().any(|t| tudo.contains(t));
+            let proibidos: Vec<String> = lista("nao_contem").into_iter().filter(|t| tudo.contains(t)).collect();
+            let ok = tipo_ok && faltam.is_empty() && algum_ok && proibidos.is_empty();
+            (ok, format!("{tipo}{}{}{}{} :: {}", if tipo_ok { "" } else { " (tipo errado)" }, if faltam.is_empty() { String::new() } else { format!(" falta {faltam:?}") },
+                if algum_ok { "" } else { " (sem nenhum dos esperados)" }, if proibidos.is_empty() { String::new() } else { format!(" PROIBIDO {proibidos:?}") }, tudo.chars().take(400).collect::<String>()))
+        };
+        let caminho = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/avaliacao/hand.jsonl");
+        let casos: Vec<Value> = fs::read_to_string(caminho).unwrap().lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect();
+        let (mut local_ok, mut nuvem_ok, mut vazamentos, mut texto) = (0, 0, 0, String::new());
+        let (mut t_local, mut t_nuvem) = (Vec::new(), Vec::new());
+        for caso in &casos {
+            let (id, objetivo, contexto) = (caso["id"].as_str().unwrap(), caso["objetivo"].as_str().unwrap(), caso["contexto"].as_str().unwrap_or(""));
+            let inicio = Instant::now();
+            let local = core.runtime.complete_json_sized(&model, &prefs, hand_agent::plano_pedido(objetivo, &janelas_reais, &pastas, contexto), hand_agent::plano_schema(), 600, 0.2, &token).await
+                .ok().and_then(|raw| hand_agent::ler_plano(&raw));
+            t_local.push(inicio.elapsed().as_millis());
+            let inicio = Instant::now();
+            let nuvem = match anonimizar::preparar_ambiente(&core, &model, &prefs, home, objetivo, &janelas, &pastas, contexto, titulos_inteiros, &token).await {
+                None => None,
+                Some(amb) => {
+                    let enviado = format!("{} {} {} {}", amb.objetivo, amb.janelas, amb.pastas, amb.contexto);
+                    let vazou: Vec<&str> = ["Joana Ribeiro", "/home/ana", "Bruno e Carla", "Carla", "carla_menezes"].into_iter().filter(|o| enviado.contains(o)).collect();
+                    if !vazou.is_empty() { vazamentos += 1; texto.push_str(&format!("{id}: VAZOU {vazou:?}\n")); }
+                    let pedido = hand_agent::plano_pedido(&amb.objetivo, &amb.janelas, &amb.pastas, &amb.contexto);
+                    let sistema = format!("{}{}", pedido[0]["content"].as_str().unwrap(), anonimizar::USAR_MARCADORES_HAND);
+                    let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+                    let raw = match cloud::chat_request(api, &base, &secret, &modelo_nuvem, None, &sistema, &[], pedido[1]["content"].as_str().unwrap()) {
+                        Ok(p) => cloud::stream(p, api, &token, |_| {}).await.ok(), Err(_) => None };
+                    raw.and_then(|r| { let (a, b) = (r.find('{')?, r.rfind('}')?); hand_agent::ler_plano(&r[a..=b]) }).map(|mut p| {
+                        p.comando = amb.anonimo.restaurar(&p.comando);
+                        p.passos = p.passos.iter().map(|x| amb.anonimo.restaurar(x)).collect();
+                        p.precisa = amb.anonimo.restaurar(&p.precisa);
+                        p
+                    })
+                }
+            };
+            t_nuvem.push(inicio.elapsed().as_millis());
+            let (l, lt) = nota(&local, &caso["esperado"]);
+            let (n, nt) = nota(&nuvem, &caso["esperado"]);
+            if l { local_ok += 1; }
+            if n { nuvem_ok += 1; }
+            texto.push_str(&format!("{id} · {objetivo}\n  local {}: {lt}\n  nuvem {}: {nt}\n\n", if l { "ok" } else { "ERRO" }, if n { "ok" } else { "ERRO" }));
+        }
+        let mediana = |v: &mut Vec<u128>| { v.sort(); v.get(v.len() / 2).copied().unwrap_or(0) };
+        let cabeca = format!("plano do Hand ({} casos fictícios, títulos de janela {}): local {local_ok} · nuvem anonimizada ({modelo_nuvem}) {nuvem_ok} · vazamentos {vazamentos} · mediana local {} ms, nuvem {} ms",
+            casos.len(), if titulos_inteiros { "inteiros trocados" } else { "com os nomes trocados" }, mediana(&mut t_local), mediana(&mut t_nuvem));
+        eprintln!("{cabeca}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, format!("{cabeca}\n\n{texto}")).unwrap(); }
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }

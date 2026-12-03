@@ -769,8 +769,38 @@ fn with_tarefa<T>(id: &str, f: impl FnOnce(&mut Tarefa) -> T) -> Result<T, Strin
     all.get_or_insert_with(HashMap::new).get_mut(id).map(f).ok_or_else(|| "Essa tarefa não está mais na memória; peça de novo".to_string())
 }
 
-fn janelas_texto() -> String {
-    hand_input::janelas().map(|list| list.iter().take(12).map(|j| format!("{} ({})", j.title, j.class)).collect::<Vec<_>>().join("; ")).unwrap_or_default()
+/// Janelas abertas: (título, programa).
+fn janelas_lista() -> Vec<(String, String)> {
+    hand_input::janelas().map(|list| list.iter().take(12).map(|j| (j.title.clone(), j.class.clone())).collect()).unwrap_or_default()
+}
+
+fn janelas_texto(lista: &[(String, String)]) -> String {
+    lista.iter().map(|(t, c)| format!("{t} ({c})")).collect::<Vec<_>>().join("; ")
+}
+
+/// Plano na nuvem (decisão do usuário, 03/12/2026): só quando o Automático já usou a nuvem neste
+/// pedido; a tarefa, as janelas, as pastas e a conversa vão anonimizados no computador e o plano
+/// volta com os dados antes de chegar à pessoa. A execução e as capturas de tela ficam aqui.
+/// `None`: o modelo local planeja.
+#[allow(clippy::too_many_arguments)]
+async fn plano_pela_nuvem(state: &Core, prefs: &Preferences, model: &models::Model, objetivo: &str, janelas: &[(String, String)], pastas: &str, contexto: &str, token: &CancellationToken) -> Option<Plano> {
+    if !super::nuvem_liberada(state) { return None; }
+    let home = hand::home().to_string_lossy().into_owned();
+    let amb = crate::core::anonimizar::preparar_ambiente(state, model, prefs, &home, objetivo, janelas, pastas, contexto, false, token).await?;
+    let (api, base, secret, modelo) = state.nuvem_do_entendimento(prefs).await?;
+    let pedido = hand_agent::plano_pedido(&amb.objetivo, &amb.janelas, &amb.pastas, &amb.contexto);
+    let sistema = format!("{}{}", pedido[0]["content"].as_str()?, crate::core::anonimizar::USAR_MARCADORES_HAND);
+    let requisicao = cloud::chat_request(api, &base, &secret, &modelo, None, &sistema, &[], pedido[1]["content"].as_str()?).ok()?;
+    let raw = cloud::stream(requisicao, api, token, |_| {}).await.ok()?;
+    let (a, b) = (raw.find('{')?, raw.rfind('}')?);
+    let mut plano = hand_agent::ler_plano(raw.get(a..=b)?)?;
+    plano.comando = amb.anonimo.restaurar(&plano.comando);
+    plano.passos = plano.passos.iter().map(|p| amb.anonimo.restaurar(p)).collect();
+    plano.precisa = amb.anonimo.restaurar(&plano.precisa);
+    // Um marcador que sobrou (inventado ou deformado) iria parar num caminho: planeja aqui.
+    let sobrou = |t: &str| t.contains("[PESSOA_") || t.contains("[LUGAR_") || t.contains("[JANELA_") || t.contains("[USUARIO]");
+    if sobrou(&plano.comando) || plano.passos.iter().any(|p| sobrou(p)) { return None; }
+    Some(plano)
 }
 
 /// Pastas do dia a dia com as subpastas, para o plano usar caminhos reais ("pasta de wallpapers").
@@ -790,11 +820,16 @@ pub(super) async fn planejar_tarefa(state: &Core, objetivo: &str, contexto: &str
     let prefs = state.prefs()?;
     let model = models::choose(&state.models()?, Capability::Text, state.budget(&prefs), prefs.context_tokens, None)
         .map_err(|_| "Para operar o computador, prepare um modelo local em Configurações")?;
-    let janelas = tauri::async_runtime::spawn_blocking(janelas_texto).await.unwrap_or_default();
+    let janelas = tauri::async_runtime::spawn_blocking(janelas_lista).await.unwrap_or_default();
     let pastas = tauri::async_runtime::spawn_blocking(pastas_texto).await.unwrap_or_default();
     let token = CancellationToken::new();
-    let raw = state.runtime.complete_json_sized(&model, &prefs, hand_agent::plano_pedido(objetivo, &janelas, &pastas, contexto), hand_agent::plano_schema(), 600, 0.2, &token).await?;
-    let plano = hand_agent::ler_plano(&raw).ok_or("Não consegui montar um plano para isso")?;
+    let plano = match plano_pela_nuvem(state, &prefs, &model, objetivo, &janelas, &pastas, contexto, &token).await {
+        Some(plano) => plano,
+        None => {
+            let raw = state.runtime.complete_json_sized(&model, &prefs, hand_agent::plano_pedido(objetivo, &janelas_texto(&janelas), &pastas, contexto), hand_agent::plano_schema(), 600, 0.2, &token).await?;
+            hand_agent::ler_plano(&raw).ok_or("Não consegui montar um plano para isso")?
+        }
+    };
     let id = random_id();
     TAREFAS.lock().map_err(|_| "Tarefas ocupadas")?.get_or_insert_with(HashMap::new)
         .insert(id.clone(), Tarefa { objetivo: objetivo.to_string(), plano: plano.passos.clone(), feitos: Vec::new(), pendente: None, passos: 0 });
