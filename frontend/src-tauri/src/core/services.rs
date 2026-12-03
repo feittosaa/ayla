@@ -8327,12 +8327,18 @@ mod tests {
             }
         };
         let esforco = std::env::var("AYLA_AVAL_ESFORCO").ok();
+        if std::env::var("AYLA_AVAL_DIAGNOSTICO").is_ok() {
+            let pedido = cloud::chat_request(api, &base, &secret, &modelo, None, "Responda só {\"ok\":true}", &[], "teste").unwrap();
+            eprintln!("diagnóstico: {:?}", cloud::stream(pedido, api, &CancellationToken::new(), |_| {}).await);
+            return;
+        }
         let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
         let token = CancellationToken::new();
         let mut medidas = Vec::new();
         let mut tempos = Vec::new();
         for caso in super::super::avaliacao::casos().unwrap().into_iter().filter(|c| c.id.contains(&filtro)) {
             let inicio = Instant::now();
+            let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
             let u = super::super::understand::understand_cloud(api, &base, &secret, &modelo, esforco.as_deref(), &caso.mensagem,
                 &super::super::understand::recent_text(&caso.historico), &token).await;
             tempos.push(inicio.elapsed().as_millis());
@@ -8400,8 +8406,10 @@ mod tests {
                 medidas.push((caso.id.clone(), "anon_sensivel", (esperado_sensivel == p.sensivel, esperado_sensivel.to_string(), p.sensivel.to_string())));
             }
             if p.sensivel { sensiveis_marcados.push(caso.id.clone()); continue; }
-            if let Some((api, base, secret, modelo)) = &nuvem {
-                match super::super::understand::understand_cloud(*api, base, secret, modelo, None, &p.mensagem, &p.recente, &token).await {
+            if let Some((_, _, _, modelo)) = &nuvem {
+                // Credencial conferida a cada pedido, como no app (o acesso do ChatGPT vence e é renovado).
+                let (api, base, secret) = core.cloud_secret(&prefs, prefs.cloud_platform().unwrap()).await.unwrap();
+                match super::super::understand::understand_cloud(api, &base, &secret, modelo, None, &p.mensagem, &p.recente, &token).await {
                     Some(u) => for (campo, m) in super::super::avaliacao::medir_modelo(&caso, &u) { medidas.push((caso.id.clone(), campo, m)); },
                     None => medidas.push((caso.id.clone(), "resposta", (false, "JSON válido".into(), "inválido".into()))),
                 }
