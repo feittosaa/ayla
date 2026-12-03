@@ -630,9 +630,9 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 .iris-dir-group { position: relative; }
 .iris-dir-group summary { cursor: pointer; list-style: none; width: 22px; line-height: 32px; text-align: center; }
 .iris-dir-group details[open] > summary { transform: rotate(90deg); }
-.app-shell .iris-dir { display: block; max-width: 100%; min-height: 32px; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: transparent; border: 0; }
+.app-shell .iris-dir { display: block; width: 100%; max-width: 100%; min-height: 32px; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: transparent; border: 0; }
 .app-shell .iris-dir[aria-pressed="true"] { color: var(--ayla-accent); background: var(--ayla-hover); }
-.iris-dir-group > .iris-dir { position: absolute; top: 0; left: 22px; max-width: calc(100% - 22px); }
+.iris-dir-group > .iris-dir { position: absolute; top: 0; left: 22px; width: calc(100% - 22px); max-width: calc(100% - 22px); }
 .iris-grid-area { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 24px 24px; position: relative; }
 .iris-marquee { position: absolute; z-index: 5; pointer-events: none; border: 1px solid var(--ayla-accent); background: color-mix(in srgb, var(--ayla-accent) 22%, transparent); border-radius: 3px; }
 .iris-grid-area .iris-card, .iris-grid-area .iris-thumb img { user-select: none; -webkit-user-drag: none; }
