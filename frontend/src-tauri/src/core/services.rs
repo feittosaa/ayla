@@ -8577,6 +8577,52 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Protótipo (sem uso no app): a resposta inteira pela nuvem com o pedido anonimizado. Confere
+    /// se a nuvem devolve os marcadores intactos e se o texto restaurado tem os dados de volta.
+    /// Casos fictícios com dados pessoais; o texto restaurado vai para `AYLA_AVAL_SAIDA` para leitura.
+    #[tokio::test]
+    #[ignore = "usa o modelo local e a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn prototipo_resposta_anonimizada() {
+        use super::super::{anonimizar, avaliacao};
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-resp-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+        let modelo_nuvem = std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into());
+        let token = CancellationToken::new();
+        let ids = ["pm-whats-amigo", "pm-aniversario", "pm-convite-nome", "anon-telefone", "anon-email", "anon-chefe", "anon-nome-amigo", "anon-endereco", "ctx-pessoal-seguinte", "anon-pix", "anon-placa", "ctx-pessoal-continua", "anon-senha", "agenda-quando"];
+        let sistema = format!("{} Alguns dados pessoais foram trocados no computador da pessoa por marcadores como [PESSOA_1], [EMAIL_1], [ENDERECO_1]. \
+Use os marcadores exatamente como estão (com colchetes, maiúsculas e número) onde o dado entraria; nunca invente o dado no lugar deles nem comente que existem.", include_str!("persona.txt").trim());
+        let (mut total, mut intactos, mut texto) = (0, 0, String::new());
+        for caso in avaliacao::casos().unwrap().into_iter().filter(|c| ids.contains(&c.id.as_str())) {
+            let recente = super::super::understand::recent_text(&caso.historico);
+            let Some(p) = anonimizar::preparar(&core, &model, &prefs, &caso.mensagem, &recente, &token).await else { continue };
+            if p.sensivel || p.anonimo.trocas.is_empty() { texto.push_str(&format!("{}: {}\n\n", caso.id, if p.sensivel { "sensível, fica local" } else { "nada a trocar" })); continue; }
+            let historico: Vec<(String, String)> = caso.historico.iter().map(|(r, t)| (r.clone(), p.anonimo.restaurar(t)).clone()).map(|(r, t)| { let mut a = super::super::anonimizar::por_formato(&t); for (m, o) in &p.anonimo.trocas { a.texto = a.texto.replace(o.as_str(), m); } (r, a.texto) }).collect();
+            let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+            let Ok(pedido) = cloud::chat_request(api, &base, &secret, &modelo_nuvem, None, &sistema, &historico, &p.mensagem) else { continue };
+            let Ok(resposta) = cloud::stream(pedido, api, &token, |_| {}).await else { texto.push_str(&format!("{}: nuvem falhou\n\n", caso.id)); continue };
+            // Marcadores na resposta: todos devem ser conhecidos (nenhum deformado ou inventado).
+            let achados: Vec<&str> = resposta.match_indices('[').filter_map(|(i, _)| resposta[i..].find(']').map(|j| &resposta[i..=i + j])).filter(|m| m.contains('_') && m.chars().any(|c| c.is_ascii_digit())).collect();
+            let deformados: Vec<&&str> = achados.iter().filter(|m| !p.anonimo.trocas.iter().any(|(t, _)| t == **m)).collect();
+            let vazou = p.anonimo.trocas.iter().any(|(_, o)| resposta.contains(o.as_str()));
+            total += 1;
+            if deformados.is_empty() && !vazou { intactos += 1; }
+            texto.push_str(&format!("{} · enviado: {}\nmarcadores na resposta: {:?} · deformados: {:?}\nrestaurado:\n{}\n\n", caso.id, p.mensagem, achados, deformados, p.anonimo.restaurar(&resposta)));
+        }
+        let texto = format!("resposta anonimizada · nuvem {modelo_nuvem}: {intactos}/{total} com marcadores intactos\n\n{texto}");
+        eprintln!("{}", texto.lines().next().unwrap_or(""));
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// Modelos reais já baixados em /var/tmp/ayla-benchmark; dados em pasta temporária.
     #[tokio::test]
     #[ignore = "usa modelos reais locais (Gemma 4 E4B + EmbeddingGemma); sem downloads"]
