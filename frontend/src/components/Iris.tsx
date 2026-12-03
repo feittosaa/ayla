@@ -423,7 +423,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     return out;
   }, [visible, shown, order]);
 
-  // "Abrir com Iris": a mídia e as vizinhas da mesma pasta, para ver e mandar à lixeira (nada é conectado).
+  // "Abrir com Iris": a mídia e as vizinhas da mesma pasta, com as mesmas ações do visualizador (a pasta não é conectada).
   const [outside, setOutside] = useState<Item[] | null>(null);
   const handledProject = useRef(0);
   useEffect(() => {
@@ -452,6 +452,15 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     }, e => setError(errorText(e)));
   }, [external]);
   const list = outside ?? visible;
+  // Aberta pelo gerenciador de arquivos: relê a pasta dela (a Iris não a conecta) e abre `key`.
+  async function refreshOutside(root: string | undefined, key: string | null) {
+    if (!root) return;
+    const result = await native<{ items: Item[] }>('iris_external_list', { root });
+    const items = [...result.items].sort((a, b) => names.compare(a.name, b.name));
+    if (!items.length) { closeViewer(); return; }
+    setOutside(items);
+    setOpen(key && items.some(i => i.key === key) ? key : items[0].key);
+  }
   const index = open ? list.findIndex(item => item.key === open) : -1;
   const current = index >= 0 ? list[index] : null;
   // Ampliar a imagem aberta; ao terminar, a cópia aparece na lista e abre no visualizador.
@@ -460,8 +469,9 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   async function afterUpscale(result: UpscaleResult) {
     setUpscaling(false);
     setUpscaled(`Salva como ${result.name}.`);
+    if (outside) { await refreshOutside(result.root, `${result.root}|${result.path}`); return; }
     await load();
-    if (!outside) setOpen(result.file ? `arquivo:${result.file}` : `${result.root}|${result.path}`);
+    setOpen(result.file ? `arquivo:${result.file}` : `${result.root}|${result.path}`);
   }
   // Editor: a cópia abre no visualizador; ao substituir, fica no mesmo item (já atualizado).
   const [editing, setEditing] = useState(false);
@@ -479,6 +489,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
       const current = item.name.replace(/\.[^.]+$/, '');
       if (!name.trim() || name.trim() === current) return;
       const result = await native<{ path?: string; root?: string; file?: string; name?: string; relinked?: number }>('iris_rename', { ...mediaOf(item), name: name.trim() });
+      if (outside) { await refreshOutside(result.root, `${result.root}|${result.path}`); return; }
       await load();
       setOpen(result.file ? item.key : `${result.root}|${result.path}`);
       // Renomear não abre aviso: o nome novo já aparece no lugar (só o erro avisa).
@@ -487,10 +498,11 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   async function afterEdit(result: EditResult) {
     setEditing(false);
     setUpscaled(result.replaced ? `Original substituído: ${result.name}.` : `Salva como ${result.name}.`);
+    if (outside) { await refreshOutside(result.root ?? current?.root ?? undefined, result.replaced ? current?.key ?? null : `${result.root}|${result.path}`); return; }
     await load();
     // A Athena (aqui ou na janela separada) relê os anexos e mostra a imagem nova nas notas.
     if (result.replaced && result.root) void emit('notes-updated', { root: result.root });
-    if (!outside && !result.replaced) setOpen(result.file ? `arquivo:${result.file}` : `${result.root}|${result.path}`);
+    if (!result.replaced) setOpen(result.file ? `arquivo:${result.file}` : `${result.root}|${result.path}`);
   }
   function closeViewer() {
     setEditing(false); setSheet(false);
@@ -511,6 +523,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
         const rest = outside.filter(i => i.key !== item.key);
         const at = outside.findIndex(i => i.key === item.key);
         if (rest.length) { setConfirmTrash(false); setOutside(rest); setOpen(rest[Math.min(at, rest.length - 1)].key); return; }
+        closeViewer(); return;
       }
       closeViewer();
       await load();
@@ -715,7 +728,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
             </form>
           : <b>{current.name}</b>}<small>{itemLocation(current)} · {day(current.date)} · {size(current.bytes)}</small></span>
         <span className="iris-viewer-count">{index + 1} de {list.length}</span>
-        {!outside && <button className="icon-button" data-tip="Renomear" aria-label="Renomear" onClick={() => setRenaming(current.name.replace(/\.[^.]+$/, ''))}><CursorTextIcon size={17} /></button>}
+        <button className="icon-button" data-tip="Renomear" aria-label="Renomear" onClick={() => setRenaming(current.name.replace(/\.[^.]+$/, ''))}><CursorTextIcon size={17} /></button>
         {onOpenInAyla && <button className="icon-button" data-tip="Abrir na Ayla" aria-label="Abrir na Ayla (conversa nova com este arquivo)" onClick={() => void openInAyla(current)}><BrandMark name="ayla" size={18} /></button>}
         <button className="icon-button" data-tip="Abrir no visualizador do sistema" aria-label="Abrir no visualizador do sistema" onClick={() => system(current)}><ExpandIcon size={17} /></button>
         {!current.file && current.root && current.path && <button className="icon-button" data-tip="Mostrar no explorador de arquivos" aria-label="Mostrar no explorador de arquivos" onClick={() => reveal(current)}><FolderIcon size={17} /></button>}
@@ -723,7 +736,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
           onClick={() => { setUpscaled(''); setUpscaling(v => !v); }}><UpscaleIcon /></button>}
         {(current.kind === 'video' || (current.kind === 'image' && !/\.gif$/i.test(current.name))) && <button className="icon-button" data-tip="Editar" aria-label="Editar"
           onClick={() => { setUpscaled(''); setUpscaling(false); setEditing(true); }}><PencilIcon size={17} /></button>}
-        {current.kind === 'pdf' && current.source === 'athena' && !outside && current.root && current.path && <button className="icon-button" data-tip="Ficha de RPG" aria-label="Ficha de RPG"
+        {current.kind === 'pdf' && current.source === 'athena' && current.root && current.path && <button className="icon-button" data-tip="Ficha de RPG" aria-label="Ficha de RPG"
           onClick={() => { setUpscaled(''); setUpscaling(false); setSheet(true); }}><FichaIcon /></button>}
         {current.kind === 'image' && <button className="icon-button tip-end" data-tip="Excluir imagem" aria-label="Excluir imagem"
           disabled={confirmTrash} onClick={() => setConfirmTrash(true)}><TrashIcon size={17} /></button>}

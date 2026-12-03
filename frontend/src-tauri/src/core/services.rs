@@ -2935,18 +2935,28 @@ pub fn athena_open_external(state: tauri::State<'_, Core>, path: String) -> Resu
 }
 
 /// "Abrir com Iris": a mídia e as outras imagens, vídeos e PDFs da mesma pasta (sem subpastas),
-/// só para ver, sem conectar a pasta.
+/// sem conectar a pasta. No visualizador, as mesmas ações de uma pasta conectada.
 #[tauri::command]
 pub async fn iris_open_external(state: tauri::State<'_, Core>, path: String) -> Result<Value, String> {
     let file = super::external::real_file(&path)?;
     let (root, dir, name) = state.opened.allow_media(&file)?;
+    Ok(json!({"items": external_items(&root, dir).await?, "open": format!("{root}|{name}")}))
+}
+
+/// Relê a pasta aberta pelo "Abrir com Iris" (depois de renomear, editar, ampliar ou excluir).
+#[tauri::command]
+pub async fn iris_external_list(state: tauri::State<'_, Core>, root: String) -> Result<Value, String> {
+    let dir = state.opened.media_dir(&root).ok_or("Este arquivo não está mais aberto; abra-o de novo pelo gerenciador de arquivos")?;
+    Ok(json!({"items": external_items(&root, dir).await?}))
+}
+
+async fn external_items(root: &str, dir: PathBuf) -> Result<Vec<Value>, String> {
     let place = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.to_string_lossy().into_owned());
     let found = tauri::async_runtime::spawn_blocking(move || super::external::media_in(&dir)).await.map_err(|_| "Falha ao ler a pasta")?;
-    let items: Vec<Value> = found.into_iter().map(|(file, mime, modified, bytes)| json!({
+    Ok(found.into_iter().map(|(file, mime, modified, bytes)| json!({
         "key": format!("{root}|{file}"), "kind": kind_of_mime(mime), "name": file, "source": "computer", "place": place,
         "date": modified, "bytes": bytes, "root": root, "path": file,
-    })).collect();
-    Ok(json!({"items": items, "open": format!("{root}|{name}")}))
+    })).collect())
 }
 
 /// Identifica o vínculo também nos endereços que já estão abertos quando a pasta muda.
@@ -3837,7 +3847,10 @@ struct IrisPlace { root_dir: PathBuf, dir: PathBuf, internal: bool, athena: bool
 /// `whole`: a pasta inteira vai mudar de lugar ou para a lixeira, então nada dentro dela pode estar
 /// protegido. Sem `whole`, basta ela não estar dentro de uma pasta protegida.
 fn iris_place(state: &Core, prefs: &Preferences, root: &str, path: &str, whole: bool) -> Result<IrisPlace, String> {
-    let (root_dir, internal, athena) = if root.starts_with("iris:") {
+    let (root_dir, internal, athena) = if root.starts_with(super::external::PREFIX) {
+        // Aberta pelo gerenciador de arquivos: a própria pasta do arquivo, como uma pasta conectada.
+        (state.opened.media_dir(root).ok_or("Este arquivo não está mais aberto; abra-o de novo pelo gerenciador de arquivos")?, false, false)
+    } else if root.starts_with("iris:") {
         let dir = prefs.system_folders().into_iter().find(|d| iris_root_id(d) == root && !has_hidden_component(d)).ok_or("Pasta conectada indisponível")?;
         (dir, false, false)
     } else {
@@ -7763,6 +7776,29 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), queued).await.unwrap().unwrap().unwrap();
         drop(core);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn imagem_aberta_pelo_gerenciador_tem_as_acoes_de_uma_pasta_conectada() {
+        let root = std::env::temp_dir().join(format!("ayla-aberta-{}", store::id()));
+        let core = Core::open(root.join("dados")).unwrap();
+        let pasta = root.join("Fotos");
+        fs::create_dir_all(&pasta).unwrap();
+        fs::write(pasta.join("praia.png"), b"\x89PNG").unwrap();
+        let (aberta, dir, nome) = core.opened.allow_media(&pasta.join("praia.png").canonicalize().unwrap()).unwrap();
+        assert_eq!(nome, "praia.png");
+        let prefs = core.prefs().unwrap();
+        // Renomear, editar e ampliar usam a própria pasta do arquivo como destino.
+        let place = iris_place(&core, &prefs, &aberta, "", false).unwrap();
+        assert_eq!(place.dir, dir);
+        assert!(!place.athena && !place.internal);
+        let (novo, _) = athena::rename_attachment(&place.root_dir, "praia.png", "praia 2026", false).unwrap();
+        assert_eq!(novo, "praia 2026.png");
+        assert!(core.opened.media(&aberta, "praia 2026.png").is_some(), "o nome novo continua liberado");
+        // Pasta que não foi aberta pelo gerenciador: nada.
+        assert!(iris_place(&core, &prefs, &format!("{}outra", super::super::external::PREFIX), "", false).is_err());
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

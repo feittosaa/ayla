@@ -334,6 +334,7 @@ pub fn run() {
             core::services::image_key_set,
             core::services::image_save,
             core::services::iris_open_external,
+            core::services::iris_external_list,
             backend_connection,
             core::services::desktop_snapshot,
             core::services::save_preferences,
