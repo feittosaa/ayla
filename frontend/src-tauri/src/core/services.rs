@@ -4483,6 +4483,55 @@ pub(super) fn conversa_recente_em(db: &store::Store, conversation: &str, parent:
     super::understand::recent_text(&turns)
 }
 
+/// Planeja na nuvem (só o pedido público e o esquema), executa neste computador e acrescenta ao
+/// pedido os resultados que passam pela barreira fixa e pelo julgamento do modelo local. Sem modelo
+/// local, nada é enviado (os resultados ficam retidos) e a resposta segue sem eles.
+#[allow(clippy::too_many_arguments)]
+async fn usar_ferramentas(state: &Core, prefs: &Preferences, api: cloud::Api, base: &str, secret: &cloud::Secret, cloud_model: &str,
+    history: &[(String, String)], message: &str, outgoing: &mut String, events: &Channel<Value>, extras: &std::sync::Mutex<Value>, token: &CancellationToken) -> Result<(), String> {
+    use super::ferramentas as f;
+    let _ = events.send(json!({"type":"status","text":"Planejando o que usar deste computador…"}));
+    let pedido = cloud::chat_request(api, base, secret, cloud_model, None, &format!("{}{}", f::PLANEJAR, f::esquema()), history, message)?;
+    let raw = cloud::stream(pedido, api, token, |_| {}).await?;
+    let chamadas = f::plano(&raw);
+    if chamadas.is_empty() { return Ok(()); }
+    let modelo = state.models().ok().and_then(|lista| models::choose(&lista, Capability::Text, state.budget(prefs), prefs.context_tokens, None).ok());
+    for chamada in chamadas {
+        let _ = events.send(json!({"type":"status","text":"Consultando este computador…"}));
+        let itens = match f::executar(&chamada, &super::hand::home()) {
+            Ok(itens) => itens,
+            Err(erro) => { outgoing.push_str(&format!("\n\n(A ferramenta {} não pôde ser usada: {erro})", chamada.ferramenta)); continue; }
+        };
+        let candidatos: Vec<f::Item> = itens.into_iter().filter(|i| !f::barrado(i)).collect();
+        let mut enviaveis = Vec::new();
+        if let (Some(modelo), false) = (&modelo, candidatos.is_empty()) {
+            let _ = events.send(json!({"type":"status","text":"Conferindo o que pode ir para a nuvem…"}));
+            let mensagens = vec![json!({"role":"system","content":f::JULGAR}), json!({"role":"user","content":f::julgar_mensagem(&candidatos)})];
+            if let Ok(raw) = state.runtime.complete_json(modelo, prefs, mensagens, f::julgar_esquema(), token).await {
+                enviaveis = f::publicos(&raw, candidatos.len()).into_iter().map(|n| candidatos[n - 1].clone()).collect();
+            }
+        }
+        let retidos = candidatos.len() - enviaveis.len();
+        if enviaveis.is_empty() {
+            outgoing.push_str(&format!("\n\n(A ferramenta {} não trouxe nada que possa ser enviado; diga isso à pessoa se o pedido dependia dela.)", chamada.ferramenta));
+        } else {
+            outgoing.push_str(&f::bloco(&chamada.ferramenta, &enviaveis));
+        }
+        let rotulo = match chamada.ferramenta.as_str() { "abas_do_navegador" => "abas do navegador", outra => outra };
+        let texto = match (enviaveis.len(), retidos) {
+            (0, 0) => format!("Nada encontrado nas {rotulo}"),
+            (0, r) => format!("{r} {} das {rotulo} ficou neste computador", if r == 1 { "item" } else { "itens" }),
+            (e, 0) => format!("Enviado à nuvem: {e} {} das {rotulo}", if e == 1 { "item" } else { "itens" }),
+            (e, r) => format!("Enviado à nuvem: {e} {} das {rotulo} · {r} ficou neste computador", if e == 1 { "item" } else { "itens" }),
+        };
+        let _ = events.send(json!({"type":"routing","text":texto}));
+        if !enviaveis.is_empty() {
+            send_kept(events, extras, json!({"type":"sources","files":enviaveis.iter().map(|i| json!({"id":format!("aba:{}",i.conteudo),"name":format!("{} (enviado à nuvem)", i.titulo),"pages":[]})).collect::<Vec<_>>()}));
+        }
+    }
+    Ok(())
+}
+
 /// Pedido de mudança logo depois de uma resposta sobre uma ficha, sem dizer qual ("altera o nome
 /// dele…"): vai para a ficha, neste computador.
 pub(super) fn segue_ficha(state: &Core, conversation: Option<&str>, edit_of: Option<i64>, regenerate: Option<i64>, message: &str) -> bool {
@@ -6017,6 +6066,12 @@ pub async fn chat(
             }
             // Trocas anteriores públicas acompanham o pedido; nada fica guardado no provedor.
             if held_turns>0{let _=events.send(json!({"type":"routing","text":format!("{held_turns} {} anterior{} ficou neste computador",if held_turns==1{"troca"}else{"trocas"},if held_turns==1{""}else{"es"})}));}
+            // Ferramentas (decisão de 02/12/2026): a nuvem planeja com o esquema, sem dados; o
+            // computador executa; só o que o modelo local julgar público vai junto ao pedido.
+            let quer_ferramentas = state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| *m == request.message).is_some_and(|(_, u)| u.ferramentas);
+            if quer_ferramentas {
+                usar_ferramentas(&state, &prefs, api, &base, &secret, &cloud_model, &cloud_history, &request.message, &mut outgoing_message, &events, &extras, &token).await?;
+            }
             origin = Some(if web_search { "cloud_search" } else { "cloud" });
             let mut searched = false;
             if web_search {

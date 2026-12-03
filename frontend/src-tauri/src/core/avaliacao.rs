@@ -48,8 +48,8 @@ fn privacidade(p: Privacy) -> &'static str {
 /// O que o entendimento do modelo decidiu, comparado com o esperado.
 pub fn medir_modelo(caso: &Caso, u: &Understanding) -> Vec<(&'static str, Medida)> {
     let mut saida = Vec::new();
-    let bools: [(&'static str, bool); 8] = [("ficha", u.ficha), ("design", u.design), ("computador", u.computador), ("agenda", u.agenda),
-        ("consultar", u.consult), ("offline", u.offline), ("compara_fotos", u.compare_photos), ("colecao", u.collection)];
+    let bools: [(&'static str, bool); 9] = [("ficha", u.ficha), ("design", u.design), ("computador", u.computador), ("agenda", u.agenda),
+        ("consultar", u.consult), ("offline", u.offline), ("compara_fotos", u.compare_photos), ("colecao", u.collection), ("ferramentas", u.ferramentas)];
     for (campo, obtido) in bools {
         if let Some(esp) = caso.esperado[campo].as_bool() { saida.push((campo, (obtido == esp, esp.to_string(), obtido.to_string()))); }
     }

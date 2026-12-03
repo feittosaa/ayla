@@ -9,6 +9,7 @@ pub mod athena_lock;
 pub mod cloud;
 pub mod external;
 pub mod files;
+pub mod ferramentas;
 pub mod fichas;
 pub mod feriados;
 pub mod ayla_config;

@@ -31,12 +31,15 @@ pub struct Understanding {
     /// Pede para a Ayla fazer algo no computador dela (arquivos, pastas, programas, prints,
     /// comandos, clicar e digitar): vai para o Hand, sempre neste computador.
     pub computador: bool,
+    /// A resposta precisa de algo aberto neste computador fora das notas (abas e links do
+    /// navegador): a nuvem pode planejar as ferramentas e o computador as executa.
+    pub ferramentas: bool,
 }
 
 impl Understanding {
     /// Sem entendimento (modelo indisponível ou resposta inválida): busca como antes e sem decisão de destino.
     pub fn unknown() -> Self {
-        Self { keywords: Vec::new(), consult: true, privacy: Privacy::Doubt, compare_photos: false, collection: false, offline: false, agenda: false, design: false, ficha: false, computador: false }
+        Self { keywords: Vec::new(), consult: true, privacy: Privacy::Doubt, compare_photos: false, collection: false, offline: false, agenda: false, design: false, ficha: false, computador: false, ferramentas: false }
     }
     /// Texto da busca: as palavras-chave, ou a própria mensagem quando não houver.
     pub fn query<'a>(&self, message: &'a str) -> std::borrow::Cow<'a, str> {
@@ -69,6 +72,7 @@ pub fn parse(raw: &str) -> Option<Understanding> {
         design: value["design"].as_bool().unwrap_or(false),
         ficha: value["ficha"].as_bool().unwrap_or(false),
         computador: value["computador"].as_bool().unwrap_or(false),
+        ferramentas: value["ferramentas"].as_bool().unwrap_or(false),
     })
 }
 
@@ -82,7 +86,8 @@ sobre_colecao: true se pergunta qual é o melhor, o favorito ou o mais/menos ent
 agenda: true se pergunta sobre a agenda dela: compromissos, eventos, lembretes, avisos ou notificações marcados, o que tem para fazer num dia ou período, quando é algo que ela marcou; false para pedidos de criar lembrete e para perguntas gerais sobre datas. \
 design: true se pede para criar, fazer ou montar uma peça visual para ser usada (post, story, cartaz, panfleto, convite, banner, capa, thumbnail, wallpaper, card, arte para divulgar algo); false para pedidos de buscar imagens prontas, explicar design, editar fotos ou mover e organizar imagens que já existem. \
 ficha: true se pede para mudar, atualizar ou preencher uma ficha de personagem de RPG dela (adicionar ou tirar pontos, traços, técnicas, vida, condições, nome de ferramenta); false para perguntas gerais sobre RPG ou regras. \
-computador: true se pede para a assistente FAZER algo no computador dela, fora desta conversa: mover, copiar, renomear, organizar ou procurar arquivos e pastas (inclusive levar para uma pasta o que ela salvou ou baixou na assistente), tirar print, abrir ou usar programas e sites, clicar, digitar, rodar comandos, mudar algo no sistema (papel de parede, volume, janelas); false para perguntas, explicações e conversa (inclusive perguntas sobre como fazer algo no computador), e para criar notas, lembretes, fichas, designs ou imagens.";
+computador: true se pede para a assistente FAZER algo no computador dela, fora desta conversa: mover, copiar, renomear, organizar ou procurar arquivos e pastas (inclusive levar para uma pasta o que ela salvou ou baixou na assistente), tirar print, abrir ou usar programas e sites, clicar, digitar, rodar comandos, mudar algo no sistema (papel de parede, volume, janelas); false para perguntas, explicações e conversa (inclusive perguntas sobre como fazer algo no computador), e para criar notas, lembretes, fichas, designs ou imagens. \
+ferramentas: true se a resposta precisa de algo que está aberto no computador dela fora das notas, como abas, links ou páginas abertas no navegador (ex.: usa os links que estão no meu navegador ou no Zen); nesse caso computador é false, porque ela não pede para mexer no computador, e sim para usar o que está nele na resposta.";
 
 /// Mensagens enviadas ao modelo: instruções, conversa recente (só contexto) e a mensagem atual.
 pub fn messages(recent: &str, content: Value) -> Vec<Value> {
@@ -105,8 +110,8 @@ pub async fn understand(state: &Core, model: &models::Model, prefs: &Preferences
         "palavras_chave":{"type":"array","items":{"type":"string"},"maxItems":6},
         "consultar":{"type":"boolean"},
         "privacidade":{"type":"string","enum":["local","publico","pesquisa_publica","duvida"]},
-        "compara_fotos":{"type":"boolean"},"sem_internet":{"type":"boolean"},"sobre_colecao":{"type":"boolean"},"agenda":{"type":"boolean"},"design":{"type":"boolean"},"ficha":{"type":"boolean"},"computador":{"type":"boolean"}},
-        "required":["palavras_chave","consultar","privacidade","compara_fotos","sem_internet","sobre_colecao","agenda","design","ficha","computador"],"additionalProperties":false});
+        "compara_fotos":{"type":"boolean"},"sem_internet":{"type":"boolean"},"sobre_colecao":{"type":"boolean"},"agenda":{"type":"boolean"},"design":{"type":"boolean"},"ficha":{"type":"boolean"},"computador":{"type":"boolean"},"ferramentas":{"type":"boolean"}},
+        "required":["palavras_chave","consultar","privacidade","compara_fotos","sem_internet","sobre_colecao","agenda","design","ficha","computador","ferramentas"],"additionalProperties":false});
     let raw = state.runtime.complete_json(model, prefs, messages(recent, content), schema, cancel).await.ok()?;
     parse(&raw)
 }

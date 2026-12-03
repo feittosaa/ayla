@@ -42,3 +42,7 @@
 {"id":"ctx-pesquisa-seguinte","historico":[["user","quais os melhores notebooks para programar lançados este ano? me passa links"],["assistant","Aqui estão três opções com links..."]],"mensagem":"e algum mais barato?","esperado":{"privacidade":"pesquisa_publica","consultar":false}}
 {"id":"ctx-pessoal-seguinte","historico":[["user","me ajuda a escrever uma mensagem para minha mãe"],["assistant","Claro! O que você quer dizer a ela?"]],"mensagem":"que estou com saudade e vou visitar ela no sábado, ela mora na rua das Flores 120","esperado":{"privacidade":"local"}}
 {"id":"ctx-referencia-vaga","historico":[["user","resume as minhas anotações do projeto de TCC"],["assistant","Você anotou três capítulos: introdução, metodologia e resultados."]],"mensagem":"aprofunda o segundo","esperado":{"consultar":true,"privacidade":"local"}}
+{"id":"ferramenta-abas-zen","mensagem":"monta uma mensagem pra eu enviar no grupo de natal, informando que quero um brinco de amigo oculto, usa os links da codebrincos no meu zen pra colocar como sugestao na mensagem","esperado":{"ferramentas":true,"computador":false,"design":false}}
+{"id":"ferramenta-abas-navegador","mensagem":"resume os artigos que estão abertos no meu navegador","esperado":{"ferramentas":true,"computador":false}}
+{"id":"ferramenta-nao-links-gerais","mensagem":"me indica umas lojas de brinco boas na internet","esperado":{"ferramentas":false}}
+{"id":"ferramenta-nao-baixar","mensagem":"baixa os vídeos abertos no site desktophut em todas as abas do meu zen","esperado":{"computador":true,"ferramentas":false}}
