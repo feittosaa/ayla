@@ -46,7 +46,7 @@ export type FileKind = 'image' | 'gif' | 'pdf' | 'text' | 'audio' | 'video';
 export type FileInfo = { id: string; name: string; kind: FileKind; bytes: number; created_at: number; conversation_id: string | null; project_id: string | null; message_id: number | null };
 export const fileLabels: Record<FileKind, string> = { image: 'Imagem', gif: 'GIF', pdf: 'PDF', text: 'Texto', audio: 'Áudio', video: 'Vídeo' };
 /** `privado`: resposta de uma extensão local, feita neste computador. */
-export type ReplyOrigin = 'cloud' | 'cloud_search' | 'privado';
+export type ReplyOrigin = 'cloud' | 'cloud_search' | 'cloud_anonimo' | 'privado';
 export type Message = { id?: number; versions?: number[]; origin?: ReplyOrigin | null; role: 'user' | 'assistant'; content: string; complete: boolean; attachments?: FileInfo[]; sources?: Source[]; images?: ImageResults; designs?: DesignCard[]; ficha?: FichaCard; hand?: HandCard; created?: CreatedNote[]; notice?: string; extra?: unknown; extras?: { extra?: unknown; images?: ImageResults; sources?: Source[]; designs?: DesignCard[]; ficha?: FichaCard; hand?: HandCard; created?: CreatedNote[] } | null };
 /** Nota que a Ayla criou na resposta (caminho completo, para abrir na Athena). */
 export type CreatedNote = { title: string; note: string };

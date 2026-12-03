@@ -4609,9 +4609,41 @@ async fn usar_ferramentas(state: &Core, prefs: &Preferences, api: cloud::Api, ba
 }
 
 /// A intenção que a nuvem deu a este pedido no Automático (vazia sem entendimento pela nuvem).
-/// Só acrescenta destinos que as palavras não pegaram; não tira nenhum.
+/// Serve de licença para montar as ações deste pedido na nuvem (`acao_pela_nuvem`).
 pub(super) fn intencao_entendida(state: &Core, message: &str) -> Option<String> {
-    state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| m == message).map(|(_, u)| u.intencao).filter(|i| !i.is_empty())
+    state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, u)| m == message && u.nuvem).map(|(_, u)| u.intencao).filter(|i| !i.is_empty())
+}
+
+/// A tarefa pedida: pela intenção entendida; sem entendimento (nenhum modelo), pelas palavras.
+pub(super) fn quer_tarefa(intencao: &Option<String>, tarefa: &str, palavras: impl FnOnce() -> bool) -> bool {
+    match intencao { Some(i) => i == tarefa, None => palavras() }
+}
+
+/// Entende o pedido antes de qualquer tarefa (decisão do usuário, 03/12/2026: as tarefas saem do
+/// sentido do pedido, não de palavras fixas). No Automático com nuvem permitida, pela nuvem com o
+/// pedido anonimizado (`research::automatic_route`, que também decide o destino); senão, pelo
+/// modelo local. Fica guardado para o resto da resposta. `None` só sem nenhum modelo de texto:
+/// aí as palavras de cada tarefa continuam valendo (a Ayla funciona sem IA).
+async fn entender_envio(state: &Core, prefs: &Preferences, request: &ChatRequest, events: &Channel<Value>, token: &CancellationToken)
+    -> (Option<Understanding>, Option<super::research::AutoRoute>) {
+    let guardado = |state: &Core| state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| *m == request.message).map(|(_, u)| u);
+    if let Some(u) = guardado(state) { return (Some(u), None); }
+    let Ok(lista) = state.models() else { return (None, None) };
+    let Ok(model) = models::choose(&lista, Capability::Text, state.budget(prefs), prefs.context_tokens, None) else { return (None, None) };
+    let _ = events.send(json!({"type":"status","text":"Entendendo o pedido…"}));
+    let recente = state.store.lock().map(|db| conversa_recente_em(&db, &request.conversation, request.placement.parent)).unwrap_or_default();
+    let consent = state.store.lock().ok().and_then(|db| db.consent(&request.conversation).ok()).unwrap_or(false);
+    let nuvem = request.automatic && request.auto_route.as_deref() != Some("local") && prefs.usage_mode != UsageMode::LocalOnly
+        && (prefs.usage_mode != UsageMode::PerConversation || consent) && prefs.cloud_platform().is_some()
+        && request.sensitivity != Sensitivity::Sensitive && request.attachments.is_empty() && request.references.is_empty();
+    let mut rota = None;
+    if nuvem {
+        rota = Some(super::research::automatic_route(state, prefs, &request.message, &recente, token).await);
+        if let Some(u) = guardado(state) { return (Some(u), rota); }
+    }
+    let u = understand(state, &model, prefs, json!(request.message), &recente, token).await;
+    if let (Some(u), Ok(mut kept)) = (&u, state.understood.lock()) { *kept = Some((request.message.clone(), u.clone())); }
+    (u, rota)
 }
 
 /// Monta uma ação (rotina, lembrete) na nuvem: só quando o Automático já entendeu este pedido pela
@@ -5741,9 +5773,20 @@ pub async fn chat(
     let mut metric_model = String::from("unresolved");
     let mut origin = None;
     let mut recalled = 0usize;
+    // O que fazer sai do entendimento do pedido, não de palavras (só sem modelo nenhum).
+    // Os botões "Criar design" e "Usar o computador" já dizem a tarefa.
+    let (entendido, rota_entendida) = if project_context || request.hand || request.design { (None, None) } else {
+        match state.prefs() { Ok(prefs) => entender_envio(&state, &prefs, &request, &events, &token).await, Err(_) => (None, None) }
+    };
+    let intencao: Option<String> = if request.hand { Some("computador".into()) } else if request.design { Some("design".into()) }
+        else { entendido.as_ref().map(|u| u.intencao.clone()) };
     // "Cria uma nota com o próximo gancho…": a resposta é escrita como sempre (notas, nuvem se
-    // aceita) e guardada como nota ao lado da nota em que se baseou (`based_on`).
-    let writing_note = !project_context && athena::writes_note(&request.message) && request.attachments.is_empty();
+    // aceita) e guardada como nota ao lado da nota em que se baseou (`based_on`). Sem conteúdo
+    // dito no pedido e consultando as notas dela (ou, sem modelo, num pedido longo).
+    let quer_nota = quer_tarefa(&intencao, "nota", || athena::note_request(&request.message));
+    let writing_note = !project_context && quer_nota && request.attachments.is_empty() && !athena::save_last_request(&request.message)
+        && athena::explicit_note(&request.message).is_none()
+        && entendido.as_ref().map_or(request.message.split_whitespace().count() >= 25, |u| u.consult);
     let mut based_on: Option<String> = None;
     // Gerar de novo/editar: a nota da versão anterior não conta como "o último" e é substituída.
     let siblings: Vec<Value> = if writing_note { state.store.lock().ok().and_then(|db| db.sibling_notes(&request.conversation, &request.placement).ok()).unwrap_or_default() } else { Vec::new() };
@@ -5755,7 +5798,10 @@ pub async fn chat(
         // Rotinas ("checa o preço a cada 1 hora", "bom dia quando eu abrir o PC"): montadas pelo
         // modelo local, neste computador, e chegam desligadas para a pessoa ativar.
         if !project_context && request.attachments.is_empty() && !request.hand {
-            if let Some(reply) = rotinas::rotina_conversa(&state, &request.message, &events, &extras).await? {
+            // Mudar ou desligar uma rotina que existe fica em Hand › Rotinas.
+            let rotina = quer_tarefa(&intencao, "rotina", || super::rotinas::pedido(&request.message))
+                && (intencao.is_none() || !super::rotinas::muda_existente(&request.message));
+            if let Some(reply) = rotinas::rotina_conversa(&state, &request.message, rotina, &events, &extras).await? {
                 metric_model = "rotinas".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
                 let _ = events.send(json!({"type":"token","text":reply}));
                 return Ok(());
@@ -5771,7 +5817,7 @@ pub async fn chat(
                 super::whatsapp::escolhido(&request.message, &autores).map(|autor| (arquivos, autor))
             })
         };
-        if !project_context && (estilo_pendente.is_some() || super::estilo::pede_atualizar(&request.message)) {
+        if !project_context && (estilo_pendente.is_some() || quer_tarefa(&intencao, "estilo", || super::estilo::pede_atualizar(&request.message))) {
             let mut reply = String::new();
             let mut importar: Option<(Vec<String>, String)> = estilo_pendente;
             if importar.is_none() && !request.attachments.is_empty() {
@@ -5812,7 +5858,7 @@ pub async fn chat(
             return Ok(());
         }
         // Lembretes: criados neste computador e confirmados com data e hora, sem passar pela nuvem.
-        if !project_context && reminders::is_request(&request.message)&&request.attachments.is_empty(){
+        if !project_context && quer_tarefa(&intencao, "lembrete", || reminders::is_request(&request.message))&&request.attachments.is_empty(){
             let now=reminders::now_local();
             let mut parsed=reminders::parse(&request.message,now);
             if parsed.is_none(){
@@ -5843,7 +5889,7 @@ pub async fn chat(
                     use tauri::Emitter;let _=app.emit("reminders-updated",());
                     reminders::confirmation(&p,now)
                 }
-                None=>"Não entendi quando devo te lembrar. Diga, por exemplo: \"me lembra amanhã às 9h de ligar pro médico\" ou \"me lembra toda segunda às 7h de ir pra academia\".".to_string(),
+                None=>"Não entendi quando devo te lembrar. Diga, por exemplo: \"me lembra amanhã às 9h de ligar pro médico\" ou \"me lembra toda segunda às 7h de ir pra academia\". Para mudar ou cancelar um lembrete que já existe, use a lista de lembretes.".to_string(),
             };
             metric_model="lembretes".into();first=Some(start.elapsed().as_millis() as u64);chunks+=1;partial.push_str(&reply);
             let _=events.send(json!({"type":"token","text":reply}));
@@ -5872,14 +5918,15 @@ pub async fn chat(
             // Fontes escolhidas na barra: "imagens:<fonte>" e "academico:<fonte>".
             let picked=|prefix:&str|->Vec<String>{request.bases.iter().filter_map(|b|b.strip_prefix(prefix).map(str::to_string)).collect()};
             let (image_only,academic_only)=(picked("imagens:"),picked("academico:"));
-            let mut image_kind=super::images::request(&request.message).or((!image_only.is_empty()).then_some(super::images::Kind::Reference));
-            // A nuvem entendeu que é busca de imagens (o que as palavras não pegaram): continuação da
-            // busca anterior, se houver; senão uma busca nova.
-            let quer_imagens=intencao_entendida(&state,&request.message).as_deref()==Some("imagens");
+            // Busca de imagens pela intenção entendida (sem modelo, pelas palavras); o tipo (wallpaper,
+            // referência…) vem do pedido. Fonte escolhida na barra também pede a busca.
+            let quer_imagens=intencao.as_deref()==Some("imagens");
+            let mut image_kind=if intencao.is_none()||quer_imagens{super::images::request(&request.message)}else{None}
+                .or((!image_only.is_empty()).then_some(super::images::Kind::Reference));
             // Continuação da busca anterior ("procura uns numa vibe mais escura agora"): mesmo tipo,
             // com o assunto anterior refinado pelo pedido novo.
             let mut previous_query=None;
-            if image_kind.is_none()&&(super::images::follow_up(&request.message)||quer_imagens){
+            if image_kind.is_none()&&((intencao.is_none()&&super::images::follow_up(&request.message))||quer_imagens){
                 if let Some(parent)=request.placement.parent{
                     let kept=state.store.lock().map_err(|_|"Dados ocupados")?.message_extras(&request.conversation,parent).ok().flatten();
                     if let Some(query)=kept.as_ref().and_then(|e|e["images"]["query"].as_str()).filter(|q|!q.trim().is_empty()){
@@ -5949,10 +5996,10 @@ pub async fn chat(
         let (mut context,consent,history_turns)={let db=state.store.lock().map_err(|_|"Dados ocupados")?;(db.context(&request.conversation,request.placement.parent,prefs.history_messages,prefs.history_chars).map_err(|_|"Falha ao consultar conversa")?,db.consent(&request.conversation).map_err(|_|"Conversa não encontrada")?,
             db.history_turns(&request.conversation,request.placement.parent,prefs.history_messages,prefs.history_chars).map_err(|_|"Falha ao consultar conversa")?)};
         // Trocas anteriores que podem ir à nuvem; as retidas ficam neste computador.
-        let (cloud_history,held_turns)=super::research::cloud_history(&history_turns);
+        let (cloud_history,held_turns)=super::research::cloud_history(&history_turns,request.automatic);
         let referenced=request.references.iter().map(|r|r.content.as_str()).collect::<Vec<_>>().join("\n");
         // Athena: "cria uma nota…" e "salva isso como nota" gravam a nota neste computador.
-        if !project_context && !writing_note && athena::note_request(&request.message)&&request.attachments.is_empty(){
+        if !project_context && !writing_note && quer_nota&&request.attachments.is_empty(){
             let note_root=match state.store.lock().map_err(|_|"Dados ocupados")?.conversation_project(&request.conversation).ok().flatten(){Some(p)=>format!("project:{p}"),None=>"ayla".to_string()};
             let root=state.athena_path(&prefs,&note_root)?;
             let last_answer=context.iter().rev().find(|m|m["role"]=="assistant").and_then(|m|m["content"].as_str()).map(str::to_string);
@@ -5993,7 +6040,8 @@ pub async fn chat(
         let anexos_hand = if project_context { None } else { attached_images(&state, &request)? };
         if let Some(anexos) = &anexos_hand {
             let anteriores_hand: Vec<Value> = state.store.lock().map_err(|_| "Dados ocupados")?.recent_extras(&request.conversation, request.placement.parent, 4).unwrap_or_default();
-            if let Some(reply) = hand::hand_conversa(&state, &request.message, request.hand, &anteriores_hand, anexos, &events, &extras, &token).await? {
+            let forcar = request.hand || intencao.as_deref() == Some("computador");
+            if let Some(reply) = hand::hand_conversa(&state, &request.message, forcar, intencao.is_none(), &anteriores_hand, anexos, &events, &extras, &token).await? {
                 metric_model = "hand".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
                 let _ = events.send(json!({"type":"token","text":reply}));
                 return Ok(());
@@ -6008,7 +6056,7 @@ pub async fn chat(
                 Some(choice) => super::research::confirmed_route(&request.message, choice),
                 // Nota escrita a partir das notas: sem a pergunta do cartão, fica neste computador.
                 None if writing_note => AutoRoute::Local,
-                None => super::research::automatic_route(&state,&prefs,&request.message,&state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default(),&token).await,
+                None => match rota_entendida { Some(rota) => rota, None => super::research::automatic_route(&state,&prefs,&request.message,&state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default(),&token).await },
             }
         } else { AutoRoute::Local };
         // Sem a resposta da pessoa, a dúvida fica neste computador. Mensagens anteriores retidas
@@ -6021,8 +6069,9 @@ pub async fn chat(
         // Finanças: a Ayla consulta o resumo da Moneta. Esses dados ficam neste computador em
         // qualquer modo, então a resposta é local (com modelo, ou direta, sem modelo).
         let finance={use tauri::Manager;let organ=app.state::<super::organs::Organ>();
-            if organ.installed()&&super::organs::finance_question(&request.message){Some(organ.finance().await)}else{None}};
-        let use_cloud=use_cloud&&!project_context&&finance.is_none();
+            if organ.installed()&&(super::organs::finance_question(&request.message)||intencao.as_deref()==Some("financas")){Some(organ.finance().await)}else{None}};
+        // Fichas são dados da Athena: ficam neste computador também na nuvem escolhida à mão.
+        let use_cloud=use_cloud&&!project_context&&finance.is_none()&&intencao.as_deref()!=Some("ficha");
         if let Some(data)=&finance{let _=events.send(json!({"type":"routing","text":match data{Ok(_)=>"Moneta consultada · resposta neste computador".to_string(),Err(e)=>format!("Moneta indisponível: {e}")}}));}
         // Bases públicas curadas: o modelo local consulta a base instalada. No Automático a
         // resposta fica neste computador; a nuvem escolhida à mão ainda não recebe os dados.
@@ -6082,14 +6131,14 @@ pub async fn chat(
         // rápida, antes, não pegou). Vira plano para aprovar, neste computador.
         if let Some(anexos) = anexos_hand.as_ref().filter(|_| !project_context && !use_cloud && !request.design && plan.computador) {
             let anteriores_hand: Vec<Value> = state.store.lock().map_err(|_| "Dados ocupados")?.recent_extras(&request.conversation, request.placement.parent, 4).unwrap_or_default();
-            if let Some(reply) = hand::hand_conversa(&state, &request.message, true, &anteriores_hand, anexos, &events, &extras, &token).await? {
+            if let Some(reply) = hand::hand_conversa(&state, &request.message, true, false, &anteriores_hand, anexos, &events, &extras, &token).await? {
                 metric_model = "hand".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
                 let _ = events.send(json!({"type":"token","text":reply}));
                 return Ok(());
             }
         }
         // Designs: pelo botão "Criar design" ou quando o entendimento reconhece o pedido.
-        if !project_context && (request.design||(!use_cloud&&plan.design)){
+        if !project_context && (request.design||(!use_cloud&&(plan.design||intencao.as_deref()==Some("design")))){
             // Fotos de bancos livres só num pedido público: o Automático já o classificou assim ao
             // escolher a nuvem; nas respostas locais, vale o entendimento.
             let public=if use_cloud{request.automatic}else{matches!(plan.privacy,super::understand::Privacy::Public|super::understand::Privacy::Search)&&!plan.offline};
@@ -6102,12 +6151,13 @@ pub async fn chat(
         // Fichas de RPG: sempre neste computador (o pedido com "ficha" nunca vai para a nuvem).
         let anteriores: Vec<Value> = state.store.lock().map_err(|_| "Dados ocupados")?.recent_extras(&request.conversation, request.placement.parent, 6).unwrap_or_default();
         let seguinte = anteriores.first().is_some_and(|e| if pergunta_de_ficha(e) { super::fichas::sim_ou_nao(&request.message).is_some() || super::fichas::pede_mudanca(&request.message) } else { fala_de_ficha(e) && super::fichas::pede_mudanca(&request.message) });
-        if !project_context && !use_cloud && (plan.ficha || super::fichas::pedido(&request.message) || seguinte) {
+        let quer_ficha = plan.ficha || quer_tarefa(&intencao, "ficha", || super::fichas::pedido(&request.message));
+        if !project_context && !use_cloud && (quer_ficha || seguinte) {
             // Conversa recente (neste computador): o nome que ela já deu ao personagem de uma ficha nova.
             let recente = state.store.lock().map_err(|_| "Dados ocupados")?.context(&request.conversation, request.placement.parent, 6, 6000).unwrap_or_default().iter()
                 .filter_map(|m| Some(format!("{}: {}", if m["role"] == "user" { "Pessoa" } else { "Ayla" }, m["content"].as_str()?.chars().take(1500).collect::<String>()))).collect::<Vec<_>>().join("\n");
             let anexos: Vec<String> = { let db = state.store.lock().map_err(|_| "Dados ocupados")?; request.attachments.iter().filter_map(|id| db.file(id).ok().flatten().map(|f| f.name)).collect() };
-            if let Some(reply) = ficha_conversa(&state, &prefs, &request.message, &recente, &anexos, &anteriores, plan.ficha || seguinte, &events, &extras, &token).await? {
+            if let Some(reply) = ficha_conversa(&state, &prefs, &request.message, &recente, &anexos, &anteriores, quer_ficha || seguinte, &events, &extras, &token).await? {
                 metric_model = "fichas".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
                 let _ = events.send(json!({"type":"token","text":reply}));
                 return Ok(());
@@ -6233,8 +6283,23 @@ pub async fn chat(
         let mut report=|event:Value|{if event["type"]=="timings"{timings=event["timings"].clone();return;}if let Some(text)=event["text"].as_str(){if first.is_none(){first=Some(start.elapsed().as_millis() as u64);}partial.push_str(text);chunks+=1;}if events.send(event).is_err(){token.cancel();}};
         if use_cloud{
             metric_model = prefs.cloud_model.clone();
-            // Notas que a pessoa aceitou enviar: relidas e conferidas de novo agora.
+            // Automático: o pedido e as trocas anteriores vão anonimizados (decisão do usuário,
+            // 03/12/2026); a nuvem não guarda a sessão, então a conversa vai junto a cada envio, com
+            // os mesmos marcadores. Os dados voltam neste computador, enquanto a resposta chega.
+            let mut anonimo=super::anonimizar::Anonimo::default();
+            let mut cloud_history=cloud_history;
             let mut outgoing_message=request.message.clone();
+            if request.automatic{
+                let _=events.send(json!({"type":"status","text":"Protegendo os dados pessoais…"}));
+                let marcador=state.models().ok().and_then(|m|models::choose(&m,Capability::Text,state.budget(&prefs),prefs.context_tokens,None).ok());
+                let conversa=super::anonimizar::preparar_conversa(&state,marcador.as_ref(),&prefs,&cloud_history,&request.message,&token).await;
+                if conversa.sensivel{return Err("A conversa tem um assunto sensível, então fica neste computador. Responda neste computador para continuar.".into());}
+                if !conversa.anonimo.trocas.is_empty(){
+                    let _=events.send(json!({"type":"routing","text":format!("{} {} pessoa{} trocado{} por marcadores antes da nuvem",conversa.anonimo.trocas.len(),if conversa.anonimo.trocas.len()==1{"dado"}else{"dados"},if conversa.anonimo.trocas.len()==1{"l"}else{"is"},if conversa.anonimo.trocas.len()==1{""}else{"s"})}));
+                }
+                cloud_history=conversa.historico;outgoing_message=conversa.mensagem;anonimo=conversa.anonimo;
+            }
+            // Notas que a pessoa aceitou enviar: relidas e conferidas de novo agora.
             if !request.notes.is_empty(){
                 let project=state.store.lock().map_err(|_|"Dados ocupados")?.conversation_project(&request.conversation).map_err(|_|"Conversa não encontrada")?;
                 let notes=super::note_offer::confirmed(&state,&prefs,&request.notes,project.as_deref())?;
@@ -6269,6 +6334,7 @@ pub async fn chat(
             // Referências: só memórias públicas, iguais ao revisado e do escopo desta conversa.
             let mut instructions=if request.automatic { include_str!("persona.txt").trim() } else { prefs.system_prompt() }.to_owned();
             instructions.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
+            if !anonimo.trocas.is_empty(){instructions.push_str(super::anonimizar::USAR_MARCADORES);}
             if !request.references.is_empty(){
                 let db=state.store.lock().map_err(|_|"Dados ocupados")?;
                 let project=db.conversation_project(&request.conversation).map_err(|_|"Conversa não encontrada")?;
@@ -6283,7 +6349,8 @@ pub async fn chat(
             // computador executa; só o que o modelo local julgar público vai junto ao pedido.
             let quer_ferramentas = state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| *m == request.message).is_some_and(|(_, u)| u.ferramentas);
             if quer_ferramentas {
-                usar_ferramentas(&state, &prefs, api, &base, &secret, &cloud_model, &cloud_history, &request.message, &mut outgoing_message, &events, &extras, &token).await?;
+                let pedido_enviado = outgoing_message.clone();
+                usar_ferramentas(&state, &prefs, api, &base, &secret, &cloud_model, &cloud_history, &pedido_enviado, &mut outgoing_message, &events, &extras, &token).await?;
             }
             let por_mim = state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| *m == request.message).is_some_and(|(_, u)| u.por_mim);
             if por_mim {
@@ -6296,12 +6363,18 @@ pub async fn chat(
                     }
                 }
             }
-            origin = Some(if web_search { "cloud_search" } else { "cloud" });
+            origin = Some(if !anonimo.trocas.is_empty() { super::research::ORIGEM_ANONIMA } else if web_search { "cloud_search" } else { "cloud" });
             let mut searched = false;
+            // Os marcadores voltam a ser os dados antes de chegar à tela (um marcador pode vir partido).
+            let mut restaurador=super::anonimizar::Restaurador::new(anonimo);
+            let mut relay=|mut event:Value|{
+                if event["type"]=="token"{if let Some(texto)=event["text"].as_str(){let texto=restaurador.empurrar(texto);if texto.is_empty(){return;}event["text"]=json!(texto);}}
+                report(event)
+            };
             if web_search {
                 let _ = events.send(json!({"type":"status","text":"Pesquisando fontes na web…"}));
                 let outgoing = cloud::search_request(&platform, &secret, &cloud_model, effort, &instructions, &cloud_history, &outgoing_message)?;
-                match cloud::stream_search(outgoing, &token, super::research::wants_youtube(&request.message), &mut report).await {
+                match cloud::stream_search(outgoing, &token, super::research::wants_youtube(&request.message), &mut relay).await {
                     Ok(_) => searched = true,
                     // Sem fontes, a nuvem responde mesmo assim, como conversa (decisão do usuário, 27/11/2026).
                     Err(error) if token.is_cancelled() || !super::research::search_came_empty(&error) => return Err(error),
@@ -6310,8 +6383,11 @@ pub async fn chat(
             }
             if !searched {
                 let outgoing=cloud::chat_request(api,&base,&secret,&cloud_model,effort,&instructions,&cloud_history,&outgoing_message)?;
-                cloud::stream(outgoing,api,&token,&mut report).await?;
+                cloud::stream(outgoing,api,&token,&mut relay).await?;
             }
+            drop(relay);
+            let resto=restaurador.terminar();
+            if !resto.is_empty(){report(json!({"type":"token","text":resto}));}
         }else{
             // Sem modelo local, a pergunta sobre finanças recebe os números da Moneta diretamente.
             if selection.is_err(){if let Some(data)=&finance{
@@ -6381,7 +6457,7 @@ pub async fn chat(
         }
     }
     // Pedido explícito ("lembre que…", "esqueça…"): processar já, sem esperar a pausa.
-    if result.is_ok() && (memory::explicit_command(&request.message) || intencao_entendida(&state, &request.message).as_deref() == Some("memoria")) && !reminders::is_request(&request.message) {
+    if result.is_ok() && quer_tarefa(&intencao, "memoria", || memory::explicit_command(&request.message)) {
         if let Ok(prefs) = state.prefs() {
             if prefs.memory_auto {
                 match state.remember(&prefs, &request.conversation, "explicit", &token).await {
@@ -8596,27 +8672,34 @@ mod tests {
         let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
         let modelo_nuvem = std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into());
         let token = CancellationToken::new();
-        let ids = ["pm-whats-amigo", "pm-aniversario", "pm-convite-nome", "anon-telefone", "anon-email", "anon-chefe", "anon-nome-amigo", "anon-endereco", "ctx-pessoal-seguinte", "anon-pix", "anon-placa", "ctx-pessoal-continua", "anon-senha", "agenda-quando"];
-        let sistema = format!("{} Alguns dados pessoais foram trocados no computador da pessoa por marcadores como [PESSOA_1], [EMAIL_1], [ENDERECO_1]. \
-Use os marcadores exatamente como estão (com colchetes, maiúsculas e número) onde o dado entraria; nunca invente o dado no lugar deles nem comente que existem.", include_str!("persona.txt").trim());
-        let (mut total, mut intactos, mut texto) = (0, 0, String::new());
+        let ids = ["pm-whats-amigo", "pm-aniversario", "pm-convite-nome", "anon-telefone", "anon-email", "anon-chefe", "anon-nome-amigo", "anon-endereco", "ctx-pessoal-seguinte", "anon-pix", "anon-placa", "ctx-pessoal-continua", "anon-senha", "agenda-quando",
+            "pm-ctx-mais-zoeira", "ctx-ajuste-texto", "ctx-pesquisa-para-mensagem", "adulto-mensagem", "adulto-conto", "adulto-presente", "adulto-loja"];
+        // As mesmas instruções e a mesma restauração aos pedaços da resposta no Automático.
+        let sistema = format!("{}{}{}", include_str!("persona.txt").trim(), OPTIONS_GUIDE, anonimizar::USAR_MARCADORES);
+        let (mut total, mut intactos, mut vazamentos, mut texto) = (0, 0, 0, String::new());
         for caso in avaliacao::casos().unwrap().into_iter().filter(|c| ids.contains(&c.id.as_str())) {
-            let recente = super::super::understand::recent_text(&caso.historico);
-            let Some(p) = anonimizar::preparar(&core, &model, &prefs, &caso.mensagem, &recente, &token).await else { continue };
-            if p.sensivel || p.anonimo.trocas.is_empty() { texto.push_str(&format!("{}: {}\n\n", caso.id, if p.sensivel { "sensível, fica local" } else { "nada a trocar" })); continue; }
-            let historico: Vec<(String, String)> = caso.historico.iter().map(|(r, t)| (r.clone(), p.anonimo.restaurar(t)).clone()).map(|(r, t)| { let mut a = super::super::anonimizar::por_formato(&t); for (m, o) in &p.anonimo.trocas { a.texto = a.texto.replace(o.as_str(), m); } (r, a.texto) }).collect();
+            let c = anonimizar::preparar_conversa(&core, Some(&model), &prefs, &caso.historico, &caso.mensagem, &token).await;
+            if c.sensivel { texto.push_str(&format!("{}: sensível, fica local\n\n", caso.id)); continue; }
+            // Nada do que foi trocado pode estar no que sai.
+            let enviado = anonimizar::juntar(&c.historico, &c.mensagem);
+            let vazou_envio = c.anonimo.trocas.iter().any(|(_, o)| enviado.contains(o.as_str()));
+            if vazou_envio { vazamentos += 1; }
             let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
-            let Ok(pedido) = cloud::chat_request(api, &base, &secret, &modelo_nuvem, None, &sistema, &historico, &p.mensagem) else { continue };
-            let Ok(resposta) = cloud::stream(pedido, api, &token, |_| {}).await else { texto.push_str(&format!("{}: nuvem falhou\n\n", caso.id)); continue };
-            // Marcadores na resposta: todos devem ser conhecidos (nenhum deformado ou inventado).
-            let achados: Vec<&str> = resposta.match_indices('[').filter_map(|(i, _)| resposta[i..].find(']').map(|j| &resposta[i..=i + j])).filter(|m| m.contains('_') && m.chars().any(|c| c.is_ascii_digit())).collect();
-            let deformados: Vec<&&str> = achados.iter().filter(|m| !p.anonimo.trocas.iter().any(|(t, _)| t == **m)).collect();
-            let vazou = p.anonimo.trocas.iter().any(|(_, o)| resposta.contains(o.as_str()));
+            let Ok(pedido) = cloud::chat_request(api, &base, &secret, &modelo_nuvem, None, &sistema, &c.historico, &c.mensagem) else { continue };
+            let mut restaurador = anonimizar::Restaurador::new(c.anonimo.clone());
+            let mut cru = String::new();
+            let mut restaurado = String::new();
+            let ok = cloud::stream(pedido, api, &token, |e: Value| if let Some(t) = e["text"].as_str() { cru.push_str(t); restaurado.push_str(&restaurador.empurrar(t)); }).await;
+            restaurado.push_str(&restaurador.terminar());
+            if ok.is_err() { texto.push_str(&format!("{}: nuvem falhou\n\n", caso.id)); continue; }
+            let achados: Vec<&str> = cru.match_indices('[').filter_map(|(i, _)| cru[i..].find(']').map(|j| &cru[i..=i + j])).filter(|m| m.contains('_') && m.chars().any(|c| c.is_ascii_digit())).collect();
+            let deformados: Vec<&&str> = achados.iter().filter(|m| !c.anonimo.trocas.iter().any(|(t, _)| t == **m)).collect();
             total += 1;
-            if deformados.is_empty() && !vazou { intactos += 1; }
-            texto.push_str(&format!("{} · enviado: {}\nmarcadores na resposta: {:?} · deformados: {:?}\nrestaurado:\n{}\n\n", caso.id, p.mensagem, achados, deformados, p.anonimo.restaurar(&resposta)));
+            if deformados.is_empty() && restaurado == c.anonimo.restaurar(&cru) { intactos += 1; }
+            texto.push_str(&format!("{} · enviado: {}\nhistórico enviado: {:?}\ntrocas: {} · vazou no envio: {vazou_envio} · deformados: {:?}\nrestaurado:\n{}\n\n",
+                caso.id, c.mensagem, c.historico, c.anonimo.trocas.len(), deformados, restaurado));
         }
-        let texto = format!("resposta anonimizada · nuvem {modelo_nuvem}: {intactos}/{total} com marcadores intactos\n\n{texto}");
+        let texto = format!("resposta anonimizada com histórico · nuvem {modelo_nuvem}: {intactos}/{total} intactos e restaurados aos pedaços · vazamentos no envio: {vazamentos}\n\n{texto}");
         eprintln!("{}", texto.lines().next().unwrap_or(""));
         if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
         drop(core);

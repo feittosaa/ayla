@@ -128,6 +128,7 @@ fn luminance(hex: &str) -> f64 {
 /// Problemas de um layout cru do modelo (antes das correções): pares de textos sobrepostos, textos
 /// saindo da página e textos com contraste baixo contra o fundo (razão < 3, sem forma atrás).
 /// Só para a avaliação: mede a qualidade de quem monta o layout.
+#[cfg(test)]
 pub fn problemas(raw: &str, format: &Format) -> Option<(usize, usize, usize)> {
     let v: Value = serde_json::from_str(raw.get(raw.find('{')?..=raw.rfind('}')?)?).ok()?;
     let (w, h) = (format.width as f64, format.height as f64);

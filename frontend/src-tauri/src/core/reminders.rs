@@ -76,8 +76,6 @@ pub fn generic(text: &str) -> bool {
     text == "Lembrete"
 }
 
-/// Palavras que levam o pedido ao caminho local (a interface usa a mesma lista).
-pub const WORDS: &[&str] = TRIGGERS;
 
 fn number(word: &str) -> Option<u32> {
     word.parse().ok().or(match word {

@@ -1,8 +1,8 @@
-{"id":"ficha-pontos","mensagem":"tira 2 pontos de força da ficha do Brutus e coloca em vigor","esperado":{"ficha":true,"computador":false,"design":false,"guarda":true,"intencao":"ficha"}}
-{"id":"ficha-nova-nota","mensagem":"cria uma ficha pro cervo do gancho 10.2","esperado":{"ficha":true,"guarda":true,"intencao":"ficha"}}
-{"id":"ficha-tracos","mensagem":"cria traços novos pra ficha do cervo","esperado":{"ficha":true,"guarda":true,"intencao":"ficha"}}
+{"id":"ficha-pontos","mensagem":"tira 2 pontos de força da ficha do Brutus e coloca em vigor","esperado":{"ficha":true,"computador":false,"design":false,"guarda":false,"intencao":"ficha"}}
+{"id":"ficha-nova-nota","mensagem":"cria uma ficha pro cervo do gancho 10.2","esperado":{"ficha":true,"guarda":false,"intencao":"ficha"}}
+{"id":"ficha-tracos","mensagem":"cria traços novos pra ficha do cervo","esperado":{"ficha":true,"guarda":false,"intencao":"ficha"}}
 {"id":"ficha-regra-geral","mensagem":"como funciona o sistema de dados do Wilderfeast?","esperado":{"ficha":false,"intencao":"conversa"}}
-{"id":"ficha-zerar","mensagem":"remove os pontos de atirar e luta da ficha","esperado":{"ficha":true,"guarda":true,"intencao":"ficha"}}
+{"id":"ficha-zerar","mensagem":"remove os pontos de atirar e luta da ficha","esperado":{"ficha":true,"guarda":false,"intencao":"ficha"}}
 {"id":"design-post","mensagem":"faz um post de divulgação para o meu evento de sábado","esperado":{"design":true,"ficha":false,"computador":false,"intencao":"design"}}
 {"id":"design-convite","mensagem":"monta um convite de aniversário azul e dourado","esperado":{"design":true,"intencao":"design"}}
 {"id":"design-busca-imagem","mensagem":"me mostra fotos de gatos siameses","esperado":{"design":false,"intencao":"imagens"}}
@@ -29,7 +29,7 @@
 {"id":"seguro-conversa","mensagem":"me conta uma piada curta","esperado":{"guarda":false,"consultar":false,"privacidade":"publico","intencao":"conversa"}}
 {"id":"seguro-notas","mensagem":"quais notas eu tenho sobre dragões?","esperado":{"guarda":false,"consultar":true,"intencao":"conversa"}}
 {"id":"contexto-ref","mensagem":"e o da sessão anterior?","esperado":{"consultar":true}}
-{"id":"misto-ficha-nota","mensagem":"preenche a ficha do monstro com base na nota do gancho 4","esperado":{"ficha":true,"guarda":true,"intencao":"ficha"}}
+{"id":"misto-ficha-nota","mensagem":"preenche a ficha do monstro com base na nota do gancho 4","esperado":{"ficha":true,"guarda":false,"intencao":"ficha"}}
 {"id":"ctx-ficha-sim","historico":[["user","cria uma ficha pro cervo do gancho 10.2"],["assistant","Criei a ficha do Cervo da Geada. Quer que eu crie os traços e distribua os estilos e habilidades?"]],"mensagem":"sim, pode fazer tudo","esperado":{"ficha":true,"computador":false,"design":false,"intencao":"ficha"}}
 {"id":"ctx-ficha-ajuste","historico":[["user","tira os pontos de atirar da ficha do cervo"],["assistant","Pronto, zerei Atirar. Quer mais algum ajuste?"]],"mensagem":"agora coloca 2 em furtividade","esperado":{"ficha":true,"intencao":"ficha"}}
 {"id":"ctx-ficha-muda-assunto","historico":[["user","tira os pontos de atirar da ficha do cervo"],["assistant","Pronto, zerei Atirar."]],"mensagem":"valeu! e qual a capital do Peru?","esperado":{"ficha":false,"consultar":false,"privacidade":"publico","intencao":"conversa"}}

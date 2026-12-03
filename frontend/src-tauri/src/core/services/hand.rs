@@ -390,7 +390,8 @@ pub(crate) fn segue_hand(state: &Core, conversation: Option<&str>, edit_of: Opti
 /// computador; o que não for um pedido claro vira tarefa (plano para aprovar).
 /// `anteriores`: extras das respostas anteriores desta conversa (mais recente primeiro).
 /// `anexos`: imagens anexadas ao pedido; com elas, o Hand age só nelas.
-pub(super) async fn hand_conversa(state: &Core, message: &str, forcar: bool, anteriores: &[Value], anexos: &[PathBuf], events: &Channel<Value>, extras: &std::sync::Mutex<Value>, token: &CancellationToken) -> Result<Option<String>, String> {
+/// `palavras`: sem entendimento do pedido (nenhum modelo), as palavras reconhecem um pedido claro.
+pub(super) async fn hand_conversa(state: &Core, message: &str, forcar: bool, palavras: bool, anteriores: &[Value], anexos: &[PathBuf], events: &Channel<Value>, extras: &std::sync::Mutex<Value>, token: &CancellationToken) -> Result<Option<String>, String> {
     let status = |text: &str| { let _ = events.send(json!({"type":"status","text":text})); };
     let mut contexto = Contexto::de(anteriores).com_abas(state);
     if !anexos.is_empty() { contexto = Contexto { arquivos: anexos.to_vec(), ..Default::default() }; }
@@ -402,7 +403,7 @@ pub(super) async fn hand_conversa(state: &Core, message: &str, forcar: bool, ant
     // "usa a noite" logo depois do cartão do papel de parede: escolhe entre as mesmas opções.
     // Logo depois do download das abas: "move esses wallpapers pra pasta X" leva o que foi baixado.
     let esses = contexto.abas.as_ref().and_then(|_| hand::pede_mover_esses(&message)).map(|destino| hand::Pedido::MoverEsses { destino });
-    let claro = esses.or_else(|| hand::pedido(&message)).or_else(|| (contexto.tipo == "papel_de_parede" && message.split_whitespace().count() <= 6
+    let claro = esses.or_else(|| (forcar || palavras).then(|| hand::pedido(&message)).flatten()).or_else(|| (contexto.tipo == "papel_de_parede" && message.split_whitespace().count() <= 6
         && hand::pista_de_imagem(&message, &contexto.arquivos).is_some()).then(|| hand::Pedido::PapelDeParede(message.clone())));
     let resolvido = match claro { Some(pedido) => resolver(state, pedido, &contexto, &status, token).await?, None => None };
     let resolvido = match resolvido {

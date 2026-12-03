@@ -18,7 +18,7 @@ impl Anonimo {
     /// Troca um trecho por um marcador do tipo (o mesmo trecho reaproveita o marcador).
     fn trocar(&mut self, original: &str, tipo: &str) {
         let original = original.trim_matches(|c: char| c.is_whitespace() || ",.;:?\"'".contains(c));
-        if original.chars().count() < 2 || !self.texto.contains(original) { return; }
+        if original.chars().count() < 2 || palavra_inteira(&self.texto, original, "").is_none() { return; }
         let marcador = match self.trocas.iter().find(|(_, o)| o == original) {
             Some((m, _)) => m.clone(),
             None => {
@@ -28,7 +28,7 @@ impl Anonimo {
                 m
             }
         };
-        self.texto = self.texto.replace(original, &marcador);
+        if let Some(novo) = palavra_inteira(&self.texto, original, &marcador) { self.texto = novo; }
     }
 
     /// Devolve os dados no lugar dos marcadores (no texto que voltou da nuvem).
@@ -38,6 +38,24 @@ impl Anonimo {
         for (m, o) in self.trocas.iter().rev() { t = t.replace(m.as_str(), o); }
         t
     }
+}
+
+/// Troca `alvo` só onde ele não está grudado em outra letra ou número ("Ana" não muda "banana").
+/// `None` se não aparecer assim nenhuma vez.
+fn palavra_inteira(texto: &str, alvo: &str, por: &str) -> Option<String> {
+    let colado = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let (mut saida, mut resto, mut achou) = (String::new(), texto, false);
+    while let Some(i) = resto.find(alvo) {
+        let antes = resto[..i].chars().next_back();
+        let depois = resto[i + alvo.len()..].chars().next();
+        let borda = !(colado(antes) && alvo.chars().next().is_some_and(char::is_alphanumeric))
+            && !(colado(depois) && alvo.chars().next_back().is_some_and(char::is_alphanumeric));
+        saida.push_str(&resto[..i]);
+        if borda { saida.push_str(por); achou = true; } else { saida.push_str(alvo); }
+        resto = &resto[i + alvo.len()..];
+    }
+    saida.push_str(resto);
+    achou.then_some(saida)
 }
 
 fn so_digitos(s: &str) -> String { s.chars().filter(|c| c.is_ascii_digit()).collect() }
@@ -167,12 +185,26 @@ pub fn marcar_esquema() -> Value {
 /// Mensagem ao modelo local: o texto já sem o que a regra fixa achou.
 pub fn marcar_mensagem(texto: &str) -> String { format!("Pedido:\n{texto}") }
 
+/// Pronomes e parentescos ou funções sem nome ("ela", "minha mãe", "o pedreiro") não identificam
+/// ninguém: trocá-los só estraga o texto que volta ("visitar ela na…").
+fn generico(item: &str) -> bool {
+    const PRONOMES: &[&str] = &["ele", "ela", "eles", "elas", "você", "voce", "vocês", "voces", "eu", "nós", "nos", "a gente", "dele", "dela", "deles", "delas", "lhe", "te", "tu"];
+    const PAPEIS: &[&str] = &["mãe", "mae", "pai", "vó", "vo", "avó", "avo", "avô", "irmão", "irmao", "irmã", "irma", "filho", "filha", "filhos", "tio", "tia", "primo", "prima",
+        "namorado", "namorada", "marido", "esposa", "esposo", "noivo", "noiva", "sogra", "sogro", "cunhado", "cunhada", "chefe", "amigo", "amiga", "amigos", "colega", "colegas",
+        "vizinho", "vizinha", "professor", "professora", "médico", "medico", "médica", "medica", "dentista", "pedreiro", "cliente", "clientes", "família", "familia", "galera", "grupo", "crush", "mozão", "mozao", "bebê", "bebe"];
+    let t = item.to_lowercase();
+    let t = t.trim();
+    if PRONOMES.contains(&t) { return true; }
+    let resto = ["minha ", "meu ", "minhas ", "meus ", "a ", "o ", "as ", "os ", "sua ", "seu ", "pra ", "pro "].iter().find_map(|p| t.strip_prefix(p)).unwrap_or(t);
+    PAPEIS.contains(&resto.trim())
+}
+
 /// Aplica as marcas do modelo local. Devolve se o assunto é sensível.
 pub fn aplicar_marcas(a: &mut Anonimo, raw: &str) -> Option<bool> {
     let v: Value = serde_json::from_str(raw).ok()?;
     for (campo, tipo) in [("pessoas", "PESSOA"), ("lugares", "LUGAR")] {
         let mut itens: Vec<String> = v[campo].as_array().into_iter().flatten().filter_map(|s| s.as_str()).map(|s| s.trim().to_string())
-            .filter(|s| s.chars().count() >= 2 && !s.starts_with('[') && !["ayla", "athena", "iris", "moneta"].contains(&s.to_lowercase().as_str())).collect();
+            .filter(|s| s.chars().count() >= 2 && !s.starts_with('[') && !generico(s) && !["ayla", "athena", "iris", "moneta"].contains(&s.to_lowercase().as_str())).collect();
         // Maiores primeiro: "Rafael Tavares" antes de "Rafael".
         itens.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
         for item in itens { a.trocar(&item, tipo); }
@@ -196,6 +228,78 @@ pub async fn preparar(state: &super::services::Core, model: &super::models::Mode
     let sensivel = aplicar_marcas(&mut a, &raw)?;
     let (recente, mensagem) = match a.texto.split_once(SEPARADOR) { Some((r, m)) => (r.to_string(), m.to_string()), None => (String::new(), a.texto.clone()) };
     Some(Preparado { anonimo: a, mensagem, recente, sensivel })
+}
+
+const TROCA: &str = "\n<<<TROCA>>>\n";
+
+/// Conversa anonimizada para uma resposta na nuvem: as trocas anteriores e o pedido com os mesmos
+/// marcadores (decisão do usuário, 03/12/2026: a nuvem não guarda a sessão, então o histórico vai
+/// junto a cada envio, anonimizado).
+#[derive(Clone, Debug, Default)]
+pub struct Conversa { pub anonimo: Anonimo, pub historico: Vec<(String, String)>, pub mensagem: String, pub sensivel: bool }
+
+/// Junta o histórico e o pedido num texto só (para os marcadores serem os mesmos em todos).
+pub fn juntar(historico: &[(String, String)], mensagem: &str) -> String {
+    historico.iter().map(|(_, t)| t.as_str()).chain(std::iter::once(mensagem)).collect::<Vec<_>>().join(TROCA)
+}
+
+/// Separa de volta o texto anonimizado, nos papéis do histórico. `None` se a separação se perdeu.
+pub fn separar(historico: &[(String, String)], texto: &str) -> Option<(Vec<(String, String)>, String)> {
+    let partes: Vec<&str> = texto.split(TROCA).collect();
+    if partes.len() != historico.len() + 1 { return None; }
+    let novo = historico.iter().zip(&partes).map(|((papel, _), t)| (papel.clone(), t.to_string())).collect();
+    Some((novo, partes[historico.len()].to_string()))
+}
+
+/// As duas etapas sobre a conversa inteira. Sem modelo local, só a regra fixa (a pessoa escolheu a
+/// nuvem no cartão, já que sem modelo o Automático pergunta); se o modelo falhar, o assunto conta
+/// como sensível e nada vai.
+pub async fn preparar_conversa(state: &super::services::Core, model: Option<&super::models::Model>, prefs: &super::preferences::Preferences,
+    historico: &[(String, String)], mensagem: &str, cancel: &tokio_util::sync::CancellationToken) -> Conversa {
+    let mut a = por_formato(&juntar(historico, mensagem));
+    let sensivel = match model {
+        Some(model) => {
+            let mensagens = vec![json!({"role":"system","content":MARCAR}), json!({"role":"user","content":marcar_mensagem(&a.texto)})];
+            match state.runtime.complete_json_sized(model, prefs, mensagens, marcar_esquema(), 500, 0.0, cancel).await.ok() {
+                Some(raw) => aplicar_marcas(&mut a, &raw).unwrap_or(true),
+                None => true,
+            }
+        }
+        None => false,
+    };
+    match separar(historico, &a.texto) {
+        Some((historico, mensagem)) => Conversa { anonimo: a, historico, mensagem, sensivel },
+        None => Conversa { sensivel: true, ..Default::default() },
+    }
+}
+
+/// Instrução para a nuvem usar os marcadores como estão.
+pub const USAR_MARCADORES: &str = "\n\nAlguns dados pessoais foram trocados no computador da pessoa por marcadores como [PESSOA_1], [EMAIL_1], [ENDERECO_1]. \
+Use os marcadores exatamente como estão (com colchetes, maiúsculas e número) onde o dado entraria; nunca invente o dado no lugar deles nem comente que existem.";
+
+/// Devolve os dados no texto que chega aos pedaços: um marcador pode vir partido entre dois
+/// pedaços, então o trecho a partir de um "[" ainda aberto espera o próximo.
+pub struct Restaurador { anonimo: Anonimo, pendente: String }
+
+impl Restaurador {
+    pub fn new(anonimo: Anonimo) -> Self { Self { anonimo, pendente: String::new() } }
+
+    pub fn empurrar(&mut self, texto: &str) -> String {
+        if self.anonimo.trocas.is_empty() { return texto.to_string(); }
+        self.pendente.push_str(texto);
+        let corte = match self.pendente.rfind('[') {
+            Some(i) if !self.pendente[i..].contains(']') && self.pendente.len() - i <= 24 => i,
+            _ => self.pendente.len(),
+        };
+        let pronto = self.pendente[..corte].to_string();
+        self.pendente.drain(..corte);
+        self.anonimo.restaurar(&pronto)
+    }
+
+    pub fn terminar(&mut self) -> String {
+        let resto = std::mem::take(&mut self.pendente);
+        self.anonimo.restaurar(&resto)
+    }
 }
 
 #[cfg(test)]
@@ -224,11 +328,31 @@ mod tests {
     }
 
     #[test]
+    fn conversa_separa_nos_mesmos_papeis_e_restaura_aos_pedacos() {
+        let historico = vec![("user".to_string(), "minha chefe Carla me cobra".to_string()), ("assistant".to_string(), "Fale com a Carla com calma.".to_string())];
+        let mut a = por_formato(&juntar(&historico, "e se a Carla nao responder? meu email é eu@x.com"));
+        aplicar_marcas(&mut a, r#"{"pessoas":["Carla"],"lugares":[],"sensivel":false}"#);
+        let (h, m) = separar(&historico, &a.texto).unwrap();
+        assert_eq!(h[0], ("user".to_string(), "minha chefe [PESSOA_1] me cobra".to_string()));
+        assert_eq!(h[1].0, "assistant");
+        assert_eq!(m, "e se a [PESSOA_1] nao responder? meu email é [EMAIL_1]");
+        let mut r = Restaurador::new(a);
+        let pedacos = ["Oi, [PES", "SOA_1]! Mando pro [EMAIL_", "1] e [nota] fim ["];
+        let saida: String = pedacos.iter().map(|p| r.empurrar(p)).collect::<String>() + &r.terminar();
+        assert_eq!(saida, "Oi, Carla! Mando pro eu@x.com e [nota] fim [");
+        let mut vazio = Restaurador::new(Anonimo::default());
+        assert_eq!(vazio.empurrar("[PESSOA_1"), "[PESSOA_1");
+    }
+
+    #[test]
     fn marcas_do_modelo_trocam_maiores_primeiro_e_ignoram_marcadores() {
         let mut a = por_formato("o Rafael Tavares e o Rafael da escola Colegio Santa Maria");
-        let sensivel = aplicar_marcas(&mut a, r#"{"pessoas":["Rafael","Rafael Tavares","Ayla"],"lugares":["Colegio Santa Maria","[EMAIL_1]"],"sensivel":false}"#);
+        let sensivel = aplicar_marcas(&mut a, r#"{"pessoas":["Rafael","Rafael Tavares","Ayla","ela","minha mãe","o pedreiro"],"lugares":["Colegio Santa Maria","[EMAIL_1]"],"sensivel":false}"#);
         assert_eq!(sensivel, Some(false));
         assert_eq!(a.texto, "o [PESSOA_1] e o [PESSOA_2] da escola [LUGAR_1]");
         assert_eq!(a.restaurar(&a.texto), "o Rafael Tavares e o Rafael da escola Colegio Santa Maria");
+        let mut b = por_formato("a Ana comprou banana pra Ana Clara");
+        aplicar_marcas(&mut b, r#"{"pessoas":["Ana","Ana Clara"],"lugares":[],"sensivel":false}"#);
+        assert_eq!(b.texto, "a [PESSOA_2] comprou banana pra [PESSOA_1]");
     }
 }

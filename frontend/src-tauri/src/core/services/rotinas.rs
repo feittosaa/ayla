@@ -303,10 +303,9 @@ pub async fn executar(app: &tauri::AppHandle, state: &Core, r: Rotina) -> Execuc
 
 /// "Checa o preço disto a cada 1 hora": o modelo local monta a rotina, que chega desligada num
 /// cartão para a pessoa ativar (ou ajustar em Hand › Rotinas). `None` se não for um pedido de rotina.
-pub(super) async fn rotina_conversa(state: &Core, message: &str, events: &Channel<Value>, extras: &std::sync::Mutex<Value>) -> Result<Option<String>, String> {
-    // A intenção da nuvem só cria rotinas novas: mudar ou desligar uma rotina fica em Hand › Rotinas.
-    let criar = super::intencao_entendida(state, message).as_deref() == Some("rotina") && !rotinas::muda_existente(message);
-    if !rotinas::pedido(message) && !criar { return Ok(None); }
+/// `pedido`: o entendimento (ou, sem modelo, as palavras) reconheceu um pedido de rotina nova.
+pub(super) async fn rotina_conversa(state: &Core, message: &str, pedido: bool, events: &Channel<Value>, extras: &std::sync::Mutex<Value>) -> Result<Option<String>, String> {
+    if !pedido { return Ok(None); }
     let prefs = state.prefs()?;
     let Ok(model) = state.models().and_then(|m| models::choose(&m, Capability::Text, state.budget(&prefs), prefs.context_tokens, None)) else {
         return Ok(Some("Para montar a rotina pela conversa preciso de um modelo local. Dá para criar à mão em **Hand › Rotinas**.".into()));
