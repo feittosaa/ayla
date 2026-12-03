@@ -78,6 +78,20 @@ pub fn intencao_por_codigo(m: &str) -> &'static str {
     else { "conversa" }
 }
 
+pub const ACOES: &str = include_str!("../../../../benchmarks/avaliacao/acoes.jsonl");
+
+/// O esperado está contido no obtido: objetos campo a campo (só os campos do esperado), listas de
+/// objetos com cada item esperado casando com algum item obtido, números com tolerância.
+pub fn contem(obtido: &Value, esperado: &Value) -> bool {
+    match (obtido, esperado) {
+        (Value::Object(o), Value::Object(e)) => e.iter().all(|(k, v)| o.get(k).is_some_and(|ov| contem(ov, v))),
+        (Value::Array(o), Value::Array(e)) if e.iter().all(Value::is_object) => e.iter().all(|ev| o.iter().any(|ov| contem(ov, ev))),
+        (Value::Array(o), Value::Array(e)) => { let mut a: Vec<String> = o.iter().map(|v| v.to_string()).collect(); let mut b: Vec<String> = e.iter().map(|v| v.to_string()).collect(); a.sort(); b.sort(); a == b }
+        (Value::Number(o), Value::Number(e)) => (o.as_f64().unwrap_or(f64::NAN) - e.as_f64().unwrap_or(0.0)).abs() < 0.01,
+        (o, e) => o == e,
+    }
+}
+
 /// Relatório legível: placar por campo e a lista dos erros.
 pub fn relatorio(titulo: &str, medidas: &[(String, &'static str, Medida)]) -> (usize, usize, String) {
     let total = medidas.len();
@@ -110,6 +124,16 @@ mod tests {
         ids.dedup();
         assert_eq!(antes, ids.len(), "id repetido");
         for c in &lista { assert!(!c.mensagem.trim().is_empty() && !c.esperado.as_object().unwrap().is_empty(), "{}", c.id); }
+    }
+
+    #[test]
+    fn contem_compara_so_o_esperado() {
+        use serde_json::json;
+        let obtido = json!({"gatilho":{"tipo":"horario","horas":["09:00"],"dias":[0]},"condicoes":{"itens":[{"tipo":"janela","de":"05:00","ate":"12:00"},{"tipo":"uma_vez_por_dia"}]},"acoes":[{"tipo":"notificar","titulo":"x"}]});
+        assert!(contem(&obtido, &json!({"gatilho":{"tipo":"horario"},"acoes":[{"tipo":"notificar"}],"condicoes":{"itens":[{"tipo":"uma_vez_por_dia"}]}})));
+        assert!(!contem(&obtido, &json!({"gatilho":{"dias":[0,1]}})));
+        assert!(contem(&json!({"valor":200}), &json!({"valor":200.0})));
+        for linha in ACOES.lines().filter(|l| !l.trim().is_empty()) { let v: Value = serde_json::from_str(linha).unwrap(); assert!(v["esperado"].is_object() && v["mensagem"].is_string()); }
     }
 
     #[test]

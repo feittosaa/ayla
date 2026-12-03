@@ -226,11 +226,20 @@ pub fn parse(message: &str, now: NaiveDateTime) -> Option<Parsed> {
             }
             "dia" if next.is_some_and(|n| n.parse::<u32>().is_ok()) => {
                 let d: u32 = next?.parse().ok()?;
-                let mut date = NaiveDate::from_ymd_opt(now.year(), now.month(), d);
-                if date.is_none_or(|date| date < now.date()) {
-                    let (y, m) = if now.month() == 12 { (now.year() + 1, 1) } else { (now.year(), now.month() + 1) };
-                    date = NaiveDate::from_ymd_opt(y, m, d);
-                }
+                // "dia 3 de março": o mês dito; neste ano, ou no próximo se já passou.
+                let mes = (words.get(i + 2).map(String::as_str) == Some("de")).then(|| words.get(i + 3).and_then(|w| month(w))).flatten();
+                let date = if let Some(m) = mes {
+                    let neste = NaiveDate::from_ymd_opt(now.year(), m, d);
+                    used.extend([i + 2, i + 3]);
+                    if neste.is_none_or(|date| date < now.date()) { NaiveDate::from_ymd_opt(now.year() + 1, m, d) } else { neste }
+                } else {
+                    let mut date = NaiveDate::from_ymd_opt(now.year(), now.month(), d);
+                    if date.is_none_or(|date| date < now.date()) {
+                        let (y, m) = if now.month() == 12 { (now.year() + 1, 1) } else { (now.year(), now.month() + 1) };
+                        date = NaiveDate::from_ymd_opt(y, m, d);
+                    }
+                    date
+                };
                 day = Some(date?);
                 used.extend([i, i + 1]);
             }
@@ -288,6 +297,12 @@ pub fn parse(message: &str, now: NaiveDateTime) -> Option<Parsed> {
         return None;
     }
     Some(Parsed { when, repeat, text: text_of(message, &words, &used) })
+}
+
+fn month(w: &str) -> Option<u32> {
+    let meses = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+    let w = if w == "marco" { "março" } else { w };
+    meses.iter().position(|m| *m == w).map(|i| i as u32 + 1)
 }
 
 /// O que lembrar: o pedido sem o gatilho, a data, a hora e os conectivos do começo.
@@ -608,6 +623,16 @@ pub fn parse_model(raw: &str, now: NaiveDateTime) -> Option<Parsed> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dia_com_mes_usa_o_mes_dito() {
+        let agora = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap().and_hms_opt(22, 0, 0).unwrap();
+        let p = parse("todo ano dia 3 de março me lembra do aniversário da Ana", agora).unwrap();
+        assert_eq!((p.when.date(), p.repeat), (NaiveDate::from_ymd_opt(2027, 3, 3).unwrap(), Repeat::Yearly));
+        assert!(!p.text.contains("março"), "{}", p.text);
+        let p = parse("me lembra no dia 25 de dezembro as 8 de ligar pra vó", agora).unwrap();
+        assert_eq!(p.when, NaiveDate::from_ymd_opt(2026, 12, 25).unwrap().and_hms_opt(8, 0, 0).unwrap());
+    }
+
     use super::*;
 
     // Sexta-feira, 20/11/2026, 10:00.

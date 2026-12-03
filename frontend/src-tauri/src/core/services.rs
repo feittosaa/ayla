@@ -4614,6 +4614,19 @@ pub(super) fn intencao_entendida(state: &Core, message: &str) -> Option<String> 
     state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| m == message).map(|(_, u)| u.intencao).filter(|i| !i.is_empty())
 }
 
+/// Monta uma ação (rotina, lembrete) na nuvem: só quando o Automático já entendeu este pedido pela
+/// nuvem (permissão da conversa e anonimização conferidas). O pedido vai anonimizado e os dados
+/// voltam no computador. `None`: o modelo local monta (sem nuvem, assunto sensível ou falha).
+pub(super) async fn acao_pela_nuvem(state: &Core, prefs: &Preferences, message: &str, instrucoes: &str, token: &CancellationToken) -> Option<String> {
+    intencao_entendida(state, message)?;
+    let model = state.models().ok().and_then(|m| models::choose(&m, Capability::Text, state.budget(prefs), prefs.context_tokens, None).ok())?;
+    let preparado = super::anonimizar::preparar(state, &model, prefs, message, "", token).await.filter(|p| !p.sensivel)?;
+    let (api, base, secret, modelo) = state.nuvem_do_entendimento(prefs).await?;
+    let pedido = cloud::chat_request(api, &base, &secret, &modelo, None, &format!("{instrucoes} Responda somente o objeto JSON."), &[], &preparado.mensagem).ok()?;
+    let raw = cloud::stream(pedido, api, token, |_| {}).await.ok()?;
+    Some(preparado.anonimo.restaurar(&raw))
+}
+
 /// Ferramentas numa resposta neste computador: plano do modelo local, execução local, sem nada
 /// para a nuvem. Devolve o bloco para as instruções.
 async fn ferramentas_locais(state: &Core, prefs: &Preferences, model: &models::Model, message: &str,
@@ -5783,6 +5796,12 @@ pub async fn chat(
         if !project_context && reminders::is_request(&request.message)&&request.attachments.is_empty(){
             let now=reminders::now_local();
             let mut parsed=reminders::parse(&request.message,now);
+            if parsed.is_none(){
+                let instrucoes=reminders::model_request(&request.message,now)[0]["content"].as_str().unwrap_or_default().to_string();
+                if let Some(raw)=acao_pela_nuvem(&state,&prefs,&request.message,&instrucoes,&token).await{
+                    parsed=raw.find('{').zip(raw.rfind('}')).and_then(|(a,b)|reminders::parse_model(&raw[a..=b],now));
+                }
+            }
             if parsed.is_none(){
                 if let Ok(model)=state.models().and_then(|m|models::choose(&m,Capability::Text,state.budget(&prefs),prefs.context_tokens,None)){
                     let _=events.send(json!({"type":"status","text":"Entendendo o lembrete…"}));
@@ -8421,6 +8440,71 @@ mod tests {
             tempos.get(tempos.len() / 2).copied().unwrap_or(0), tempos.last().copied().unwrap_or(0), sensiveis_marcados.join(", "));
         eprintln!("{texto}");
         if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Mede rotinas e lembretes montados a partir do pedido: regra fixa (lembretes), modelo local
+    /// e nuvem conectada, com as mesmas instruções. Casos fictícios em `benchmarks/avaliacao/acoes.jsonl`.
+    #[tokio::test]
+    #[ignore = "usa o modelo local e a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_das_acoes() {
+        use super::super::{avaliacao, reminders, rotinas};
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-acoes-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+        let modelo_nuvem = std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into());
+        let token = CancellationToken::new();
+        let mut medidas = Vec::new();
+        let mut detalhes = String::new();
+        let lembrete_json = |p: &reminders::Parsed| serde_json::json!({"quando": p.when.format("%Y-%m-%dT%H:%M").to_string(), "dia": p.when.format("%Y-%m-%d").to_string(), "repetir": p.repeat.as_str(), "texto": p.text});
+        let confere = |obtido: Option<Value>, esperado: &Value| -> (bool, String) {
+            let Some(mut o) = obtido else { return (false, "nada".into()) };
+            let mut e = esperado.clone();
+            let mut ok = true;
+            if let Some(t) = e.as_object_mut().and_then(|m| m.remove("texto_contem")) {
+                ok &= o["texto"].as_str().is_some_and(|x| x.to_lowercase().contains(&t.as_str().unwrap().to_lowercase()));
+            }
+            if let Some(m) = o.as_object_mut() { m.remove("id"); m.remove("ativa"); }
+            ok &= avaliacao::contem(&o, &e);
+            (ok, o.to_string())
+        };
+        for linha in avaliacao::ACOES.lines().filter(|l| !l.trim().is_empty()) {
+            let caso: Value = serde_json::from_str(linha).unwrap();
+            let (id, tipo, mensagem) = (caso["id"].as_str().unwrap(), caso["tipo"].as_str().unwrap(), caso["mensagem"].as_str().unwrap());
+            let agora = chrono::NaiveDateTime::parse_from_str(caso["agora"].as_str().unwrap(), "%Y-%m-%dT%H:%M").unwrap();
+            let esperado = &caso["esperado"];
+            let (mensagens, esquema) = if tipo == "rotina" { (rotinas::pedido_modelo(mensagem, agora), rotinas::pedido_schema()) } else { (reminders::model_request(mensagem, agora), reminders::model_schema()) };
+            let ler = |raw: &str| -> Option<Value> {
+                if tipo == "rotina" { rotinas::ler_pedido(raw, "x".into()).and_then(|r| serde_json::to_value(r).ok()) }
+                else { let (a, b) = (raw.find('{')?, raw.rfind('}')?); reminders::parse_model(&raw[a..=b], agora).map(|p| lembrete_json(&p)) }
+            };
+            if tipo == "lembrete" {
+                let (ok, obt) = confere(reminders::parse(mensagem, agora).map(|p| lembrete_json(&p)), esperado);
+                medidas.push((id.to_string(), "lembrete_regra", (ok, esperado.to_string(), obt.clone())));
+                detalhes.push_str(&format!("{id} regra: {obt}\n"));
+            }
+            let local = core.runtime.complete_json_sized(&model, &prefs, mensagens.clone(), esquema, 700, 0.1, &token).await.ok();
+            let (ok, obt) = confere(local.as_deref().and_then(ler), esperado);
+            medidas.push((id.to_string(), if tipo == "rotina" { "rotina_local" } else { "lembrete_local" }, (ok, esperado.to_string(), obt.clone())));
+            detalhes.push_str(&format!("{id} local: {obt}\n"));
+            let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+            let sistema = mensagens[0]["content"].as_str().unwrap().to_string() + " Responda somente o objeto JSON.";
+            let nuvem = match cloud::chat_request(api, &base, &secret, &modelo_nuvem, None, &sistema, &[], mensagem) { Ok(p) => cloud::stream(p, api, &token, |_| {}).await.ok(), Err(_) => None };
+            let (ok, obt) = confere(nuvem.as_deref().and_then(ler), esperado);
+            medidas.push((id.to_string(), if tipo == "rotina" { "rotina_nuvem" } else { "lembrete_nuvem" }, (ok, esperado.to_string(), obt.clone())));
+            detalhes.push_str(&format!("{id} nuvem: {obt}\n"));
+        }
+        let (_, _, texto) = avaliacao::relatorio(&format!("ações · local {} · nuvem {modelo_nuvem}", model.name), &medidas);
+        eprintln!("{texto}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, format!("{texto}\n{detalhes}")).unwrap(); }
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }
