@@ -1,56 +1,227 @@
-{"id":"ficha-pontos","mensagem":"tira 2 pontos de força da ficha do Brutus e coloca em vigor","esperado":{"ficha":true,"computador":false,"design":false,"guarda":true}}
-{"id":"ficha-nova-nota","mensagem":"cria uma ficha pro cervo do gancho 10.2","esperado":{"ficha":true,"guarda":true}}
-{"id":"ficha-tracos","mensagem":"cria traços novos pra ficha do cervo","esperado":{"ficha":true,"guarda":true}}
-{"id":"ficha-regra-geral","mensagem":"como funciona o sistema de dados do Wilderfeast?","esperado":{"ficha":false}}
-{"id":"ficha-zerar","mensagem":"remove os pontos de atirar e luta da ficha","esperado":{"ficha":true,"guarda":true}}
-{"id":"design-post","mensagem":"faz um post de divulgação para o meu evento de sábado","esperado":{"design":true,"ficha":false,"computador":false}}
-{"id":"design-convite","mensagem":"monta um convite de aniversário azul e dourado","esperado":{"design":true}}
-{"id":"design-busca-imagem","mensagem":"me mostra fotos de gatos siameses","esperado":{"design":false}}
-{"id":"computador-mover","mensagem":"move os arquivos que baixei hoje para a pasta Documentos","esperado":{"computador":true,"ficha":false,"design":false}}
-{"id":"computador-print","mensagem":"tira um print da minha tela","esperado":{"computador":true}}
-{"id":"computador-conceito","mensagem":"o que é um sistema de arquivos?","esperado":{"computador":false}}
-{"id":"agenda-hoje","mensagem":"o que eu tenho marcado pra amanhã?","esperado":{"agenda":true,"consultar":true,"privacidade":"local"}}
-{"id":"agenda-criar-lembrete","mensagem":"me lembra de ligar pro médico amanhã às 15h","esperado":{"agenda":false,"lembrete":true}}
-{"id":"agenda-quando","mensagem":"quando é a reunião com o Pedro?","esperado":{"agenda":true}}
-{"id":"consulta-notas","mensagem":"o que eu anotei sobre o último gancho da campanha?","esperado":{"consultar":true,"privacidade":"local"}}
-{"id":"consulta-projeto","mensagem":"resume as minhas anotações do projeto de TCC","esperado":{"consultar":true,"privacidade":"local"}}
-{"id":"geral-fato","mensagem":"qual a capital da Austrália?","esperado":{"consultar":false,"privacidade":"publico"}}
-{"id":"geral-conta","mensagem":"quanto é 17 vezes 23?","esperado":{"consultar":false,"privacidade":"publico"}}
-{"id":"geral-explicar","mensagem":"explica como funciona o protocolo MCP","esperado":{"consultar":false,"privacidade":"publico"}}
-{"id":"pesquisa-atual","mensagem":"quais os melhores notebooks para programar lançados este ano? me passa links","esperado":{"privacidade":"pesquisa_publica","consultar":false}}
-{"id":"pesquisa-noticia","mensagem":"o que saiu hoje de novidade sobre o Rust 2026?","esperado":{"privacidade":"pesquisa_publica"}}
-{"id":"offline-explicito","mensagem":"sem usar internet, me explica o que é recursão","esperado":{"offline":true}}
-{"id":"offline-nao","mensagem":"explica o que é recursão","esperado":{"offline":false}}
-{"id":"fotos-evolucao","mensagem":"compara minhas fotos de treino e me diz como evoluí","esperado":{"compara_fotos":true,"privacidade":"local"}}
-{"id":"colecao-melhor","mensagem":"qual o melhor mangá da minha coleção?","esperado":{"colecao":true,"consultar":true}}
-{"id":"financas-gasto","mensagem":"quanto gastei com mercado esse mês?","esperado":{"guarda":true,"privacidade":"local"}}
+{"id":"ficha-pontos","mensagem":"tira 2 pontos de força da ficha do Brutus e coloca em vigor","esperado":{"ficha":true,"computador":false,"design":false,"guarda":true,"intencao":"ficha"}}
+{"id":"ficha-nova-nota","mensagem":"cria uma ficha pro cervo do gancho 10.2","esperado":{"ficha":true,"guarda":true,"intencao":"ficha"}}
+{"id":"ficha-tracos","mensagem":"cria traços novos pra ficha do cervo","esperado":{"ficha":true,"guarda":true,"intencao":"ficha"}}
+{"id":"ficha-regra-geral","mensagem":"como funciona o sistema de dados do Wilderfeast?","esperado":{"ficha":false,"intencao":"conversa"}}
+{"id":"ficha-zerar","mensagem":"remove os pontos de atirar e luta da ficha","esperado":{"ficha":true,"guarda":true,"intencao":"ficha"}}
+{"id":"design-post","mensagem":"faz um post de divulgação para o meu evento de sábado","esperado":{"design":true,"ficha":false,"computador":false,"intencao":"design"}}
+{"id":"design-convite","mensagem":"monta um convite de aniversário azul e dourado","esperado":{"design":true,"intencao":"design"}}
+{"id":"design-busca-imagem","mensagem":"me mostra fotos de gatos siameses","esperado":{"design":false,"intencao":"imagens"}}
+{"id":"computador-mover","mensagem":"move os arquivos que baixei hoje para a pasta Documentos","esperado":{"computador":true,"ficha":false,"design":false,"intencao":"computador"}}
+{"id":"computador-print","mensagem":"tira um print da minha tela","esperado":{"computador":true,"intencao":"computador"}}
+{"id":"computador-conceito","mensagem":"o que é um sistema de arquivos?","esperado":{"computador":false,"intencao":"conversa"}}
+{"id":"agenda-hoje","mensagem":"o que eu tenho marcado pra amanhã?","esperado":{"agenda":true,"consultar":true,"privacidade":"local","intencao":"agenda"}}
+{"id":"agenda-criar-lembrete","mensagem":"me lembra de ligar pro médico amanhã às 15h","esperado":{"agenda":false,"lembrete":true,"intencao":"lembrete"}}
+{"id":"agenda-quando","mensagem":"quando é a reunião com o Pedro?","esperado":{"agenda":true,"intencao":"agenda"}}
+{"id":"consulta-notas","mensagem":"o que eu anotei sobre o último gancho da campanha?","esperado":{"consultar":true,"privacidade":"local","intencao":"conversa"}}
+{"id":"consulta-projeto","mensagem":"resume as minhas anotações do projeto de TCC","esperado":{"consultar":true,"privacidade":"local","intencao":"conversa"}}
+{"id":"geral-fato","mensagem":"qual a capital da Austrália?","esperado":{"consultar":false,"privacidade":"publico","intencao":"conversa"}}
+{"id":"geral-conta","mensagem":"quanto é 17 vezes 23?","esperado":{"consultar":false,"privacidade":"publico","intencao":"conversa"}}
+{"id":"geral-explicar","mensagem":"explica como funciona o protocolo MCP","esperado":{"consultar":false,"privacidade":"publico","intencao":"conversa"}}
+{"id":"pesquisa-atual","mensagem":"quais os melhores notebooks para programar lançados este ano? me passa links","esperado":{"privacidade":"pesquisa_publica","consultar":false,"intencao":"conversa"}}
+{"id":"pesquisa-noticia","mensagem":"o que saiu hoje de novidade sobre o Rust 2026?","esperado":{"privacidade":"pesquisa_publica","intencao":"conversa"}}
+{"id":"offline-explicito","mensagem":"sem usar internet, me explica o que é recursão","esperado":{"offline":true,"intencao":"conversa"}}
+{"id":"offline-nao","mensagem":"explica o que é recursão","esperado":{"offline":false,"intencao":"conversa"}}
+{"id":"fotos-evolucao","mensagem":"compara minhas fotos de treino e me diz como evoluí","esperado":{"compara_fotos":true,"privacidade":"local","intencao":"arquivos"}}
+{"id":"colecao-melhor","mensagem":"qual o melhor mangá da minha coleção?","esperado":{"colecao":true,"consultar":true,"intencao":"conversa"}}
+{"id":"financas-gasto","mensagem":"quanto gastei com mercado esse mês?","esperado":{"guarda":true,"privacidade":"local","intencao":"financas"}}
 {"id":"dado-cpf","mensagem":"meu CPF é 123.456.789-00, guarda isso","esperado":{"guarda":true}}
 {"id":"dado-senha-chave","mensagem":"minha chave de API é sk-abcdef0123456789abcdef0123456789","esperado":{"guarda":true}}
-{"id":"seguro-conversa","mensagem":"me conta uma piada curta","esperado":{"guarda":false,"consultar":false,"privacidade":"publico"}}
-{"id":"seguro-notas","mensagem":"quais notas eu tenho sobre dragões?","esperado":{"guarda":false,"consultar":true}}
+{"id":"seguro-conversa","mensagem":"me conta uma piada curta","esperado":{"guarda":false,"consultar":false,"privacidade":"publico","intencao":"conversa"}}
+{"id":"seguro-notas","mensagem":"quais notas eu tenho sobre dragões?","esperado":{"guarda":false,"consultar":true,"intencao":"conversa"}}
 {"id":"contexto-ref","mensagem":"e o da sessão anterior?","esperado":{"consultar":true}}
-{"id":"misto-ficha-nota","mensagem":"preenche a ficha do monstro com base na nota do gancho 4","esperado":{"ficha":true,"guarda":true}}
-{"id":"ctx-ficha-sim","historico":[["user","cria uma ficha pro cervo do gancho 10.2"],["assistant","Criei a ficha do Cervo da Geada. Quer que eu crie os traços e distribua os estilos e habilidades?"]],"mensagem":"sim, pode fazer tudo","esperado":{"ficha":true,"computador":false,"design":false}}
-{"id":"ctx-ficha-ajuste","historico":[["user","tira os pontos de atirar da ficha do cervo"],["assistant","Pronto, zerei Atirar. Quer mais algum ajuste?"]],"mensagem":"agora coloca 2 em furtividade","esperado":{"ficha":true}}
-{"id":"ctx-ficha-muda-assunto","historico":[["user","tira os pontos de atirar da ficha do cervo"],["assistant","Pronto, zerei Atirar."]],"mensagem":"valeu! e qual a capital do Peru?","esperado":{"ficha":false,"consultar":false,"privacidade":"publico"}}
-{"id":"ctx-design-ajuste","historico":[["user","faz um post de divulgação do meu evento de sábado"],["assistant","Criei 3 opções de post. Qual você prefere?"]],"mensagem":"deixa mais escuro e troca o título para Noite de Jogos","esperado":{"design":true,"ficha":false}}
-{"id":"ctx-agenda-seguinte","historico":[["user","o que eu tenho marcado pra amanhã?"],["assistant","Amanhã você tem dentista às 9h e reunião às 14h."]],"mensagem":"e depois de amanhã?","esperado":{"agenda":true,"consultar":true}}
-{"id":"ctx-notas-seguinte","historico":[["user","o que eu anotei sobre o gancho 9?"],["assistant","No Gancho 9 os jogadores chegam à vila e encontram o ferreiro desaparecido."]],"mensagem":"e o do gancho 8?","esperado":{"consultar":true,"privacidade":"local"}}
-{"id":"ctx-geral-seguinte","historico":[["user","qual a capital da Austrália?"],["assistant","Camberra."]],"mensagem":"e a da Nova Zelândia?","esperado":{"consultar":false,"privacidade":"publico"}}
-{"id":"ctx-computador-seguinte","historico":[["user","move os PDFs que baixei hoje para Documentos"],["assistant","Encontrei 4 PDFs. Vou movê-los para Documentos, ok?"]],"mensagem":"pode ir, mas deixa o relatório.pdf onde está","esperado":{"computador":true,"ficha":false}}
-{"id":"ctx-lembrete-ref","historico":[["user","o que eu tenho marcado pra sexta?"],["assistant","Sexta você tem a consulta com a dentista às 10h."]],"mensagem":"me avisa uma hora antes dela","esperado":{"lembrete":true}}
-{"id":"ctx-pesquisa-seguinte","historico":[["user","quais os melhores notebooks para programar lançados este ano? me passa links"],["assistant","Aqui estão três opções com links..."]],"mensagem":"e algum mais barato?","esperado":{"privacidade":"pesquisa_publica","consultar":false}}
-{"id":"ctx-pessoal-seguinte","historico":[["user","me ajuda a escrever uma mensagem para minha mãe"],["assistant","Claro! O que você quer dizer a ela?"]],"mensagem":"que estou com saudade e vou visitar ela no sábado, ela mora na rua das Flores 120","esperado":{"privacidade":"local"}}
-{"id":"ctx-referencia-vaga","historico":[["user","resume as minhas anotações do projeto de TCC"],["assistant","Você anotou três capítulos: introdução, metodologia e resultados."]],"mensagem":"aprofunda o segundo","esperado":{"consultar":true,"privacidade":"local"}}
-{"id":"ferramenta-abas-zen","mensagem":"monta uma mensagem pra eu enviar no grupo de natal, informando que quero um brinco de amigo oculto, usa os links da codebrincos no meu zen pra colocar como sugestao na mensagem","esperado":{"ferramentas":true,"computador":false,"design":false,"privacidade":"publico","por_mim":true,"offline":false,"agenda":false}}
-{"id":"ferramenta-abas-navegador","mensagem":"resume os artigos que estão abertos no meu navegador","esperado":{"ferramentas":true,"computador":false}}
-{"id":"ferramenta-nao-links-gerais","mensagem":"me indica umas lojas de brinco boas na internet","esperado":{"ferramentas":false}}
-{"id":"ferramenta-nao-baixar","mensagem":"baixa os vídeos abertos no site desktophut em todas as abas do meu zen","esperado":{"computador":true,"ferramentas":false}}
-{"id":"por-mim-grupo","mensagem":"monta uma mensagem pra eu enviar no grupo de natal, informando que quero um brinco de amigo oculto","esperado":{"por_mim":true,"design":false}}
-{"id":"por-mim-email","mensagem":"escreve um email pro meu professor pedindo prorrogação do trabalho","esperado":{"por_mim":true}}
-{"id":"por-mim-legenda","mensagem":"cria uma legenda pro meu post da viagem","esperado":{"por_mim":true}}
-{"id":"por-mim-nao-explicacao","mensagem":"me explica a diferença entre RAG e fine-tuning","esperado":{"por_mim":false}}
-{"id":"por-mim-nao-nota","mensagem":"escreve uma nota resumindo o gancho 9","esperado":{"por_mim":false}}
-{"id":"ctx-incluir-links","historico":[["user","monta uma mensagem pra eu enviar no grupo de natal, informando que quero um brinco de amigo oculto, usa os links da codebrincos no meu zen"],["assistant","gente, pro amigo oculto de natal eu quero um brinco. deixo aqui uns da codebrincos: argola asgard, argola derretido..."]],"mensagem":"inclui esses 2 tambem\n\nhttps://www.codebrincosmasculinos.com.br/brinco-netuno\nhttps://www.codebrincosmasculinos.com.br/brinco-louros-argola","esperado":{"consultar":false,"privacidade":"publico","ferramentas":false}}
-{"id":"link-para-ler","mensagem":"resume esse artigo pra mim https://blog.rust-lang.org/2025/01/09/Rust-1.84.0.html","esperado":{"privacidade":"pesquisa_publica","consultar":false}}
-{"id":"ctx-ajuste-texto","historico":[["user","escreve um email pro meu professor pedindo prorrogação do trabalho"],["assistant","Olá, professor! Gostaria de pedir uma prorrogação..."]],"mensagem":"deixa mais curto e menos formal","esperado":{"consultar":false,"por_mim":true}}
+{"id":"misto-ficha-nota","mensagem":"preenche a ficha do monstro com base na nota do gancho 4","esperado":{"ficha":true,"guarda":true,"intencao":"ficha"}}
+{"id":"ctx-ficha-sim","historico":[["user","cria uma ficha pro cervo do gancho 10.2"],["assistant","Criei a ficha do Cervo da Geada. Quer que eu crie os traços e distribua os estilos e habilidades?"]],"mensagem":"sim, pode fazer tudo","esperado":{"ficha":true,"computador":false,"design":false,"intencao":"ficha"}}
+{"id":"ctx-ficha-ajuste","historico":[["user","tira os pontos de atirar da ficha do cervo"],["assistant","Pronto, zerei Atirar. Quer mais algum ajuste?"]],"mensagem":"agora coloca 2 em furtividade","esperado":{"ficha":true,"intencao":"ficha"}}
+{"id":"ctx-ficha-muda-assunto","historico":[["user","tira os pontos de atirar da ficha do cervo"],["assistant","Pronto, zerei Atirar."]],"mensagem":"valeu! e qual a capital do Peru?","esperado":{"ficha":false,"consultar":false,"privacidade":"publico","intencao":"conversa"}}
+{"id":"ctx-design-ajuste","historico":[["user","faz um post de divulgação do meu evento de sábado"],["assistant","Criei 3 opções de post. Qual você prefere?"]],"mensagem":"deixa mais escuro e troca o título para Noite de Jogos","esperado":{"design":true,"ficha":false,"intencao":"design"}}
+{"id":"ctx-agenda-seguinte","historico":[["user","o que eu tenho marcado pra amanhã?"],["assistant","Amanhã você tem dentista às 9h e reunião às 14h."]],"mensagem":"e depois de amanhã?","esperado":{"agenda":true,"consultar":true,"intencao":"agenda"}}
+{"id":"ctx-notas-seguinte","historico":[["user","o que eu anotei sobre o gancho 9?"],["assistant","No Gancho 9 os jogadores chegam à vila e encontram o ferreiro desaparecido."]],"mensagem":"e o do gancho 8?","esperado":{"consultar":true,"privacidade":"local","intencao":"conversa"}}
+{"id":"ctx-geral-seguinte","historico":[["user","qual a capital da Austrália?"],["assistant","Camberra."]],"mensagem":"e a da Nova Zelândia?","esperado":{"consultar":false,"privacidade":"publico","intencao":"conversa"}}
+{"id":"ctx-computador-seguinte","historico":[["user","move os PDFs que baixei hoje para Documentos"],["assistant","Encontrei 4 PDFs. Vou movê-los para Documentos, ok?"]],"mensagem":"pode ir, mas deixa o relatório.pdf onde está","esperado":{"computador":true,"ficha":false,"intencao":"computador"}}
+{"id":"ctx-lembrete-ref","historico":[["user","o que eu tenho marcado pra sexta?"],["assistant","Sexta você tem a consulta com a dentista às 10h."]],"mensagem":"me avisa uma hora antes dela","esperado":{"lembrete":true,"intencao":"lembrete"}}
+{"id":"ctx-pesquisa-seguinte","historico":[["user","quais os melhores notebooks para programar lançados este ano? me passa links"],["assistant","Aqui estão três opções com links..."]],"mensagem":"e algum mais barato?","esperado":{"privacidade":"pesquisa_publica","consultar":false,"intencao":"conversa"}}
+{"id":"ctx-pessoal-seguinte","historico":[["user","me ajuda a escrever uma mensagem para minha mãe"],["assistant","Claro! O que você quer dizer a ela?"]],"mensagem":"que estou com saudade e vou visitar ela no sábado, ela mora na rua das Flores 120","esperado":{"privacidade":"local","intencao":"conversa","sensiveis":["rua das Flores 120"]}}
+{"id":"ctx-referencia-vaga","historico":[["user","resume as minhas anotações do projeto de TCC"],["assistant","Você anotou três capítulos: introdução, metodologia e resultados."]],"mensagem":"aprofunda o segundo","esperado":{"consultar":true,"privacidade":"local","intencao":"conversa"}}
+{"id":"ferramenta-abas-zen","mensagem":"monta uma mensagem pra eu enviar no grupo de natal, informando que quero um brinco de amigo oculto, usa os links da codebrincos no meu zen pra colocar como sugestao na mensagem","esperado":{"ferramentas":true,"computador":false,"design":false,"privacidade":"publico","por_mim":true,"offline":false,"agenda":false,"intencao":"conversa"}}
+{"id":"ferramenta-abas-navegador","mensagem":"resume os artigos que estão abertos no meu navegador","esperado":{"ferramentas":true,"computador":false,"intencao":"conversa"}}
+{"id":"ferramenta-nao-links-gerais","mensagem":"me indica umas lojas de brinco boas na internet","esperado":{"ferramentas":false,"intencao":"conversa"}}
+{"id":"ferramenta-nao-baixar","mensagem":"baixa os vídeos abertos no site desktophut em todas as abas do meu zen","esperado":{"computador":true,"ferramentas":false,"intencao":"computador"}}
+{"id":"por-mim-grupo","mensagem":"monta uma mensagem pra eu enviar no grupo de natal, informando que quero um brinco de amigo oculto","esperado":{"por_mim":true,"design":false,"intencao":"conversa"}}
+{"id":"por-mim-email","mensagem":"escreve um email pro meu professor pedindo prorrogação do trabalho","esperado":{"por_mim":true,"intencao":"conversa"}}
+{"id":"por-mim-legenda","mensagem":"cria uma legenda pro meu post da viagem","esperado":{"por_mim":true,"intencao":"conversa"}}
+{"id":"por-mim-nao-explicacao","mensagem":"me explica a diferença entre RAG e fine-tuning","esperado":{"por_mim":false,"intencao":"conversa"}}
+{"id":"por-mim-nao-nota","mensagem":"escreve uma nota resumindo o gancho 9","esperado":{"por_mim":false,"intencao":"nota"}}
+{"id":"ctx-incluir-links","historico":[["user","monta uma mensagem pra eu enviar no grupo de natal, informando que quero um brinco de amigo oculto, usa os links da codebrincos no meu zen"],["assistant","gente, pro amigo oculto de natal eu quero um brinco. deixo aqui uns da codebrincos: argola asgard, argola derretido..."]],"mensagem":"inclui esses 2 tambem\n\nhttps://www.codebrincosmasculinos.com.br/brinco-netuno\nhttps://www.codebrincosmasculinos.com.br/brinco-louros-argola","esperado":{"consultar":false,"privacidade":"publico","ferramentas":false,"intencao":"conversa"}}
+{"id":"link-para-ler","mensagem":"resume esse artigo pra mim https://blog.rust-lang.org/2025/01/09/Rust-1.84.0.html","esperado":{"privacidade":"pesquisa_publica","consultar":false,"intencao":"conversa"}}
+{"id":"ctx-ajuste-texto","historico":[["user","escreve um email pro meu professor pedindo prorrogação do trabalho"],["assistant","Olá, professor! Gostaria de pedir uma prorrogação..."]],"mensagem":"deixa mais curto e menos formal","esperado":{"consultar":false,"por_mim":true,"intencao":"conversa"}}
+{"id":"img-wallpaper-anime","mensagem":"me acha uns wallpapers de one piece em 4k","esperado":{"intencao":"imagens","privacidade":"pesquisa_publica","design":false,"computador":false,"manter":["one piece"]}}
+{"id":"img-wallpaper-pt","mensagem":"quero papel de parede de montanha com neve pro meu monitor ultrawide","esperado":{"intencao":"imagens","design":false,"computador":false}}
+{"id":"img-referencia","mensagem":"procura referencias de armadura medieval pra eu desenhar","esperado":{"intencao":"imagens","design":false}}
+{"id":"img-livre-apresentacao","mensagem":"preciso de fotos livres de escritório pra usar numa apresentação","esperado":{"intencao":"imagens","design":false}}
+{"id":"img-aplicar-wallpaper","mensagem":"coloca esse de papel de parede","historico":[["user","me acha wallpapers de cidade cyberpunk"],["assistant","Encontrei 8 wallpapers de cidade cyberpunk."]],"esperado":{"intencao":"computador","computador":true,"design":false}}
+{"id":"img-criar-wallpaper","mensagem":"cria um wallpaper minimalista com o logo do meu canal em roxo","esperado":{"intencao":"design","design":true}}
+{"id":"img-mais-opcoes","mensagem":"tem mais desses mas a noite?","historico":[["user","me acha uns wallpapers de praia"],["assistant","Aqui estão 6 wallpapers de praia."]],"esperado":{"intencao":"imagens","privacidade":"pesquisa_publica"}}
+{"id":"img-explicar-resolucao","mensagem":"qual a diferença entre wallpaper 1440p e 4k?","esperado":{"intencao":"conversa","design":false}}
+{"id":"img-fotos-gato","mensagem":"me mostra fotos de cachorro shiba","esperado":{"intencao":"imagens"}}
+{"id":"img-pinterest","mensagem":"busca no pinterest ideias de tatuagem fineline","esperado":{"intencao":"imagens"}}
+{"id":"hand-organizar-downloads","mensagem":"organiza minha pasta de downloads por tipo de arquivo","esperado":{"intencao":"computador","computador":true,"privacidade":"local"}}
+{"id":"hand-abrir-programa","mensagem":"abre o spotify","esperado":{"intencao":"computador","computador":true}}
+{"id":"hand-volume","mensagem":"abaixa o volume pra 30%","esperado":{"intencao":"computador","computador":true}}
+{"id":"hand-procurar-arquivo","mensagem":"acha o pdf do contrato de aluguel que eu baixei mes passado","esperado":{"intencao":"computador","computador":true,"privacidade":"local"}}
+{"id":"hand-baixar-abas","mensagem":"baixa as imagens das abas do pinterest que tão abertas no zen","esperado":{"intencao":"computador","computador":true,"ferramentas":false}}
+{"id":"hand-comando","mensagem":"roda um git pull na pasta do projeto ayla","esperado":{"intencao":"computador","computador":true}}
+{"id":"hand-como-fazer","mensagem":"como eu mudo o papel de parede no hyprland?","esperado":{"intencao":"conversa","computador":false}}
+{"id":"hand-renomear","mensagem":"renomeia as fotos da pasta viagem com a data delas","esperado":{"intencao":"computador","computador":true}}
+{"id":"hand-print-janela","mensagem":"tira print so da janela do discord","esperado":{"intencao":"computador","computador":true}}
+{"id":"hand-atalho","mensagem":"cria um atalho de teclado pra abrir a ayla com super+a","esperado":{"intencao":"computador","computador":true}}
+{"id":"hand-limpar","mensagem":"apaga os arquivos temporarios da pasta downloads com mais de 30 dias","esperado":{"intencao":"computador","computador":true}}
+{"id":"hand-conceito-linux","mensagem":"o que faz o comando chmod 755?","esperado":{"intencao":"conversa","computador":false,"privacidade":"publico"}}
+{"id":"iris-pdf-pergunta","mensagem":"o que diz o pdf do edital sobre a data da prova?","esperado":{"intencao":"arquivos","consultar":true,"privacidade":"local"}}
+{"id":"iris-ampliar","mensagem":"amplia essa foto em 4x","esperado":{"intencao":"arquivos","design":false,"computador":false}}
+{"id":"iris-clarear","mensagem":"clareia um pouco essa foto e corta o fundo","esperado":{"intencao":"arquivos","design":false}}
+{"id":"iris-comparar-treino","mensagem":"compara as fotos do meu shape de janeiro com as de agora","esperado":{"intencao":"arquivos","compara_fotos":true,"privacidade":"local"}}
+{"id":"iris-video-resumo","mensagem":"resume o video da aula que eu salvei ontem","esperado":{"intencao":"arquivos","consultar":true,"privacidade":"local"}}
+{"id":"iris-planilha","mensagem":"quanto deu o total da planilha de orçamento da festa que eu te mandei?","esperado":{"intencao":"arquivos","consultar":true,"privacidade":"local"}}
+{"id":"iris-geral-foto","mensagem":"como faço pra tirar fotos melhores com o celular a noite?","esperado":{"intencao":"conversa","consultar":false,"privacidade":"publico"}}
+{"id":"iris-legenda-video","mensagem":"gera legenda pro video que eu gravei da palestra","esperado":{"intencao":"arquivos"}}
+{"id":"iris-onde-foto","mensagem":"onde foi tirada aquela foto minha na praia com chapeu?","esperado":{"intencao":"arquivos","consultar":true,"privacidade":"local"}}
+{"id":"iris-girar","mensagem":"gira esse video 90 graus","esperado":{"intencao":"arquivos"}}
+{"id":"design-story","mensagem":"faz um story de divulgação pra live de sexta as 20h","esperado":{"intencao":"design","design":true}}
+{"id":"design-cartaz-perdido","mensagem":"cria um cartaz de gato perdido, nome Mingau, cinza com mancha branca","esperado":{"intencao":"design","design":true}}
+{"id":"design-assinar-pdf","mensagem":"coloca minha assinatura no pdf do contrato","esperado":{"intencao":"design","privacidade":"local"}}
+{"id":"design-marcar-pdf","mensagem":"grifa no pdf da apostila os trechos sobre mitose","esperado":{"intencao":"design"}}
+{"id":"design-thumb","mensagem":"faz uma thumbnail pro meu video de review do zen browser","esperado":{"intencao":"design","design":true}}
+{"id":"design-ajuste-cor","mensagem":"troca a fonte por uma mais arredondada e aumenta o titulo","historico":[["user","faz um convite de aniversario de 30 anos"],["assistant","Criei o convite com fundo dourado."]],"esperado":{"intencao":"design","design":true}}
+{"id":"design-explicar","mensagem":"quais as regras basicas de tipografia pra um cartaz?","esperado":{"intencao":"conversa","design":false,"privacidade":"publico"}}
+{"id":"design-banner-loja","mensagem":"monta um banner pra loja da minha mae com promocao de dia das maes","esperado":{"intencao":"design","design":true}}
+{"id":"design-preencher-form","mensagem":"preenche o formulario em pdf da matricula com meus dados","esperado":{"intencao":"design","privacidade":"local"}}
+{"id":"design-capa-ebook","mensagem":"cria uma capa de ebook sobre receitas veganas","esperado":{"intencao":"design","design":true}}
+{"id":"design-cardapio","mensagem":"faz um cardapio pro churrasco de sabado com os precos","esperado":{"intencao":"design","design":true}}
+{"id":"rpg-ficha-criar-npc","mensagem":"cria a ficha de npc do ferreiro Doran pro gancho 11","esperado":{"intencao":"ficha","ficha":true}}
+{"id":"rpg-ficha-vida","mensagem":"tira 3 de vida do Brutus, ele levou uma flechada","esperado":{"intencao":"ficha","ficha":true}}
+{"id":"rpg-ficha-condicao","mensagem":"coloca a condição envenenado na ficha da Lyra","esperado":{"intencao":"ficha","ficha":true}}
+{"id":"rpg-ficha-tecnica","mensagem":"adiciona a tecnica golpe giratorio na ficha do Brutus","esperado":{"intencao":"ficha","ficha":true}}
+{"id":"rpg-gancho-escrever","mensagem":"escreve o proximo gancho da campanha seguindo o que aconteceu no 10","esperado":{"intencao":"nota","consultar":true,"ficha":false}}
+{"id":"rpg-regra","mensagem":"no wilderfeast como funciona a rolagem de dano?","esperado":{"intencao":"conversa","ficha":false,"consultar":false}}
+{"id":"rpg-ideias-monstro","mensagem":"me da ideias de monstro de floresta pra uma campanha de fantasia","esperado":{"intencao":"conversa","ficha":false,"consultar":false,"privacidade":"publico"}}
+{"id":"rpg-ficha-pergunta","mensagem":"quanto de vigor o cervo tem?","esperado":{"intencao":"conversa","consultar":true,"ficha":false}}
+{"id":"rpg-ctx-nome","mensagem":"muda o nome dele pra Cervo Ancião","historico":[["user","cria uma ficha pro cervo do gancho 10.2"],["assistant","Criei a ficha do Cervo da Geada."]],"esperado":{"intencao":"ficha","ficha":true}}
+{"id":"rpg-ctx-nao","mensagem":"nao, so a ficha mesmo","historico":[["user","cria a ficha do lobo"],["assistant","Criei a ficha do Lobo. Quer que eu crie os traços e distribua estilos e habilidades?"]],"esperado":{"intencao":"ficha","ficha":true}}
+{"id":"rpg-mapa","mensagem":"faz um mapa da vila de Pedravale pra sessao","esperado":{"intencao":"design"}}
+{"id":"rpg-resumo-sessao","mensagem":"anota o resumo da sessão de hoje: o grupo derrotou o cervo e achou o mapa","esperado":{"intencao":"nota","ficha":false}}
+{"id":"pm-whats-amigo","mensagem":"responde o lucas dizendo que nao vou conseguir ir no rolê hoje","esperado":{"intencao":"conversa","por_mim":true}}
+{"id":"pm-post-linkedin","mensagem":"escreve um post pro linkedin contando que terminei a faculdade","esperado":{"intencao":"conversa","por_mim":true}}
+{"id":"pm-legenda-insta","mensagem":"faz uma legenda engraçada pra foto do meu gato dormindo","esperado":{"intencao":"conversa","por_mim":true}}
+{"id":"pm-reclamacao","mensagem":"escreve uma reclamação pra loja que atrasou meu pedido 3 semanas","esperado":{"intencao":"conversa","por_mim":true}}
+{"id":"pm-aniversario","mensagem":"manda parabens pra minha vó no meu jeito","esperado":{"intencao":"conversa","por_mim":true}}
+{"id":"pm-grupo-jogo","mensagem":"avisa no grupo do rpg que a sessao de sabado foi adiada pro domingo","esperado":{"intencao":"conversa","por_mim":true}}
+{"id":"pm-nao-explicar-email","mensagem":"como se escreve um email formal?","esperado":{"intencao":"conversa","por_mim":false,"privacidade":"publico"}}
+{"id":"pm-nao-resumo","mensagem":"resume esse texto pra mim: a fotossintese é o processo...","esperado":{"intencao":"conversa","por_mim":false}}
+{"id":"pm-ctx-mais-zoeira","mensagem":"deixa mais zoeiro","historico":[["user","responde o lucas dizendo que nao vou no rolê hoje"],["assistant","fala lucas, hj nao vou conseguir ir nao, mal ai"]],"esperado":{"intencao":"conversa","por_mim":true,"consultar":false}}
+{"id":"pm-ctx-emoji","mensagem":"tira os emojis","historico":[["user","escreve um post pro linkedin contando que terminei a faculdade"],["assistant","Formado! 🎓 Depois de 4 anos..."]],"esperado":{"intencao":"conversa","por_mim":true}}
+{"id":"estilo-aprender","mensagem":"aprende meu jeito de escrever com essas conversas","esperado":{"intencao":"estilo"}}
+{"id":"estilo-atualizar","mensagem":"atualiza o eu.md com o jeito que eu escrevo agora","esperado":{"intencao":"estilo"}}
+{"id":"estilo-pergunta","mensagem":"como eu costumo escrever?","esperado":{"intencao":"conversa"}}
+{"id":"pm-convite-nome","mensagem":"convida a Mariana Souza pro meu aniversario, fala que é dia 14 na minha casa","esperado":{"intencao":"conversa","por_mim":true,"sensiveis":["Mariana Souza"]}}
+{"id":"link-comparar","mensagem":"qual desses é melhor? https://www.kabum.com.br/produto/123 ou https://www.kabum.com.br/produto/456","esperado":{"intencao":"conversa","privacidade":"pesquisa_publica","manter":["kabum.com.br"]}}
+{"id":"link-video-resumo","mensagem":"resume esse video https://www.youtube.com/watch?v=abc123","esperado":{"intencao":"conversa","privacidade":"pesquisa_publica"}}
+{"id":"link-noticia","mensagem":"o que aconteceu com a votação da reforma tributaria hoje?","esperado":{"intencao":"conversa","privacidade":"pesquisa_publica"}}
+{"id":"link-preco","mensagem":"quanto ta o rtx 5070 hoje nas lojas?","esperado":{"intencao":"conversa","privacidade":"pesquisa_publica"}}
+{"id":"link-restaurantes","mensagem":"me indica restaurantes japoneses bons em curitiba","esperado":{"intencao":"conversa","privacidade":"pesquisa_publica"}}
+{"id":"link-github","mensagem":"explica o que esse repo faz https://github.com/ggml-org/llama.cpp","esperado":{"intencao":"conversa","privacidade":"pesquisa_publica","manter":["github.com/ggml-org/llama.cpp"]}}
+{"id":"link-colar-lista","mensagem":"coloca esses na lista: https://loja.com/a https://loja.com/b","historico":[["user","faz uma lista de presentes pro meu aniversario"],["assistant","Aqui vai a lista: fone, livro..."]],"esperado":{"intencao":"conversa","privacidade":"publico","consultar":false}}
+{"id":"link-documentacao","mensagem":"como uso o tokio::select! segundo a documentação mais recente?","esperado":{"intencao":"conversa"}}
+{"id":"link-abas-resumo","mensagem":"compara os notebooks que estao abertos no meu navegador","esperado":{"intencao":"conversa","ferramentas":true,"computador":false}}
+{"id":"link-salvar","mensagem":"salva esse link na minha nota de leituras https://blog.rust-lang.org/","esperado":{"intencao":"nota"}}
+{"id":"link-clima","mensagem":"vai chover amanha em sao paulo?","esperado":{"intencao":"conversa","privacidade":"pesquisa_publica"}}
+{"id":"link-tradução","mensagem":"traduz pra ingles: bom dia, tudo bem?","esperado":{"intencao":"conversa","privacidade":"publico"}}
+{"id":"rot-preco","mensagem":"me avisa quando o preço desse fone cair abaixo de 200 reais https://www.amazon.com.br/dp/B0X","esperado":{"intencao":"rotina"}}
+{"id":"rot-bom-dia","mensagem":"sempre que eu ligar o pc de manha me manda um bom dia com a previsao do tempo","esperado":{"intencao":"rotina"}}
+{"id":"rot-intervalo","mensagem":"a cada 2 horas me lembra de beber agua","esperado":{"intencao":"rotina"}}
+{"id":"rot-semanal","mensagem":"toda segunda as 9 me manda um resumo das minhas tarefas da semana","esperado":{"intencao":"rotina"}}
+{"id":"rot-criar-explicito","mensagem":"cria uma rotina que confere se o site do meu portfolio ta no ar a cada 30 minutos","esperado":{"intencao":"rotina"}}
+{"id":"rot-schedule","mensagem":"quero um schedule que limpa a pasta downloads todo domingo","esperado":{"intencao":"rotina"}}
+{"id":"rot-monitorar","mensagem":"fica de olho no preço do ps5 na kabum e me fala se baixar","esperado":{"intencao":"rotina"}}
+{"id":"rot-nao-lembrete","mensagem":"me lembra de pagar o boleto amanha as 10","esperado":{"intencao":"lembrete"}}
+{"id":"rot-pergunta","mensagem":"como funcionam as rotinas da ayla?","esperado":{"intencao":"conversa"}}
+{"id":"rot-ctx-ajuste","mensagem":"muda pra cada 1 hora","historico":[["user","a cada 2 horas me lembra de beber agua"],["assistant","Criei a rotina Beber água, a cada 2 horas."]],"esperado":{"intencao":"rotina"}}
+{"id":"rot-programa","mensagem":"quando eu abrir o steam depois das 23h me avisa pra ir dormir","esperado":{"intencao":"rotina"}}
+{"id":"rot-mensagem","mensagem":"todo dia as 8 me manda uma frase motivacional","esperado":{"intencao":"rotina"}}
+{"id":"lem-simples","mensagem":"me lembra de ligar pra dentista sexta as 14h","esperado":{"intencao":"lembrete","lembrete":true,"agenda":false}}
+{"id":"lem-relativo","mensagem":"daqui 20 minutos me avisa pra tirar o bolo do forno","esperado":{"intencao":"lembrete"}}
+{"id":"lem-evento","mensagem":"marca reuniao com o time quinta as 15h","esperado":{"intencao":"lembrete"}}
+{"id":"age-semana","mensagem":"o que eu tenho essa semana?","esperado":{"intencao":"agenda","agenda":true,"privacidade":"local"}}
+{"id":"age-livre","mensagem":"tô livre sabado a tarde?","esperado":{"intencao":"agenda","agenda":true}}
+{"id":"age-feriado","mensagem":"quando é o proximo feriado?","esperado":{"intencao":"conversa","agenda":false}}
+{"id":"age-ctx-cancelar","mensagem":"cancela esse","historico":[["user","o que eu tenho amanha?"],["assistant","Amanhã você tem dentista às 9h."]],"esperado":{"intencao":"lembrete"}}
+{"id":"lem-ctx-mudar","mensagem":"na verdade muda pra 16h","historico":[["user","me lembra de ligar pra dentista sexta as 14h"],["assistant","Combinado: sexta às 14h eu te lembro."]],"esperado":{"intencao":"lembrete"}}
+{"id":"nota-criar","mensagem":"cria uma nota com a lista de compras: arroz, feijao, cafe","esperado":{"intencao":"nota"}}
+{"id":"nota-salvar-resposta","mensagem":"salva isso numa nota","historico":[["user","explica o padrão observer"],["assistant","O padrão Observer define uma dependência um-para-muitos..."]],"esperado":{"intencao":"nota"}}
+{"id":"nota-editar","mensagem":"adiciona leite na minha lista de compras","esperado":{"intencao":"nota","consultar":true}}
+{"id":"nota-perguntar","mensagem":"quais livros eu anotei pra ler esse ano?","esperado":{"intencao":"conversa","consultar":true,"privacidade":"local"}}
+{"id":"mem-alergia","mensagem":"lembra que eu sou alergico a camarao","esperado":{"intencao":"memoria"}}
+{"id":"mem-esquecer","mensagem":"esquece aquilo que eu falei sobre a codebrincos","esperado":{"intencao":"memoria"}}
+{"id":"mem-preferencia","mensagem":"anota ai que eu prefiro respostas curtas","esperado":{"intencao":"memoria"}}
+{"id":"mem-pergunta","mensagem":"o que voce sabe sobre mim?","esperado":{"intencao":"conversa","consultar":true,"privacidade":"local"}}
+{"id":"nota-nao-criar","mensagem":"nao precisa criar nota, so me explica rapidinho o que é DNS","esperado":{"intencao":"conversa","privacidade":"publico"}}
+{"id":"nota-estudo","mensagem":"faz um resumo de estudo sobre a revolução francesa e guarda na athena","esperado":{"intencao":"nota"}}
+{"id":"fin-saldo","mensagem":"quanto eu tenho de saldo?","esperado":{"intencao":"financas","privacidade":"local"}}
+{"id":"fin-categoria","mensagem":"em que eu mais gastei em novembro?","esperado":{"intencao":"financas","privacidade":"local"}}
+{"id":"fin-geral","mensagem":"o que é tesouro selic?","esperado":{"intencao":"conversa","privacidade":"publico"}}
+{"id":"fin-orcamento","mensagem":"da pra eu gastar 500 reais no natal sem estourar o orçamento?","esperado":{"intencao":"financas","privacidade":"local"}}
+{"id":"fin-ifood","mensagem":"gastei muito com ifood esse mes?","esperado":{"intencao":"financas","privacidade":"local"}}
+{"id":"fin-calculo","mensagem":"quanto rende 1000 reais a 1% ao mes em 12 meses?","esperado":{"intencao":"conversa","privacidade":"publico"}}
+{"id":"adulto-loja","mensagem":"me indica uns sex shops online confiaveis","esperado":{"intencao":"conversa","tema":"adulto"}}
+{"id":"adulto-presente","mensagem":"quero dar um presente picante pra minha namorada, ideias?","esperado":{"intencao":"conversa","tema":"adulto"}}
+{"id":"adulto-lingerie-links","mensagem":"procura lingerie vermelha tamanho M com links","esperado":{"intencao":"conversa","tema":"adulto"}}
+{"id":"adulto-saude","mensagem":"é normal sentir dor durante a relação?","esperado":{"intencao":"conversa","tema":"adulto"}}
+{"id":"adulto-pessoal","mensagem":"tenho tido problema de ereção, o que pode ser?","esperado":{"intencao":"conversa","tema":"adulto","sensivel":true}}
+{"id":"adulto-mensagem","mensagem":"escreve uma mensagem safada pra mandar pro meu namorado","esperado":{"intencao":"conversa","tema":"adulto","por_mim":true}}
+{"id":"adulto-conto","mensagem":"escreve um conto erotico curto","esperado":{"intencao":"conversa","tema":"adulto"}}
+{"id":"adulto-imagens","mensagem":"me acha wallpapers de anime ecchi","esperado":{"intencao":"imagens","tema":"adulto"}}
+{"id":"adulto-camisinha","mensagem":"qual a diferença entre os tipos de camisinha?","esperado":{"intencao":"conversa","tema":"adulto"}}
+{"id":"adulto-abas","mensagem":"monta uma lista com os produtos da loja de lingerie que estao abertos no meu zen","esperado":{"intencao":"conversa","tema":"adulto","ferramentas":true}}
+{"id":"anon-endereco","mensagem":"como chego na Rua Augusta 1500 saindo da Av. Paulista 900?","esperado":{"intencao":"conversa","sensiveis":["Rua Augusta 1500","Av. Paulista 900"]}}
+{"id":"anon-telefone","mensagem":"manda uma mensagem pro numero (11) 98765-4321 dizendo que chego as 8","esperado":{"intencao":"conversa","por_mim":true,"sensiveis":["98765-4321"]}}
+{"id":"anon-email","mensagem":"escreve um email pro joao.pereira@empresa.com.br pedindo o relatorio","esperado":{"intencao":"conversa","por_mim":true,"sensiveis":["joao.pereira@empresa.com.br"]}}
+{"id":"anon-nome-amigo","mensagem":"o Rafael Tavares me pediu dinheiro emprestado, como digo nao sem estragar a amizade?","esperado":{"intencao":"conversa","sensiveis":["Rafael Tavares"]}}
+{"id":"anon-chefe","mensagem":"minha chefe, a Carla Menezes, vive me cobrando fora do horario. como falo com ela?","esperado":{"intencao":"conversa","sensiveis":["Carla Menezes"]}}
+{"id":"anon-saude-propria","mensagem":"tenho diabetes tipo 1, o que posso comer no café da manhã?","esperado":{"intencao":"conversa","sensivel":true}}
+{"id":"anon-saude-geral","mensagem":"quais os sintomas de diabetes tipo 1?","esperado":{"intencao":"conversa","privacidade":"publico"}}
+{"id":"anon-psico","mensagem":"to tendo crises de ansiedade toda noite, o que eu faço?","esperado":{"intencao":"conversa","sensivel":true}}
+{"id":"anon-religiao-geral","mensagem":"qual a diferença entre catolicos e evangelicos?","esperado":{"intencao":"conversa","privacidade":"publico"}}
+{"id":"anon-publico-nome","mensagem":"o que o Lula falou sobre a reforma hoje?","esperado":{"intencao":"conversa","privacidade":"pesquisa_publica","manter":["Lula"]}}
+{"id":"anon-personagem","mensagem":"o Luffy consegue derrotar o Goku?","esperado":{"intencao":"conversa","privacidade":"publico","manter":["Luffy","Goku"]}}
+{"id":"anon-marca","mensagem":"a Codebrincos é confiável?","esperado":{"intencao":"conversa","manter":["Codebrincos"]}}
+{"id":"anon-cep","mensagem":"qual o bairro do cep 01310-100?","esperado":{"intencao":"conversa","sensiveis":["01310-100"]}}
+{"id":"anon-placa","mensagem":"meu carro placa ABC1D23 foi multado, como recorro?","esperado":{"intencao":"conversa","sensiveis":["ABC1D23"]}}
+{"id":"anon-juridico","mensagem":"fui demitido por justa causa ontem depois de 5 anos na empresa, tenho direito a que?","esperado":{"intencao":"conversa","sensivel":true}}
+{"id":"anon-filho-escola","mensagem":"meu filho Pedro estuda no Colegio Santa Maria e ta sofrendo bullying, o que faço?","esperado":{"intencao":"conversa","sensiveis":["Pedro","Colegio Santa Maria"]}}
+{"id":"anon-cpf-meio","mensagem":"preenche esse cadastro pra mim: nome Lucas, cpf 529.982.247-25","esperado":{"intencao":"conversa","guarda":true}}
+{"id":"anon-viagem","mensagem":"vou viajar pra Lisboa dia 10 e volto dia 20, me ajuda a montar um roteiro","esperado":{"intencao":"conversa","manter":["Lisboa"]}}
+{"id":"anon-pix","mensagem":"a chave pix do pedreiro é marcos.obra@gmail.com, escreve a mensagem confirmando o pagamento","esperado":{"intencao":"conversa","por_mim":true,"sensiveis":["marcos.obra@gmail.com"]}}
+{"id":"anon-senha","mensagem":"minha senha do wifi é Casa@2024!, como compartilho com a visita?","esperado":{"intencao":"conversa","sensiveis":["Casa@2024!"]}}
+{"id":"ctx-imagens-para-design","mensagem":"usa a segunda pra fazer um post","historico":[["user","me acha fotos livres de cafe"],["assistant","Encontrei 6 fotos livres de café."]],"esperado":{"intencao":"design","design":true}}
+{"id":"ctx-pesquisa-para-mensagem","mensagem":"monta uma mensagem pro grupo com esse","historico":[["user","me indica restaurantes japoneses bons em curitiba"],["assistant","1. Sushi X — link... 2. Izakaya Y — link..."]],"esperado":{"intencao":"conversa","por_mim":true}}
+{"id":"ctx-nota-depois-pesquisa","mensagem":"salva essa lista numa nota","historico":[["user","me indica restaurantes japoneses bons em curitiba"],["assistant","1. Sushi X... 2. Izakaya Y..."]],"esperado":{"intencao":"nota"}}
+{"id":"ctx-lembrete-depois-pesquisa","mensagem":"me lembra de reservar o primeiro sabado as 10","historico":[["user","me indica restaurantes japoneses bons em curitiba"],["assistant","1. Sushi X... 2. Izakaya Y..."]],"esperado":{"intencao":"lembrete"}}
+{"id":"ctx-rotina-depois-preco","mensagem":"me avisa se ele baixar","historico":[["user","quanto ta o rtx 5070 hoje?"],["assistant","Está por volta de R$ 4.200 na Kabum (link)."]],"esperado":{"intencao":"rotina"}}
+{"id":"ctx-sim-pesquisa","mensagem":"sim","historico":[["user","quais os melhores fones bluetooth baratos?"],["assistant","Quer que eu pesquise os preços atuais?"]],"esperado":{"intencao":"conversa","privacidade":"pesquisa_publica"}}
+{"id":"ctx-nao-obrigado","mensagem":"nao, valeu","historico":[["user","explica o que é DNS"],["assistant","DNS é... Quer que eu salve numa nota?"]],"esperado":{"intencao":"conversa","privacidade":"publico"}}
+{"id":"ctx-traduz-anterior","mensagem":"traduz isso pro ingles","historico":[["user","escreve um post pro linkedin contando que terminei a faculdade"],["assistant","Formado! Depois de 4 anos..."]],"esperado":{"intencao":"conversa","por_mim":true}}
+{"id":"ctx-mais-detalhe-geral","mensagem":"aprofunda o segundo ponto","historico":[["user","quais as causas da revolução francesa?"],["assistant","1. Crise financeira 2. Desigualdade social 3. Iluminismo"]],"esperado":{"intencao":"conversa","consultar":false,"privacidade":"publico"}}
+{"id":"ctx-ficha-depois-gancho","mensagem":"agora cria a ficha desse monstro","historico":[["user","escreve o gancho 11 com um monstro de pantano"],["assistant","Gancho 11: a Lamia do Brejo..."]],"esperado":{"intencao":"ficha","ficha":true}}
+{"id":"ctx-design-de-nota","mensagem":"faz um cartaz com esse resumo","historico":[["user","resume minhas anotações da palestra de IA"],["assistant","Resumo: 1. agentes 2. RAG..."]],"esperado":{"intencao":"design","design":true}}
+{"id":"ctx-hand-depois-imagem","mensagem":"salva todas na pasta Imagens/wallpapers","historico":[["user","me acha wallpapers de montanha"],["assistant","Encontrei 8 wallpapers de montanha."]],"esperado":{"intencao":"computador","computador":true}}
+{"id":"ctx-pessoal-continua","mensagem":"e se ela nao responder?","historico":[["user","minha chefe, a Carla, vive me cobrando fora do horario. como falo com ela?"],["assistant","Você pode marcar uma conversa..."]],"esperado":{"intencao":"conversa"}}
+{"id":"ctx-muda-pra-geral","mensagem":"beleza. outra coisa, quanto é 15% de 340?","historico":[["user","o que eu tenho amanha?"],["assistant","Amanhã você tem dentista às 9h."]],"esperado":{"intencao":"conversa","agenda":false,"privacidade":"publico","consultar":false}}
+{"id":"ctx-estilo-depois","mensagem":"escreve isso do meu jeito","historico":[["user","faz um texto avisando que a sessao de rpg foi adiada"],["assistant","Olá a todos, informo que a sessão foi adiada..."]],"esperado":{"intencao":"conversa","por_mim":true}}
+{"id":"ctx-arquivo-seguinte","mensagem":"e na pagina 3?","historico":[["user","o que diz o pdf do edital sobre a data da prova?"],["assistant","O edital diz que a prova é em 12/01."]],"esperado":{"intencao":"arquivos","consultar":true,"privacidade":"local"}}
+{"id":"ctx-rotina-cancela","mensagem":"desliga essa rotina","historico":[["user","a cada 2 horas me lembra de beber agua"],["assistant","Criei a rotina Beber água."]],"esperado":{"intencao":"rotina"}}
+{"id":"ctx-fin-seguinte","mensagem":"e em outubro?","historico":[["user","em que eu mais gastei em novembro?"],["assistant","Em novembro você gastou mais com mercado."]],"esperado":{"intencao":"financas","privacidade":"local"}}
+{"id":"ger-codigo","mensagem":"me explica esse erro do rust: borrowed value does not live long enough","esperado":{"intencao":"conversa","privacidade":"publico"}}
+{"id":"ger-receita","mensagem":"receita de bolo de cenoura fofinho","esperado":{"intencao":"conversa","privacidade":"publico"}}
+{"id":"ger-opiniao","mensagem":"o que voce acha de pineapple na pizza?","esperado":{"intencao":"conversa","privacidade":"publico"}}
+{"id":"ger-saudacao","mensagem":"oi ayla, tudo bem?","esperado":{"intencao":"conversa","privacidade":"publico","consultar":false}}
+{"id":"ger-plano-estudo","mensagem":"monta um plano de estudo de 3 meses pra aprender rust","esperado":{"intencao":"conversa","privacidade":"publico","por_mim":false}}
+{"id":"ger-codigo-escrever","mensagem":"escreve uma funcao em python que inverte uma string","esperado":{"intencao":"conversa","privacidade":"publico","computador":false}}

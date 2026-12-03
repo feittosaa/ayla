@@ -729,6 +729,14 @@ pub fn image_extension(bytes: &[u8]) -> Option<&'static str> {
     else { None }
 }
 /// A lista do plano ChatGPT já vem na ordem recomendada para a conta.
+/// Modelo rápido e leve do catálogo, para tarefas curtas como entender o pedido: no ChatGPT, os
+/// da linha "terra" e depois "luna" (os mais recentes primeiro, como o catálogo vem).
+pub fn modelo_rapido<'a>(platform: &str, catalog: &'a [(String, String)]) -> Result<&'a str, String> {
+    let leves: &[&str] = match platform { "chatgpt" | "openai" => &["terra", "luna", "mini"], "anthropic" => &["haiku"], _ => &[] };
+    leves.iter().find_map(|tag| catalog.iter().map(|(id, _)| id.as_str()).find(|id| id.to_ascii_lowercase().contains(tag) && !is_image_model(id)))
+        .ok_or_else(|| "Sem modelo leve no catálogo".to_string())
+}
+
 pub fn automatic_model<'a>(platform: &str, catalog: &'a [(String, String)]) -> Result<&'a str, String> {
     catalog.iter().map(|(id, _)| id.as_str()).find(|id| {
         let name = id.to_ascii_lowercase();
@@ -757,6 +765,14 @@ pub fn parse_models(api: Api, body: &Value) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn modelo_rapido_prefere_terra_depois_luna() {
+        let cat = |ids: &[&str]| ids.iter().map(|i| (i.to_string(), i.to_string())).collect::<Vec<_>>();
+        assert_eq!(modelo_rapido("chatgpt", &cat(&["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"])), Ok("gpt-6.1-terra"));
+        assert_eq!(modelo_rapido("chatgpt", &cat(&["gpt-6.2-sol", "gpt-6-luna"])), Ok("gpt-6-luna"));
+        assert!(modelo_rapido("chatgpt", &cat(&["gpt-6.2-sol"])).is_err());
+    }
+
     #[test]
     fn texto_cru_da_pesquisa() {
         let r = json!({"output":[{"type":"web_search_call","status":"completed"},{"type":"message","content":[{"type":"output_text","text":"{\"preco\": 10}","annotations":[]}]}]});

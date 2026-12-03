@@ -53,11 +53,29 @@ pub fn medir_modelo(caso: &Caso, u: &Understanding) -> Vec<(&'static str, Medida
     for (campo, obtido) in bools {
         if let Some(esp) = caso.esperado[campo].as_bool() { saida.push((campo, (obtido == esp, esp.to_string(), obtido.to_string()))); }
     }
+    if let Some(esp) = caso.esperado["intencao"].as_str().filter(|_| !u.intencao.is_empty()) {
+        saida.push(("intencao", (u.intencao == esp, esp.to_string(), u.intencao.clone())));
+    }
     if let Some(esp) = caso.esperado["privacidade"].as_str() {
         let obtido = privacidade(u.privacy);
         saida.push(("privacidade", (obtido == esp, esp.to_string(), obtido.to_string())));
     }
     saida
+}
+
+/// A intenção que as travas de palavras de hoje dariam ao pedido (para comparar com o modelo).
+pub fn intencao_por_codigo(m: &str) -> &'static str {
+    if super::fichas::pedido(m) { "ficha" }
+    else if super::organs::finance_question(m) { "financas" }
+    else if super::estilo::pede_atualizar(m) { "estilo" }
+    else if super::rotinas::pedido(m) { "rotina" }
+    else if super::reminders::is_request(m) { "lembrete" }
+    else if super::hand::pedido(m).is_some() { "computador" }
+    else if super::images::request(m).is_some() { "imagens" }
+    else if super::athena::note_request(m) { "nota" }
+    else if super::memory::explicit_command(m) { "memoria" }
+    else if super::iris::comparison_question(m) { "arquivos" }
+    else { "conversa" }
 }
 
 /// Relatório legível: placar por campo e a lista dos erros.
@@ -103,6 +121,21 @@ mod tests {
         let m = medir_modelo(&caso, &u);
         assert_eq!(m.len(), 2);
         assert!(m.iter().any(|(c, med)| *c == "ficha" && med.0) && m.iter().any(|(c, med)| *c == "privacidade" && !med.0));
+    }
+
+    /// Compara as travas de palavras com a intenção esperada (só relatório: mostra onde as palavras
+    /// fixas erram, sem impedir nada).
+    #[test]
+    #[ignore = "relatório"]
+    fn intencao_pelas_travas_de_codigo() {
+        let mut medidas = Vec::new();
+        for c in casos().unwrap() {
+            if c.historico.is_empty() { if let Some(esp) = c.esperado["intencao"].as_str() {
+                let obtido = intencao_por_codigo(&c.mensagem);
+                medidas.push((c.id.clone(), "intencao", (obtido == esp, esp.to_string(), obtido.to_string())));
+            } }
+        }
+        eprintln!("{}", relatorio("intenção pelas travas de código (sem histórico)", &medidas).2);
     }
 
     /// Mede as travas de código. Imprime o relatório (`-- --nocapture`) e impede regressão: nenhum

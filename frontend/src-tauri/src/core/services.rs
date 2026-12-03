@@ -58,6 +58,8 @@ pub struct Core {
     pub(crate) opened: super::external::Opened,
     /// Último entendimento feito antes do envio (pelo Automático), reaproveitado na resposta.
     pub(crate) understood: Mutex<Option<(String, super::understand::Understanding)>>,
+    /// Modelo rápido da nuvem para entender os pedidos, por plataforma (o catálogo é lido uma vez).
+    modelo_entendimento: Mutex<Option<(String, String)>>,
 }
 impl Core {
     pub fn open(root: PathBuf) -> Result<Self, String> {
@@ -87,6 +89,7 @@ impl Core {
             voice_gate: tokio::sync::Mutex::new(()),
             opened: Default::default(),
             understood: Mutex::new(None),
+            modelo_entendimento: Mutex::new(None),
         })
     }
     pub(crate) fn prefs(&self) -> Result<Preferences, String> {
@@ -4605,6 +4608,12 @@ async fn usar_ferramentas(state: &Core, prefs: &Preferences, api: cloud::Api, ba
     Ok(())
 }
 
+/// A intenção que a nuvem deu a este pedido no Automático (vazia sem entendimento pela nuvem).
+/// Só acrescenta destinos que as palavras não pegaram; não tira nenhum.
+pub(super) fn intencao_entendida(state: &Core, message: &str) -> Option<String> {
+    state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| m == message).map(|(_, u)| u.intencao).filter(|i| !i.is_empty())
+}
+
 /// Ferramentas numa resposta neste computador: plano do modelo local, execução local, sem nada
 /// para a nuvem. Devolve o bloco para as instruções.
 async fn ferramentas_locais(state: &Core, prefs: &Preferences, model: &models::Model, message: &str,
@@ -5826,10 +5835,13 @@ pub async fn chat(
             let picked=|prefix:&str|->Vec<String>{request.bases.iter().filter_map(|b|b.strip_prefix(prefix).map(str::to_string)).collect()};
             let (image_only,academic_only)=(picked("imagens:"),picked("academico:"));
             let mut image_kind=super::images::request(&request.message).or((!image_only.is_empty()).then_some(super::images::Kind::Reference));
+            // A nuvem entendeu que é busca de imagens (o que as palavras não pegaram): continuação da
+            // busca anterior, se houver; senão uma busca nova.
+            let quer_imagens=intencao_entendida(&state,&request.message).as_deref()==Some("imagens");
             // Continuação da busca anterior ("procura uns numa vibe mais escura agora"): mesmo tipo,
             // com o assunto anterior refinado pelo pedido novo.
             let mut previous_query=None;
-            if image_kind.is_none()&&super::images::follow_up(&request.message){
+            if image_kind.is_none()&&(super::images::follow_up(&request.message)||quer_imagens){
                 if let Some(parent)=request.placement.parent{
                     let kept=state.store.lock().map_err(|_|"Dados ocupados")?.message_extras(&request.conversation,parent).ok().flatten();
                     if let Some(query)=kept.as_ref().and_then(|e|e["images"]["query"].as_str()).filter(|q|!q.trim().is_empty()){
@@ -5838,6 +5850,7 @@ pub async fn chat(
                     }
                 }
             }
+            if image_kind.is_none()&&quer_imagens{image_kind=Some(super::images::Kind::Reference);}
             if let Some(kind)=image_kind{
                 let (rules,asked)=match &previous_query{
                     Some(query)=>(super::images::refine_terms(query,&request.message),format!("Busca anterior: {query}\nPedido novo: {}",request.message)),
@@ -6330,7 +6343,7 @@ pub async fn chat(
         }
     }
     // Pedido explícito ("lembre que…", "esqueça…"): processar já, sem esperar a pausa.
-    if result.is_ok() && memory::explicit_command(&request.message) && !reminders::is_request(&request.message) {
+    if result.is_ok() && (memory::explicit_command(&request.message) || intencao_entendida(&state, &request.message).as_deref() == Some("memoria")) && !reminders::is_request(&request.message) {
         if let Ok(prefs) = state.prefs() {
             if prefs.memory_auto {
                 match state.remember(&prefs, &request.conversation, "explicit", &token).await {
@@ -6763,6 +6776,22 @@ impl Core {
         if !preferred.is_empty() { return Ok(preferred); }
         let catalog = cloud::models(api, base, secret, false).await?;
         cloud::automatic_model(platform, &catalog).map(str::to_owned)
+    }
+    /// Nuvem e modelo para entender pedidos: um modelo rápido do catálogo da conta. `None` sem nuvem.
+    pub(crate) async fn nuvem_do_entendimento(&self, prefs: &Preferences) -> Option<(Api, String, Secret, String)> {
+        let platform = prefs.cloud_platform()?.to_string();
+        let (api, base, secret) = self.cloud_secret(prefs, &platform).await.ok()?;
+        let guardado = self.modelo_entendimento.lock().ok().and_then(|g| g.clone()).filter(|(p, _)| *p == platform).map(|(_, m)| m);
+        let modelo = match guardado {
+            Some(m) => m,
+            None => {
+                let catalogo = cloud::models(api, &base, &secret, false).await.ok()?;
+                let m = cloud::modelo_rapido(&platform, &catalogo).map(str::to_owned).or_else(|_| cloud::automatic_model(&platform, &catalogo).map(str::to_owned)).ok()?;
+                if let Ok(mut g) = self.modelo_entendimento.lock() { *g = Some((platform, m.clone())); }
+                m
+            }
+        };
+        Some((api, base, secret, modelo))
     }
     /// API, endereço e credencial para falar com a plataforma (renova o acesso do ChatGPT).
     async fn cloud_secret(&self, prefs: &Preferences, platform: &str) -> Result<(Api, String, Secret), String> {
@@ -8315,6 +8344,74 @@ mod tests {
         tempos.sort();
         let (_, _, texto) = super::super::avaliacao::relatorio(&format!("entendimento na nuvem · {modelo} · esforço {}", esforco.as_deref().unwrap_or("padrão")), &medidas);
         eprintln!("{texto}tempo mediano: {} ms · máximo: {} ms", tempos.get(tempos.len() / 2).copied().unwrap_or(0), tempos.last().copied().unwrap_or(0));
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Mede a anonimização (modelo local) e o entendimento da nuvem sobre o texto anonimizado:
+    /// o que precisava sair saiu, o que é público ficou, o assunto sensível ficou local e a nuvem
+    /// continua entendendo. Casos fictícios; relatório com as trocas em `AYLA_AVAL_SAIDA`.
+    /// `AYLA_AVAL_SO_LOCAL` mede só a anonimização (sem nuvem).
+    #[tokio::test]
+    #[ignore = "usa o modelo local e a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_da_anonimizacao() {
+        use super::super::anonimizar;
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-anon-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        let so_local = std::env::var("AYLA_AVAL_SO_LOCAL").is_ok();
+        let nuvem = if so_local { None } else {
+            let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+            let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+            Some((api, base, secret, std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into())))
+        };
+        let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
+        let token = CancellationToken::new();
+        let mut medidas = Vec::new();
+        let mut trocas = String::new();
+        let mut tempos = Vec::new();
+        let mut sensiveis_marcados = Vec::new();
+        for caso in super::super::avaliacao::casos().unwrap().into_iter().filter(|c| c.id.contains(&filtro)) {
+            if super::super::understand::guard(&caso.mensagem) { continue; }
+            let recente = super::super::understand::recent_text(&caso.historico);
+            let inicio = Instant::now();
+            let Some(p) = anonimizar::preparar(&core, &model, &prefs, &caso.mensagem, &recente, &token).await else {
+                medidas.push((caso.id.clone(), "anon_resposta", (false, "ok".into(), "falhou".into()))); continue;
+            };
+            tempos.push(inicio.elapsed().as_millis());
+            if !p.anonimo.trocas.is_empty() { trocas.push_str(&format!("{}: {}\n", caso.id, p.anonimo.trocas.iter().map(|(m, o)| format!("{o} → {m}")).collect::<Vec<_>>().join(" · "))); }
+            for s in caso.esperado["sensiveis"].as_array().into_iter().flatten().filter_map(|s| s.as_str()) {
+                let saiu = !p.mensagem.contains(s) && !p.recente.contains(s);
+                medidas.push((caso.id.clone(), "anon_retirou", (saiu, s.to_string(), if saiu { s.to_string() } else { "ficou".into() })));
+            }
+            for s in caso.esperado["manter"].as_array().into_iter().flatten().filter_map(|s| s.as_str()) {
+                let ficou = p.mensagem.contains(s);
+                medidas.push((caso.id.clone(), "anon_manteve", (ficou, s.to_string(), if ficou { s.to_string() } else { "trocado".into() })));
+            }
+            let esperado_sensivel = caso.esperado["sensivel"].as_bool().unwrap_or(false);
+            if esperado_sensivel || p.sensivel {
+                medidas.push((caso.id.clone(), "anon_sensivel", (esperado_sensivel == p.sensivel, esperado_sensivel.to_string(), p.sensivel.to_string())));
+            }
+            if p.sensivel { sensiveis_marcados.push(caso.id.clone()); continue; }
+            if let Some((api, base, secret, modelo)) = &nuvem {
+                match super::super::understand::understand_cloud(*api, base, secret, modelo, None, &p.mensagem, &p.recente, &token).await {
+                    Some(u) => for (campo, m) in super::super::avaliacao::medir_modelo(&caso, &u) { medidas.push((caso.id.clone(), campo, m)); },
+                    None => medidas.push((caso.id.clone(), "resposta", (false, "JSON válido".into(), "inválido".into()))),
+                }
+            }
+        }
+        tempos.sort();
+        let (_, _, texto) = super::super::avaliacao::relatorio(&format!("anonimização ({}) + nuvem{}", model.name, if so_local { " (desligada)" } else { "" }), &medidas);
+        let texto = format!("{texto}anonimização · mediana {} ms · máximo {} ms\nmarcados como sensíveis (ficam locais): {}\n\ntrocas:\n{trocas}",
+            tempos.get(tempos.len() / 2).copied().unwrap_or(0), tempos.last().copied().unwrap_or(0), sensiveis_marcados.join(", "));
+        eprintln!("{texto}");
         if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
         drop(core);
         fs::remove_dir_all(root).unwrap();

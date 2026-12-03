@@ -137,7 +137,18 @@ pub async fn automatic_route(state: &super::services::Core, prefs: &super::prefe
     let Ok(models) = state.models() else { return AutoRoute::Ask };
     let Ok(model) = super::models::choose(&models, super::models::Capability::Text, state.budget(prefs), prefs.context_tokens, None)
         else { return AutoRoute::Ask };
-    let Some(found) = understand(state, &model, prefs, json!(message), recent, cancel).await else { return AutoRoute::Ask };
+    // Entendimento pela nuvem (decisão de 03/12/2026): o pedido e a conversa recente vão
+    // anonimizados no computador; assunto sensível ou pedido para ficar local não sai daqui.
+    // Sem nuvem, sem resposta dela ou com falha, o modelo local entende (reserva e modo offline).
+    let pela_nuvem = match entender_na_nuvem(state, prefs, &model, message, recent, cancel).await {
+        Nuvem::Entendeu(u) => Some(u),
+        Nuvem::Sensivel => return AutoRoute::Local,
+        Nuvem::Indisponivel => None,
+    };
+    let found = match pela_nuvem {
+        Some(u) => u,
+        None => { let Some(u) = understand(state, &model, prefs, json!(message), recent, cancel).await else { return AutoRoute::Ask }; u }
+    };
     // A agenda é dado da Athena: fica neste computador em qualquer modo. Pedidos ao computador
     // (Hand) também. Designs são montados pelo
     // modelo local e guardados na Iris.
@@ -154,6 +165,36 @@ pub async fn automatic_route(state: &super::services::Core, prefs: &super::prefe
     } };
     if let Ok(mut kept) = state.understood.lock() { *kept = Some((message.to_string(), found)); }
     route
+}
+
+pub enum Nuvem { Entendeu(super::understand::Understanding), Sensivel, Indisponivel }
+
+/// Pedido para não usar a internet ou a nuvem, ou marcado como privado: nem o entendimento sai.
+pub fn pede_local(message: &str) -> bool {
+    let text = words(message);
+    [" sem internet ", " sem usar internet ", " sem usar a internet ", " sem usar nuvem ", " sem usar a web ", " sem pesquisar ", " sem nuvem ", " sem usar a nuvem ",
+     " nao use a nuvem ", " nao usa a nuvem ", " nao manda pra nuvem ", " nao mande pra nuvem ", " offline ", " somente local ",
+     " so local ", " so no computador ", " confidencial ", " privado "]
+        .iter().any(|t| text.contains(t))
+}
+
+/// Entende o pedido na nuvem conectada, anonimizado no computador.
+pub async fn entender_na_nuvem(state: &super::services::Core, prefs: &super::preferences::Preferences, model: &super::models::Model,
+    message: &str, recent: &str, cancel: &tokio_util::sync::CancellationToken) -> Nuvem {
+    use super::policy::UsageMode;
+    if prefs.usage_mode == UsageMode::LocalOnly || prefs.cloud_platform().is_none() { return Nuvem::Indisponivel; }
+    if pede_local(message) { return Nuvem::Sensivel; }
+    let Some(preparado) = super::anonimizar::preparar(state, model, prefs, message, recent, cancel).await else { return Nuvem::Indisponivel };
+    if preparado.sensivel { return Nuvem::Sensivel; }
+    let Some((api, base, secret, modelo)) = state.nuvem_do_entendimento(prefs).await else { return Nuvem::Indisponivel };
+    match super::understand::understand_cloud(api, &base, &secret, &modelo, None, &preparado.mensagem, &preparado.recente, cancel).await {
+        Some(mut u) => {
+            // As palavras-chave servem para buscar nas notas, neste computador: com os dados de volta.
+            u.keywords = u.keywords.iter().map(|k| preparado.anonimo.restaurar(k)).collect();
+            Nuvem::Entendeu(u)
+        }
+        None => Nuvem::Indisponivel,
+    }
 }
 
 /// Escolha feita pela pessoa depois da pergunta. O que é sempre local continua local.
@@ -329,6 +370,14 @@ fn video_url(url: &reqwest::Url) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pedido_para_ficar_local_nem_vai_para_o_entendimento_na_nuvem() {
+        assert!(pede_local("sem usar internet, me explica recursão"));
+        assert!(pede_local("isso é confidencial: o projeto novo da empresa"));
+        assert!(!pede_local("monta uma mensagem pro grupo de natal"));
+        assert!(!pede_local("quero aula particular de violão"));
+    }
+
     use super::*;
     use serde_json::json;
 

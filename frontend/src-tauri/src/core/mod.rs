@@ -9,6 +9,7 @@ pub mod athena_lock;
 pub mod cloud;
 pub mod external;
 pub mod files;
+pub mod anonimizar;
 pub mod estilo;
 pub mod ferramentas;
 pub mod whatsapp;
