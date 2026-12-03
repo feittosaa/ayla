@@ -125,6 +125,38 @@ fn luminance(hex: &str) -> f64 {
     0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2)
 }
 
+/// Problemas de um layout cru do modelo (antes das correções): pares de textos sobrepostos, textos
+/// saindo da página e textos com contraste baixo contra o fundo (razão < 3, sem forma atrás).
+/// Só para a avaliação: mede a qualidade de quem monta o layout.
+pub fn problemas(raw: &str, format: &Format) -> Option<(usize, usize, usize)> {
+    let v: Value = serde_json::from_str(raw.get(raw.find('{')?..=raw.rfind('}')?)?).ok()?;
+    let (w, h) = (format.width as f64, format.height as f64);
+    let fundo = color(&v["fundo"]["cor"]).unwrap_or_else(|| "#ffffff".into());
+    let gradiente = color(&v["fundo"]["cor2"]).is_some();
+    let caixas: Vec<(f64, f64, f64, f64, String)> = v["textos"].as_array()?.iter().filter_map(|t| {
+        let (x, y, largura, tamanho) = (t["x"].as_f64()?, t["y"].as_f64()?, t["largura"].as_f64()?.max(1.0), t["tamanho"].as_f64()?);
+        let letras = t["texto"].as_str()?.chars().count() as f64;
+        let linhas = (letras * tamanho * 0.55 / largura).ceil().max(1.0);
+        Some((x, y, largura, tamanho * 1.2 * linhas, color(&t["cor"]).unwrap_or_else(|| "#000000".into())))
+    }).collect();
+    let mut sobrepostos = 0;
+    for i in 0..caixas.len() { for j in i + 1..caixas.len() {
+        let (a, b) = (&caixas[i], &caixas[j]);
+        let dx = (a.0 + a.2).min(b.0 + b.2) - a.0.max(b.0);
+        let dy = (a.1 + a.3).min(b.1 + b.3) - a.1.max(b.1);
+        if dx > 4.0 && dy > 4.0 { sobrepostos += 1; }
+    } }
+    let fora = caixas.iter().filter(|c| c.0 < 0.0 || c.1 < 0.0 || c.0 + c.2 > w + 2.0 || c.1 + c.3 > h + 2.0).count();
+    let formas: Vec<(f64, f64, f64, f64)> = v["formas"].as_array().into_iter().flatten()
+        .filter_map(|f| Some((f["x"].as_f64()?, f["y"].as_f64()?, f["largura"].as_f64()?, f["altura"].as_f64()?))).collect();
+    let razao = |a: &str, b: &str| { let (la, lb) = (luminance(a) + 0.05, luminance(b) + 0.05); la.max(lb) / la.min(lb) };
+    let contraste = if gradiente { 0 } else { caixas.iter().filter(|c| {
+        let atras = formas.iter().any(|f| f.0 <= c.0 + 2.0 && f.1 <= c.1 + 2.0 && f.0 + f.2 >= c.0 + c.2 - 2.0 && f.1 + f.3 >= c.1 + c.3 * 0.5);
+        !atras && razao(&c.4, &fundo) < 3.0
+    }).count() };
+    Some((sobrepostos, fora, contraste))
+}
+
 /// Elemento conferido. Ícones e fotos ainda por resolver (o ícone pelo nome, a foto pelo número).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Element {

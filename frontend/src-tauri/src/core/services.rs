@@ -5652,9 +5652,28 @@ async fn create_designs(state: &Core, prefs: &Preferences, request: &ChatRequest
         if token.is_cancelled() { return Err("Tarefa interrompida".into()); }
         let label = if brief.count > 1 { format!("Montando a opção {} de {}…", index + 1, brief.count) } else { "Montando o design…".into() };
         let _ = events.send(json!({"type":"status","text":label}));
-        let raw = state.runtime.complete_json_sized(&model, prefs, ai::layout_request(&brief, &fonts, photos.len(), index, &previous),
-            ai::layout_schema(&fonts, photos.len()), 3000, if brief.count > 1 { 0.8 } else { 0.5 }, token).await;
-        let Some(layout) = raw.ok().and_then(|r| ai::parse_layout(&r, brief.format, &fonts, photos.len())) else { failed += 1; continue };
+        let pedido = ai::layout_request(&brief, &fonts, photos.len(), index, &previous);
+        // Layout pela nuvem quando o design não tem dado pessoal e o Automático já usou a nuvem para
+        // este pedido; o resumo (sem dado pessoal) é o que vai. Falhou: o modelo local monta.
+        let pela_nuvem = if !brief.personal && intencao_entendida(state, &request.message).is_some() {
+            match state.nuvem_do_entendimento(prefs).await {
+                Some((api, base, secret, modelo)) => {
+                    let sistema = format!("{} Responda somente o objeto JSON.", pedido[0]["content"].as_str().unwrap_or_default());
+                    match cloud::chat_request(api, &base, &secret, &modelo, None, &sistema, &[], pedido[1]["content"].as_str().unwrap_or_default()) {
+                        Ok(p) => cloud::stream(p, api, token, |_| {}).await.ok().and_then(|r| { let (a, b) = (r.find('{')?, r.rfind('}')?); ai::parse_layout(&r[a..=b], brief.format, &fonts, photos.len()) }),
+                        Err(_) => None,
+                    }
+                }
+                None => None,
+            }
+        } else { None };
+        if index == 0 && pela_nuvem.is_some() { let _ = events.send(json!({"type":"routing","text":"Layout montado na nuvem (só o resumo do design, sem dado pessoal) · salvo neste computador"})); }
+        let layout = match pela_nuvem {
+            Some(l) => Some(l),
+            None => state.runtime.complete_json_sized(&model, prefs, pedido, ai::layout_schema(&fonts, photos.len()), 3000, if brief.count > 1 { 0.8 } else { 0.5 }, token).await
+                .ok().and_then(|r| ai::parse_layout(&r, brief.format, &fonts, photos.len())),
+        };
+        let Some(layout) = layout else { failed += 1; continue };
         previous.push(ai::summary(&layout, index));
         let draft = ai::draft(brief.format, &layout, |name| design::icons(&pack, name, 0, 1)["items"][0]["svg"].as_str().map(str::to_string), &photos);
         let name = if brief.count > 1 { format!("{} · opção {}", brief.name, index + 1) } else { brief.name.clone() };
@@ -8505,6 +8524,55 @@ mod tests {
         let (_, _, texto) = avaliacao::relatorio(&format!("ações · local {} · nuvem {modelo_nuvem}", model.name), &medidas);
         eprintln!("{texto}");
         if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, format!("{texto}\n{detalhes}")).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Compara layouts de design do modelo local e da nuvem (mesmo resumo, feito pelo local):
+    /// textos sobrepostos, fora da página e com contraste baixo, no JSON cru. Pedidos fictícios.
+    #[tokio::test]
+    #[ignore = "usa o modelo local e a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_dos_designs() {
+        use super::super::design_ai as ai;
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-design-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+        let modelo_nuvem = std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into());
+        let fonts: Vec<String> = ai::SYSTEM_FONTS.iter().map(|f| f.to_string()).collect();
+        let token = CancellationToken::new();
+        let pedidos = ["faz um post de divulgação pra live de sexta as 20h sobre jogos indie", "cria um story de promoção de 30% na loja de camisetas Vibe", "monta um cartaz de feira de adoção de animais no sábado das 9h às 14h na praça central",
+            "faz uma thumbnail pro meu video de review do zen browser", "cria um convite de noite de jogos de tabuleiro, sexta 19h", "faz um post com a frase: o café de hoje é o código de amanhã",
+            "monta um wallpaper minimalista roxo com a palavra foco", "cria um cardapio de lanchonete com 4 lanches e preços"];
+        let mut totais = [(0usize, 0usize, 0usize, 0usize, 0usize); 2];
+        let mut linhas = String::new();
+        for pedido in pedidos {
+            let Ok(raw) = core.runtime.complete_json_sized(&model, &prefs, ai::brief_request(pedido, ""), ai::brief_schema(), 900, 0.2, &token).await else { continue };
+            let Some(brief) = ai::parse_brief(&raw) else { linhas.push_str(&format!("{pedido}: resumo inválido\n")); continue };
+            let req = ai::layout_request(&brief, &fonts, 0, 0, &[]);
+            let local = core.runtime.complete_json_sized(&model, &prefs, req.clone(), ai::layout_schema(&fonts, 0), 3000, 0.5, &token).await.ok();
+            let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+            let sistema = format!("{} Responda somente o objeto JSON.", req[0]["content"].as_str().unwrap());
+            let nuvem = match cloud::chat_request(api, &base, &secret, &modelo_nuvem, None, &sistema, &[], req[1]["content"].as_str().unwrap()) { Ok(p) => cloud::stream(p, api, &token, |_| {}).await.ok(), Err(_) => None };
+            for (i, raw) in [local, nuvem].into_iter().enumerate() {
+                let valido = raw.as_deref().and_then(|r| { let (a, b) = (r.find('{')?, r.rfind('}')?); ai::parse_layout(&r[a..=b], brief.format, &fonts, 0) }).is_some();
+                let p = raw.as_deref().and_then(|r| ai::problemas(r, brief.format));
+                let t = &mut totais[i];
+                t.0 += 1; if valido { t.1 += 1; }
+                if let Some((s, f, c)) = p { t.2 += s; t.3 += f; t.4 += c; }
+                linhas.push_str(&format!("{} · {}: válido {valido}, (sobrepostos, fora, contraste) {:?}\n", if i == 0 { "local" } else { "nuvem" }, pedido, p));
+            }
+        }
+        let texto = format!("designs · local {} · nuvem {modelo_nuvem}\nlocal: {}/{} válidos, {} sobrepostos, {} fora, {} contraste baixo\nnuvem: {}/{} válidos, {} sobrepostos, {} fora, {} contraste baixo\n\n{linhas}",
+            model.name, totais[0].1, totais[0].0, totais[0].2, totais[0].3, totais[0].4, totais[1].1, totais[1].0, totais[1].2, totais[1].3, totais[1].4);
+        eprintln!("{texto}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }
