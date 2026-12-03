@@ -141,10 +141,13 @@ pub async fn automatic_route(state: &super::services::Core, prefs: &super::prefe
     // A agenda é dado da Athena: fica neste computador em qualquer modo. Pedidos ao computador
     // (Hand) também. Designs são montados pelo
     // modelo local e guardados na Iris.
+    // O conteúdo vem deste computador (ferramentas, como as abas do navegador): a nuvem escreve
+    // com os itens enviados, sem pesquisa na web (que descartava links que ela não conferiu).
+    // Links colados no pedido não forçam pesquisa: o entendimento marca pesquisa_publica quando
+    // é para ler a página, e não quando são dados para usar ("inclui esses 2 links").
     let route = if found.offline || found.agenda || found.design || found.computador { AutoRoute::Local } else { match found.privacy {
+        Privacy::Search if found.ferramentas => AutoRoute::Cloud,
         Privacy::Search => AutoRoute::Search,
-        // Pedido público com link: só a pesquisa na web abre a página.
-        Privacy::Public if has_link(message) => AutoRoute::Search,
         Privacy::Public => AutoRoute::Cloud,
         Privacy::Local => AutoRoute::Local,
         Privacy::Doubt => AutoRoute::Ask,
@@ -190,9 +193,10 @@ pub async fn automatic_check(state: tauri::State<'_, super::services::Core>, mes
     // O classificador usa o modelo local: espera a vez como as respostas.
     let _gate = state.take_gate(&token, || {}).await?;
     let route = automatic_route(&state, &prefs, &message, &super::services::conversa_recente(&state, conversation.as_deref(), edit_of, regenerate), &token).await;
-    let search = route == AutoRoute::Search || suggests_web_search(&message);
     // O pedido usa notas da Athena: elas só vão junto se estiverem tranquilas e a pessoa aceitar.
     let plan = state.understood.lock().ok().and_then(|kept| kept.clone()).filter(|(m, _)| *m == message).map(|(_, plan)| plan);
+    // Com o entendimento, a pesquisa é a decisão dele; sem, as palavras do pedido sugerem.
+    let search = route == AutoRoute::Search || (plan.is_none() && suggests_web_search(&message));
     // Pedido ao computador (Hand): sem notas junto, neste computador.
     if plan.as_ref().is_some_and(|p| p.computador) { return Ok(json!({"route": "local", "search": false})); }
     if let Some(plan) = plan {

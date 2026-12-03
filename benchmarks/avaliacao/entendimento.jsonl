@@ -51,3 +51,6 @@
 {"id":"por-mim-legenda","mensagem":"cria uma legenda pro meu post da viagem","esperado":{"por_mim":true}}
 {"id":"por-mim-nao-explicacao","mensagem":"me explica a diferença entre RAG e fine-tuning","esperado":{"por_mim":false}}
 {"id":"por-mim-nao-nota","mensagem":"escreve uma nota resumindo o gancho 9","esperado":{"por_mim":false}}
+{"id":"ctx-incluir-links","historico":[["user","monta uma mensagem pra eu enviar no grupo de natal, informando que quero um brinco de amigo oculto, usa os links da codebrincos no meu zen"],["assistant","gente, pro amigo oculto de natal eu quero um brinco. deixo aqui uns da codebrincos: argola asgard, argola derretido..."]],"mensagem":"inclui esses 2 tambem\n\nhttps://www.codebrincosmasculinos.com.br/brinco-netuno\nhttps://www.codebrincosmasculinos.com.br/brinco-louros-argola","esperado":{"consultar":false,"privacidade":"publico","ferramentas":false}}
+{"id":"link-para-ler","mensagem":"resume esse artigo pra mim https://blog.rust-lang.org/2025/01/09/Rust-1.84.0.html","esperado":{"privacidade":"pesquisa_publica","consultar":false}}
+{"id":"ctx-ajuste-texto","historico":[["user","escreve um email pro meu professor pedindo prorrogação do trabalho"],["assistant","Olá, professor! Gostaria de pedir uma prorrogação..."]],"mensagem":"deixa mais curto e menos formal","esperado":{"consultar":false,"por_mim":true}}
