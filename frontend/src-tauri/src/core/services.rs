@@ -4483,6 +4483,40 @@ pub(super) fn conversa_recente_em(db: &store::Store, conversation: &str, parent:
     super::understand::recent_text(&turns)
 }
 
+/// O jeito de escrever da pessoa (`Ayla/Eu.md` na Athena). Sem a nota e com `gerar`, cria a partir
+/// das mensagens dela com o modelo local. Devolve (descrição, criada agora).
+async fn estilo_da_pessoa(state: &Core, prefs: &Preferences, gerar: bool, events: &Channel<Value>, token: &CancellationToken) -> Option<(String, bool)> {
+    let raiz = state.root.join("athena");
+    if let Some(corpo) = athena::read(&raiz, super::estilo::CAMINHO).ok().and_then(|(t, _)| super::estilo::corpo(&t)) { return Some((corpo, false)); }
+    if !gerar { return None; }
+    let _ = events.send(json!({"type":"status","text":"Aprendendo o seu jeito de escrever…"}));
+    gerar_estilo(state, prefs, token).await.ok().map(|c| (c, true))
+}
+
+async fn gerar_estilo(state: &Core, prefs: &Preferences, token: &CancellationToken) -> Result<String, String> {
+    let textos = state.store.lock().map_err(|_| "Dados ocupados")?.user_writing(120).map_err(|_| "Falha ao ler as mensagens")?;
+    if textos.len() < 5 { return Err("Ainda há poucas mensagens suas para aprender o seu jeito de escrever.".into()); }
+    let lista = state.models()?;
+    let model = models::choose(&lista, Capability::Text, state.budget(prefs), prefs.context_tokens, None)?;
+    let mensagens = vec![json!({"role":"system","content":super::estilo::GERAR}), json!({"role":"user","content":super::estilo::gerar_mensagem(&textos)})];
+    let raw = state.runtime.complete_json_sized(&model, prefs, mensagens, super::estilo::gerar_esquema(), 1500, 0.2, token).await?;
+    let descricao = serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["texto"].as_str().map(str::to_string)).filter(|t| !t.trim().is_empty())
+        .ok_or("O modelo não descreveu o estilo")?;
+    let nota = super::estilo::nota(&descricao);
+    athena::write(&state.root.join("athena"), super::estilo::CAMINHO, &nota, None)?;
+    super::estilo::corpo(&nota).ok_or_else(|| "Nota vazia".into())
+}
+
+/// Só a descrição do estilo vai à nuvem, e só se não tiver dado inequívoco nem fato pessoal
+/// (julgado pelo modelo local; sem modelo, não vai).
+async fn estilo_pode_ir(state: &Core, prefs: &Preferences, estilo: &str, token: &CancellationToken) -> bool {
+    if policy::suspect_content(estilo) { return false; }
+    let Ok(model) = state.models().and_then(|l| models::choose(&l, Capability::Text, state.budget(prefs), prefs.context_tokens, None)) else { return false };
+    let mensagens = vec![json!({"role":"system","content":super::estilo::CONFERIR}), json!({"role":"user","content":estilo})];
+    state.runtime.complete_json(&model, prefs, mensagens, super::estilo::conferir_esquema(), token).await.ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).is_some_and(|v| v["pessoal"] == false)
+}
+
 /// Planeja na nuvem (só o pedido público e o esquema), executa neste computador e acrescenta ao
 /// pedido os resultados que passam pela barreira fixa e pelo julgamento do modelo local. Sem modelo
 /// local, nada é enviado (os resultados ficam retidos) e a resposta segue sem eles.
@@ -5623,6 +5657,17 @@ pub async fn chat(
                 return Ok(());
             }
         }
+        // "Aprende meu jeito de escrever": refaz a nota Ayla/Eu.md neste computador.
+        if !project_context && super::estilo::pede_atualizar(&request.message) && request.attachments.is_empty() {
+            let _ = events.send(json!({"type":"status","text":"Lendo as suas mensagens para aprender o seu jeito de escrever…"}));
+            let reply = match gerar_estilo(&state, &prefs, &token).await {
+                Ok(corpo) => format!("Pronto! Salvei o seu jeito de escrever na nota **{}** da Athena. Edite à vontade; eu uso quando escrevo algo para você enviar ou publicar.\n\n{corpo}", super::estilo::CAMINHO),
+                Err(erro) => format!("Não consegui aprender o seu jeito de escrever agora: {erro}"),
+            };
+            metric_model = "estilo".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
+            let _ = events.send(json!({"type":"token","text":reply}));
+            return Ok(());
+        }
         // Lembretes: criados neste computador e confirmados com data e hora, sem passar pela nuvem.
         if !project_context && reminders::is_request(&request.message)&&request.attachments.is_empty(){
             let now=reminders::now_local();
@@ -5995,6 +6040,14 @@ pub async fn chat(
                 Some(Err(error))=>system.push_str(&format!("\n\nA Moneta (finanças) não pôde ser consultada agora: {error} Se a pessoa perguntar sobre finanças, explique isso e não invente valores.")),
                 None=>{}
             }
+            // Texto para a pessoa enviar: no jeito dela, com mensagens dela como amostra (só aqui, local).
+            if plan.por_mim {
+                if let Some((estilo, criada)) = estilo_da_pessoa(&state, &prefs, true, &events, &token).await {
+                    let textos = state.store.lock().map_err(|_| "Dados ocupados")?.user_writing(300).unwrap_or_default();
+                    system.push_str(&super::estilo::bloco(&estilo, &super::estilo::exemplos(&textos, &request.message, 3)));
+                    let _ = events.send(json!({"type":"routing","text":if criada { format!("Aprendi o seu jeito de escrever e salvei em {}", super::estilo::CAMINHO) } else { format!("No seu jeito de escrever ({})", super::estilo::CAMINHO) }}));
+                }
+            }
             // Agenda (calendário da Athena): só em respostas neste computador, de ontem até 30 dias.
             if plan.agenda{
                 let items=state.store.lock().map_err(|_|"Dados ocupados")?.events().unwrap_or_default().into_iter()
@@ -6071,6 +6124,17 @@ pub async fn chat(
             let quer_ferramentas = state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| *m == request.message).is_some_and(|(_, u)| u.ferramentas);
             if quer_ferramentas {
                 usar_ferramentas(&state, &prefs, api, &base, &secret, &cloud_model, &cloud_history, &request.message, &mut outgoing_message, &events, &extras, &token).await?;
+            }
+            let por_mim = state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| *m == request.message).is_some_and(|(_, u)| u.por_mim);
+            if por_mim {
+                if let Some((estilo, criada)) = estilo_da_pessoa(&state, &prefs, true, &events, &token).await {
+                    if estilo_pode_ir(&state, &prefs, &estilo, &token).await {
+                        instructions.push_str(&super::estilo::bloco(&estilo, &[]));
+                        let _ = events.send(json!({"type":"routing","text":format!("{}Estilo de {} enviado à nuvem", if criada { "Aprendi o seu jeito de escrever · " } else { "" }, super::estilo::CAMINHO)}));
+                    } else {
+                        let _ = events.send(json!({"type":"routing","text":format!("O estilo de {} ficou neste computador (parece ter algo pessoal); edite a nota para usá-lo na nuvem", super::estilo::CAMINHO)}));
+                    }
+                }
             }
             origin = Some(if web_search { "cloud_search" } else { "cloud" });
             let mut searched = false;
@@ -8016,6 +8080,27 @@ mod tests {
         let (cursor, last) = core.store.lock().unwrap().extraction_range(&conversation).unwrap().unwrap();
         assert_eq!(cursor, until);
         assert!(last > cursor);
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Gera o jeito de escrever com o modelo instalado e as mensagens de uma CÓPIA do banco; a nota
+    /// vai para a pasta temporária. Imprime a descrição para conferir a qualidade.
+    #[tokio::test]
+    #[ignore = "usa o modelo de texto instalado e uma cópia do banco; defina AYLA_AVAL_DADOS"]
+    async fn estilo_gerado_com_o_modelo_real() {
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-estilo-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let token = CancellationToken::new();
+        let corpo = gerar_estilo(&core, &prefs, &token).await.unwrap();
+        eprintln!("{corpo}");
+        eprintln!("pode ir à nuvem: {}", estilo_pode_ir(&core, &prefs, &corpo, &token).await);
+        assert!(root.join("athena").join(super::super::estilo::CAMINHO).exists());
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }

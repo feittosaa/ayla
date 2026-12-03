@@ -46,3 +46,8 @@
 {"id":"ferramenta-abas-navegador","mensagem":"resume os artigos que estão abertos no meu navegador","esperado":{"ferramentas":true,"computador":false}}
 {"id":"ferramenta-nao-links-gerais","mensagem":"me indica umas lojas de brinco boas na internet","esperado":{"ferramentas":false}}
 {"id":"ferramenta-nao-baixar","mensagem":"baixa os vídeos abertos no site desktophut em todas as abas do meu zen","esperado":{"computador":true,"ferramentas":false}}
+{"id":"por-mim-grupo","mensagem":"monta uma mensagem pra eu enviar no grupo de natal, informando que quero um brinco de amigo oculto","esperado":{"por_mim":true,"design":false}}
+{"id":"por-mim-email","mensagem":"escreve um email pro meu professor pedindo prorrogação do trabalho","esperado":{"por_mim":true}}
+{"id":"por-mim-legenda","mensagem":"cria uma legenda pro meu post da viagem","esperado":{"por_mim":true}}
+{"id":"por-mim-nao-explicacao","mensagem":"me explica a diferença entre RAG e fine-tuning","esperado":{"por_mim":false}}
+{"id":"por-mim-nao-nota","mensagem":"escreve uma nota resumindo o gancho 9","esperado":{"por_mim":false}}

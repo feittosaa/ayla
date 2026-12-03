@@ -1255,6 +1255,12 @@ impl Store {
             .map(Some)
             .or_else(|e| if matches!(e, rusqlite::Error::QueryReturnedNoRows) { Ok(None) } else { Err(e) })
     }
+    /// Textos que a pessoa escreveu (mensagens dela, mais recentes primeiro), para aprender o jeito
+    /// de escrever. Fora: pedidos privados (extensões) e textos muito curtos ou longos (colagens).
+    pub fn user_writing(&self, limit: usize) -> rusqlite::Result<Vec<String>> {
+        self.conn.prepare("SELECT content FROM messages WHERE role='user' AND (origin IS NULL OR origin<>'privado') AND length(content) BETWEEN 15 AND 800 ORDER BY id DESC LIMIT ?1")?
+            .query_map(params![limit as i64], |r| r.get(0))?.collect()
+    }
     pub fn turns_between(&self, conversation: &str, after: i64, until: i64, limit: usize) -> rusqlite::Result<Vec<Turn>> {
         let mut turns: Vec<Turn> = self.conn
             // Trocas privadas (pergunta e resposta de uma extensão local) não viram memória.

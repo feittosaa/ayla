@@ -27,6 +27,7 @@ pub fn private_or_local(message: &str) -> bool {
     let any = |terms: &[&str]| terms.iter().any(|term| text.contains(term));
     policy::suspect_content(message) || organs::finance_question(message) || super::fichas::pedido(message)
         || athena::note_request(message) || reminders::is_request(message) || super::rotinas::pedido(message)
+        || super::estilo::pede_atualizar(message)
         || iris::comparison_question(message)
         || any(&[" que criei ", " eu criei ", " que escrevi ", " que conversamos ", " nas notas ",
             " no cofre ", " na pasta ", " no projeto ", " athena ", " iris ", " obsidian ",
