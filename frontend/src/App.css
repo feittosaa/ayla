@@ -1023,6 +1023,14 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 .design-swatches.big { grid-template-columns: repeat(4, 1fr); }
 .app-shell .design-swatches button { height: 30px; min-height: 0; padding: 0; border: 1px solid var(--ayla-border); border-radius: calc(6px * var(--ayla-round, 1)); }
 .design-swatches.big button { height: 44px; }
+/* Cores recentes e conta-gotas. */
+.design-color-tools { display: flex; flex-direction: column; gap: 6px; }
+.app-shell .design-color-tools > .ghost-button { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 13px; }
+.app-shell .design-color-tools > .ghost-button.active { border-color: var(--ayla-accent); color: var(--ayla-accent); }
+.app-shell .design-swatches.recent button { height: 22px; }
+.design-dropper { position: absolute; inset: 0; z-index: 4; cursor: crosshair; }
+.design-dropper-preview { position: absolute; width: 34px; height: 34px; margin: -46px 0 0 10px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 2px 8px #0006; pointer-events: none; }
+.design-dropper-preview small { position: absolute; top: 38px; left: 50%; transform: translateX(-50%); padding: 1px 5px; border-radius: 4px; background: #000c; color: #fff; font-size: 11px; white-space: nowrap; }
 .design-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ayla-text-soft); }
 .app-shell .design-field input[type=color] { width: 100%; height: 32px; padding: 2px; }
 .app-shell .design-field input[type=number], .app-shell .design-field select { width: 100%; }

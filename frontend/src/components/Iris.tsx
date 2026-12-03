@@ -14,7 +14,7 @@ import IrisEditor, { type EditResult } from './IrisEditor';
 import IrisDesigns from './IrisDesigns';
 import IrisFicha from './IrisFicha';
 import IrisBatch, { type PickedFolder } from './IrisBatch';
-import { OPEN_DESIGN_EVENT, hasPendingDesign } from '../services/Design';
+import { OPEN_DESIGN_EVENT, hasPendingDesign, openDocumentInDesign } from '../services/Design';
 
 type Kind = 'image' | 'video' | 'pdf';
 type Source = 'athena' | 'chat' | 'gerada' | 'arquivos' | 'computer';
@@ -75,6 +75,11 @@ const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString('pt
 
 /** Ampliar: quadrado com setas para fora. */
 const UpscaleIcon = () => <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" /><path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6" /></svg>;
+
+/** Editor de design: pincel. */
+const DesignIcon = () => <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m18.4 3.6 2 2a1.4 1.4 0 0 1 0 2L11 17l-4-4 9.4-9.4a1.4 1.4 0 0 1 2 0Z" /><path d="M7 13c-2.2 0-4 1.8-4 4 0 1.6-.6 2.6-1 3 3.5.4 8-.5 8-4" /></svg>;
+/** Arquivos que abrem no editor de design (o modo "Editar um arquivo"). */
+const designable = (item: Item) => (item.kind === 'image' || item.kind === 'pdf') && /\.(pdf|png|jpe?g|jfif|webp)$/i.test(item.name);
 
 /** Ficha de RPG: folha com linhas e um dado. */
 const FichaIcon = () => <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4" /><path d="M14 3v5h5M9 9h2M9 13h4" /><rect x="14" y="13" width="7" height="7" rx="1.5" /><path d="M16.5 15.5h.01M18.5 17.5h.01" /></svg>;
@@ -504,6 +509,20 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     if (result.replaced && result.root) void emit('notes-updated', { root: result.root });
     if (!result.replaced) setOpen(result.file ? `arquivo:${result.file}` : `${result.root}|${result.path}`);
   }
+  // Abrir no editor de design: o visualizador fecha e, ao fechar o editor, volta para o arquivo.
+  const backTo = useRef<{ key: string; outside?: string } | null>(null);
+  function openInDesign(item: Item) {
+    backTo.current = { key: item.key, outside: outside ? item.root ?? undefined : undefined };
+    closeViewer();
+    openDocumentInDesign({ file: item.file ?? null, root: item.file ? null : item.root ?? null, path: item.file ? null : item.path ?? null });
+  }
+  async function backFromDesign(problem?: string) {
+    const back = backTo.current; backTo.current = null;
+    setDesigning(false);
+    if (back?.outside) { try { await refreshOutside(back.outside, back.key); } catch (e) { setError(errorText(e)); } }
+    else { await load(); if (back) setOpen(back.key); }
+    if (problem) setError(problem);
+  }
   function closeViewer() {
     setEditing(false); setSheet(false);
     setUpscaling(false); setUpscaled('');
@@ -577,6 +596,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     'separator',
     { label: 'Renomear', icon: <CursorTextIcon size={15} />, onSelect: () => { setOpen(item.key); setRenaming(item.name.replace(/\.[^.]+$/, '')); } },
     ...(editable(item) ? [{ label: 'Editar', icon: <PencilIcon size={15} />, onSelect: () => { setOpen(item.key); setUpscaled(''); setUpscaling(false); setEditing(true); } }] : []),
+    ...(designable(item) ? [{ label: 'Abrir no editor de design', icon: <DesignIcon />, onSelect: () => openInDesign(item) }] : []),
     ...(item.kind === 'image' ? ['separator' as const, { label: 'Excluir imagem…', icon: <TrashIcon size={15} />, danger: true, confirm: `Mover “${item.name}” para a lixeira do sistema?`, confirmLabel: 'Mover para a lixeira',
       onSelect: () => void native('iris_trash_image', mediaOf(item)).then(load).catch(e => setError(errorText(e))) }] : []),
   ], `Opções de ${item.name}`);
@@ -684,7 +704,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
         {!designing && <button className="icon-button tip-end" data-tip="Atualizar" aria-label="Atualizar a lista" disabled={loading} onClick={load}><RefreshIcon size={17} /></button>}
       </header>
       {error && <p role="alert" className="app-error">{error} <button className="link-button" onClick={() => setError('')}>Fechar</button></p>}
-    {designing && <main className="iris-grid-area"><IrisDesigns active={active && designing} onCount={setDesignCount} onExported={() => void load()} /></main>}
+    {designing && <main className="iris-grid-area"><IrisDesigns active={active && designing} onCount={setDesignCount} onExported={() => void load()} onBack={problem => void backFromDesign(problem)} /></main>}
     <main className="iris-grid-area" ref={grid} hidden={designing} onPointerDown={startDrag} onClickCapture={event => { if (dragged.current) { event.preventDefault(); event.stopPropagation(); } }}>
       <div className="iris-controls">
       <button className={picking ? 'ghost-button iris-pick-toggle active' : 'ghost-button iris-pick-toggle'} aria-pressed={picking}
@@ -736,6 +756,8 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
           onClick={() => { setUpscaled(''); setUpscaling(v => !v); }}><UpscaleIcon /></button>}
         {(current.kind === 'video' || (current.kind === 'image' && !/\.gif$/i.test(current.name))) && <button className="icon-button" data-tip="Editar" aria-label="Editar"
           onClick={() => { setUpscaled(''); setUpscaling(false); setEditing(true); }}><PencilIcon size={17} /></button>}
+        {designable(current) && <button className="icon-button" data-tip="Abrir no editor de design" aria-label="Abrir no editor de design (pincéis, texto, formas)"
+          onClick={() => openInDesign(current)}><DesignIcon /></button>}
         {current.kind === 'pdf' && current.source === 'athena' && current.root && current.path && <button className="icon-button" data-tip="Ficha de RPG" aria-label="Ficha de RPG"
           onClick={() => { setUpscaled(''); setUpscaling(false); setSheet(true); }}><FichaIcon /></button>}
         {current.kind === 'image' && <button className="icon-button tip-end" data-tip="Excluir imagem" aria-label="Excluir imagem"

@@ -30,6 +30,10 @@ function storedSides() {
 }
 
 const swatches = ['#ffffff', '#f4efe6', '#111111', '#264653', '#2a9d8f', '#e9c46a', '#f4a261', '#e76f51', '#ff3d77', '#7c5cff', '#4cc9f0', '#80ed99'];
+const RECENT_KEY = 'ayla-design-cores-recentes';
+const RECENT_MAX = 12;
+/** Conta-gotas. */
+const DropperIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m14 7 3 3M5 16l9-9 1.6-1.6a2.1 2.1 0 0 1 3 3L17 10l-9 9H5v-3Z" /></svg>;
 const gradients: Fill[] = [
   { angle: 135, colors: ['#ff7a59', '#ff3d77'] }, { angle: 160, colors: ['#1b1446', '#5b2a86'] }, { angle: 120, colors: ['#0f2027', '#2c5364'] },
   { angle: 90, colors: ['#2a9d8f', '#264653'] }, { angle: 45, colors: ['#ffd60a', '#ffc300'] }, { angle: 135, colors: ['#a1c4fd', '#c2e9fb'] },
@@ -162,6 +166,94 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
   const scale = Math.max(0.05, zoom === 'fit' ? fit : zoom);
   const fitRef = useRef(fit);
   fitRef.current = fit;
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  // Zoom com âncora: o ponto da página sob o mouse (ou no meio da tela, pelos botões) fica no
+  // mesmo lugar depois do zoom, para aproximar de qualquer canto da página.
+  const zoomAnchor = useRef<{ x: number; y: number; clientX: number; clientY: number } | null>(null);
+  const anchorZoom = useCallback((clientX?: number, clientY?: number) => {
+    const area = host.current; const page = slotRefs.current[pageIndexRef.current] ?? pageBox.current;
+    if (!area || !page) return;
+    const view = area.getBoundingClientRect();
+    const cx = clientX ?? view.left + area.clientWidth / 2; const cy = clientY ?? view.top + area.clientHeight / 2;
+    const rect = page.getBoundingClientRect(); const k = scaleRef.current;
+    zoomAnchor.current = { x: (cx - rect.left) / k, y: (cy - rect.top) / k, clientX: cx, clientY: cy };
+  }, []);
+  const zoomTo = useCallback((next: number | 'fit', clientX?: number, clientY?: number) => {
+    if (next === 'fit') zoomAnchor.current = null; else anchorZoom(clientX, clientY);
+    setZoom(next);
+  }, [anchorZoom]);
+  // Cores usadas por último (as 12 mais recentes, guardadas entre aberturas). O seletor de cor
+  // dispara a cada movimento: só a cor em que a pessoa parou entra na lista.
+  const [recentColors, setRecentColors] = useState<string[]>(() => {
+    try { const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]') as unknown; return Array.isArray(v) ? v.filter((c): c is string => typeof c === 'string' && /^#[0-9a-f]{6}$/.test(c)).slice(0, RECENT_MAX) : []; }
+    catch { return []; }
+  });
+  const rememberTimer = useRef<number | undefined>(undefined);
+  const remember = useCallback((color: string) => {
+    const c = color.toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(c)) return;
+    window.clearTimeout(rememberTimer.current);
+    rememberTimer.current = window.setTimeout(() => setRecentColors(old => {
+      const next = [c, ...old.filter(x => x !== c)].slice(0, RECENT_MAX);
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      return next;
+    }), 500);
+  }, []);
+  useEffect(() => () => window.clearTimeout(rememberTimer.current), []);
+  // Conta-gotas: clicar na página pega a cor daquele ponto (elementos e o arquivo de fundo).
+  const [dropper, setDropper] = useState<{ use: (color: string) => void } | null>(null);
+  const [hovered, setHovered] = useState<{ color: string; x: number; y: number } | null>(null);
+  const backdropImage = useRef<{ url: string; image: HTMLImageElement } | null>(null);
+  useEffect(() => {
+    if (!dropper || !backdrop || backdropImage.current?.url === backdrop) return;
+    const image = new Image();
+    image.onload = () => { backdropImage.current = { url: backdrop, image }; };
+    image.src = backdrop;
+  }, [dropper, backdrop]);
+  useEffect(() => {
+    if (!dropper) { setHovered(null); return; }
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); setDropper(null); } };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [dropper]);
+  const sampleAt = useCallback((clientX: number, clientY: number) => {
+    const box = pageBox.current; const lower = canvasRef.current?.lowerCanvasEl;
+    if (!box || !lower) return null;
+    const rect = box.getBoundingClientRect();
+    const x = (clientX - rect.left) / rect.width; const y = (clientY - rect.top) / rect.height;
+    if (x < 0 || y < 0 || x >= 1 || y >= 1) return null;
+    const top = lower.getContext('2d')?.getImageData(Math.floor(x * lower.width), Math.floor(y * lower.height), 1, 1).data;
+    if (!top) return null;
+    let base = [255, 255, 255];
+    const back = backdropImage.current;
+    if (docMode && back && back.url === backdrop) {
+      const probe = document.createElement('canvas'); probe.width = 1; probe.height = 1;
+      const ctx = probe.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        ctx.drawImage(back.image, Math.floor(x * back.image.naturalWidth), Math.floor(y * back.image.naturalHeight), 1, 1, 0, 0, 1, 1);
+        const d = ctx.getImageData(0, 0, 1, 1).data; base = [d[0], d[1], d[2]];
+      }
+    }
+    const a = top[3] / 255;
+    return `#${[0, 1, 2].map(i => Math.round(top[i] * a + base[i] * (1 - a)).toString(16).padStart(2, '0')).join('')}`;
+  }, [docMode, backdrop]);
+  /** Cores recentes e o conta-gotas, embaixo de cada campo de cor. */
+  const colorTools = (use: (color: string) => void, what: string) => <div className="design-color-tools">
+    <button type="button" className={dropper ? 'ghost-button active' : 'ghost-button'} aria-pressed={Boolean(dropper)} title="Conta-gotas: clique num ponto da página para usar a cor dele (Esc cancela)"
+      onClick={() => setDropper(d => d ? null : { use })}><DropperIcon /> {dropper ? 'Clique na página…' : 'Conta-gotas'}</button>
+    {recentColors.length > 0 && <div className="design-swatches recent" aria-label="Cores usadas por último">{recentColors.map(c => <button key={c} style={{ background: c }} title={c} aria-label={`${what} ${c} (recente)`} onClick={() => { use(c); remember(c); }} />)}</div>}
+  </div>;
+  const brushColorPick = (c: string) => { setBrushColor(c); remember(c); };
+
+  useLayoutEffect(() => {
+    const anchor = zoomAnchor.current; const area = host.current; const page = slotRefs.current[pageIndexRef.current] ?? pageBox.current;
+    zoomAnchor.current = null;
+    if (!anchor || !area || !page) return;
+    const rect = page.getBoundingClientRect();
+    area.scrollLeft += rect.left + anchor.x * scale - anchor.clientX;
+    area.scrollTop += rect.top + anchor.y * scale - anchor.clientY;
+  }, [scale]);
   const dirty = ready && (current !== saved || name !== savedName);
 
   const snapshot = useCallback(() => JSON.stringify(canvasRef.current!.toObject(EXTRA)), []);
@@ -545,15 +637,27 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
     // preenchimento, e alternar entre as duas mudava o zoom sem parar (a página piscava e pulava).
     const observer = new ResizeObserver(() => measure(area.clientWidth, area.clientHeight));
     observer.observe(area);
+    // Uma mudança de zoom por quadro: o touchpad manda dezenas de eventos, e cada um redesenhava
+    // o canvas inteiro (travadas). O passo segue a intensidade do gesto.
+    let factor = 1; let frame = 0; let at = { x: 0, y: 0 };
     const wheel = (event: WheelEvent) => {
       if (!event.ctrlKey) return;
       event.preventDefault();
-      setZoom(z => Math.min(4, Math.max(0.05, (z === 'fit' ? fitRef.current : z) * (event.deltaY < 0 ? 1.1 : 1 / 1.1))));
+      const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+      factor *= Math.exp(-Math.max(-100, Math.min(100, delta)) * 0.0015);
+      at = { x: event.clientX, y: event.clientY };
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const k = factor; factor = 1;
+        anchorZoom(at.x, at.y);
+        setZoom(z => Math.min(4, Math.max(0.05, (z === 'fit' ? fitRef.current : z) * k)));
+      });
     };
     area.addEventListener('wheel', wheel, { passive: false });
-    return () => { observer.disconnect(); area.removeEventListener('wheel', wheel); };
-  }, []);
-  useEffect(() => {
+    return () => { observer.disconnect(); area.removeEventListener('wheel', wheel); cancelAnimationFrame(frame); };
+  }, [anchorZoom]);
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !scale) return;
     canvas.setDimensions({ width: Math.round(width * scale), height: Math.round(height * scale) });
@@ -1101,9 +1205,9 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
       <Tool label="Desfazer (Ctrl+Z)" onClick={undo} disabled={!history.current?.canUndo}><span aria-hidden="true">↶</span></Tool>
       <Tool label="Refazer (Ctrl+Shift+Z)" onClick={redo} disabled={!history.current?.canRedo}><span aria-hidden="true">↷</span></Tool>
       <span className="design-zoom">
-        <Tool label="Diminuir zoom" onClick={() => setZoom(Math.max(0.05, scale / 1.25))}><span aria-hidden="true">−</span></Tool>
-        <button className="ghost-button" title="Ajustar à tela" onClick={() => setZoom('fit')}>{Math.round(scale * 100)}%</button>
-        <Tool label="Aumentar zoom" onClick={() => setZoom(Math.min(4, scale * 1.25))}><span aria-hidden="true">+</span></Tool>
+        <Tool label="Diminuir zoom" onClick={() => zoomTo(Math.max(0.05, scale / 1.25))}><span aria-hidden="true">−</span></Tool>
+        <button className="ghost-button" title="Ajustar à tela" onClick={() => zoomTo('fit')}>{Math.round(scale * 100)}%</button>
+        <Tool label="Aumentar zoom" onClick={() => zoomTo(Math.min(4, scale * 1.25))}><span aria-hidden="true">+</span></Tool>
       </span>
       {busy && <span className="design-status" role="status">{busy}</span>}
       {!busy && ready && <span className="design-status" role="status">{autosaving ? 'Salvando…' : note || (dirty ? 'Salvando…' : docMode && current !== written ? 'Salvo nos designs; falta gravar no arquivo' : id ? 'Salvo' : '')}</span>}
@@ -1216,15 +1320,17 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
           </div>
           <button className={drawing ? 'ghost-button' : 'ghost-button active'} aria-pressed={!drawing} onClick={() => setDrawing(d => !d)}>{drawing ? 'Parar de desenhar (selecionar)' : 'Voltar a desenhar'}</button>
           {brush !== 'borracha' && <>
-            <label className="design-field">Cor <input type="color" value={brushColor} onChange={e => setBrushColor(e.target.value)} /></label>
-            <div className="design-swatches">{swatches.map(c => <button key={c} style={{ background: c }} aria-label={`Pincel ${c}`} onClick={() => setBrushColor(c)} />)}</div>
+            <label className="design-field">Cor <input type="color" value={brushColor} onChange={e => brushColorPick(e.target.value)} /></label>
+            <div className="design-swatches">{swatches.map(c => <button key={c} style={{ background: c }} aria-label={`Pincel ${c}`} onClick={() => brushColorPick(c)} />)}</div>
+            {colorTools(brushColorPick, 'Pincel')}
           </>}
           <label className="design-field">Espessura: {brushSize} px <input type="range" min={1} max={Math.max(60, Math.round(unit * 0.12))} value={brushSize} onChange={e => { const v = Number(e.target.value); setBrushSizes(old => ({ ...old, [brush]: v })); }} /></label>
           <p className="design-hint">{brush === 'borracha' ? 'Arraste sobre traços, formas ou imagens para apagar partes deles. Ctrl+Z desfaz.' : 'Arraste na página para desenhar. Cada traço vira um elemento: dá para mover, mudar a transparência ou apagar.'}</p>
         </div>}
         {panel === 'fundo' && <div className="design-stack">
-          <label className="design-field">Cor do fundo <input type="color" value={backgroundColor} onChange={e => setBackground(e.target.value)} /></label>
-          <div className="design-swatches">{swatches.map(c => <button key={c} style={{ background: c }} aria-label={`Fundo ${c}`} onClick={() => setBackground(c)} />)}</div>
+          <label className="design-field">Cor do fundo <input type="color" value={backgroundColor} onChange={e => { setBackground(e.target.value); remember(e.target.value); }} /></label>
+          <div className="design-swatches">{swatches.map(c => <button key={c} style={{ background: c }} aria-label={`Fundo ${c}`} onClick={() => { setBackground(c); remember(c); }} />)}</div>
+          {colorTools(c => setBackground(c), 'Fundo')}
           <p className="sidebar-label">Gradientes</p>
           <div className="design-swatches big">{gradients.map((g, i) => <button key={i} style={{ background: fillCss(g) }} aria-label={`Gradiente ${i + 1}`} onClick={() => setBackground(g)} />)}</div>
           <button className="ghost-button" onClick={() => { if (canvas) { canvas.backgroundColor = ''; canvas.requestRenderAll(); commit(); refresh(); } }}>Fundo transparente (PNG)</button>
@@ -1254,7 +1360,13 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 1-2.3-5.7M20 4v5h-5" /></svg>
             {spinning !== null && <span className="design-spinner-angle">{spinning}°</span>}
           </button>
-          <div ref={pageBox} className={docMode ? 'design-page doc' : 'design-page'} style={{ width: Math.round(width * scale), height: Math.round(height * scale), backgroundImage: backdrop ? `url(${backdrop})` : undefined }}><canvas ref={element} /></div>
+          <div ref={pageBox} className={docMode ? 'design-page doc' : 'design-page'} style={{ width: Math.round(width * scale), height: Math.round(height * scale), backgroundImage: backdrop ? `url(${backdrop})` : undefined }}><canvas ref={element} />
+            {dropper && <div className="design-dropper" role="button" aria-label="Pegar a cor deste ponto (Esc cancela)"
+              onPointerMove={e => { const color = sampleAt(e.clientX, e.clientY); const r = e.currentTarget.getBoundingClientRect(); setHovered(color ? { color, x: e.clientX - r.left, y: e.clientY - r.top } : null); }}
+              onPointerLeave={() => setHovered(null)}
+              onPointerDown={e => { e.preventDefault(); e.stopPropagation(); const color = sampleAt(e.clientX, e.clientY); if (color) { dropper.use(color); remember(color); } setDropper(null); }}>
+              {hovered && <span className="design-dropper-preview" style={{ left: hovered.x, top: hovered.y, background: hovered.color }}><small>{hovered.color}</small></span>}
+            </div>}</div>
         </div>
       </div>
       {presentation && <nav className="design-strip" aria-label="Páginas da apresentação">
@@ -1297,7 +1409,7 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
           </>}
           <p className="sidebar-label">Página</p>
           <p className="design-hint">{docMode ? '' : `${width} × ${height} px. `}Clique num elemento para editar; arraste para mover; use as alças para girar e redimensionar (encaixam nas guias e na margem; Shift solta). Duplo clique numa imagem recorta. Role para ver as outras páginas.</p>
-          {!docMode && <label className="design-field">Fundo <input type="color" value={backgroundColor} onChange={e => setBackground(e.target.value)} /></label>}
+          {!docMode && <label className="design-field">Fundo <input type="color" value={backgroundColor} onChange={e => { setBackground(e.target.value); remember(e.target.value); }} /></label>}
           <label className="design-check"><input type="checkbox" checked={margins} onChange={e => { setMargins(e.target.checked); localStorage.setItem('ayla-design-margens', e.target.checked ? 'sim' : 'nao'); canvas?.requestRenderAll(); }} /> Mostrar margens</label>
           <p className="design-hint">Ao arrastar, os elementos encaixam nas margens, no centro da página e nas bordas dos outros; a linha rosa mostra o alinhamento. As margens não aparecem na exportação.</p>
           <p className="design-hint">O design é salvo sozinho a cada mudança. Atalhos: Ctrl+Z desfaz, Ctrl+D duplica, Delete apaga, setas movem (Shift: 10 px){docMode ? ', Ctrl+S grava no arquivo' : ''}.</p>
@@ -1310,8 +1422,9 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
             </select></label>
             <div className="design-row">
               <label className="design-field">Tamanho <input type="number" min={6} max={2000} value={Math.round(text.fontSize * (text.scaleY ?? 1))} onChange={e => apply({ fontSize: Math.max(6, Number(e.target.value) || 6) / (text.scaleY || 1) })} /></label>
-              <label className="design-field">Cor <input type="color" value={hex(text.fill)} onChange={e => apply({ fill: e.target.value })} /></label>
+              <label className="design-field">Cor <input type="color" value={hex(text.fill)} onChange={e => { apply({ fill: e.target.value }); remember(e.target.value); }} /></label>
             </div>
+            {colorTools(c => apply({ fill: c }), 'Texto')}
             <div className="design-toggles" role="group" aria-label="Estilo">
               <Tool label="Negrito" active={text.fontWeight === 'bold'} onClick={() => apply({ fontWeight: text.fontWeight === 'bold' ? 'normal' : 'bold' })}><b>N</b></Tool>
               <Tool label="Itálico" active={text.fontStyle === 'italic'} onClick={() => apply({ fontStyle: text.fontStyle === 'italic' ? 'normal' : 'italic' })}><i>I</i></Tool>
@@ -1325,8 +1438,9 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
           </>}
           {fillValue !== undefined && <>
             <p className="sidebar-label">Forma</p>
-            <label className="design-field">Cor {fillValue instanceof Gradient && <small>(gradiente)</small>}<input type="color" value={fillValue instanceof Gradient ? hex(fillValue.colorStops[0]?.color) : hex(fillValue)} onChange={e => apply({ fill: e.target.value })} /></label>
-            <div className="design-swatches">{swatches.map(c => <button key={c} style={{ background: c }} aria-label={`Cor ${c}`} onClick={() => apply({ fill: c })} />)}</div>
+            <label className="design-field">Cor {fillValue instanceof Gradient && <small>(gradiente)</small>}<input type="color" value={fillValue instanceof Gradient ? hex(fillValue.colorStops[0]?.color) : hex(fillValue)} onChange={e => { apply({ fill: e.target.value }); remember(e.target.value); }} /></label>
+            <div className="design-swatches">{swatches.map(c => <button key={c} style={{ background: c }} aria-label={`Cor ${c}`} onClick={() => { apply({ fill: c }); remember(c); }} />)}</div>
+            {!text && colorTools(c => apply({ fill: c }), 'Cor')}
             <button className="ghost-button" onClick={() => {
               const [a, b] = fillValue instanceof Gradient ? [hex(fillValue.colorStops[0]?.color), hex(fillValue.colorStops[1]?.color)] : [hex(fillValue), '#ffffff'];
               apply({ fill: new Gradient({ type: 'linear', gradientUnits: 'pixels', coords: gradientCoords(90, active!.width, active!.height), colorStops: [{ offset: 0, color: a }, { offset: 1, color: b }] }) });
@@ -1337,16 +1451,17 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
             }} /></label>}
             {active instanceof Rect && <label className="design-field">Cantos arredondados <input type="range" min={0} max={Math.round(Math.min(active.width, active.height) / 2)} value={active.rx ?? 0} onChange={e => apply({ rx: Number(e.target.value), ry: Number(e.target.value) })} /></label>}
             <div className="design-row">
-              <label className="design-field">Contorno <input type="color" value={hex(active.stroke, '#000000')} onChange={e => apply({ stroke: e.target.value, strokeWidth: active.strokeWidth || Math.max(2, Math.round(unit * 0.004)) })} /></label>
+              <label className="design-field">Contorno <input type="color" value={hex(active.stroke, '#000000')} onChange={e => { apply({ stroke: e.target.value, strokeWidth: active.strokeWidth || Math.max(2, Math.round(unit * 0.004)) }); remember(e.target.value); }} /></label>
               <label className="design-field">Espessura <input type="number" min={0} max={200} value={active.stroke ? active.strokeWidth : 0} onChange={e => apply({ strokeWidth: Math.max(0, Number(e.target.value) || 0), stroke: active.stroke || '#1d1d2b' })} /></label>
             </div>
           </>}
           {(active instanceof Line || isIcon(active)) && <>
             <p className="sidebar-label">{isIcon(active) ? 'Ícone' : 'Linha'}</p>
             <div className="design-row">
-              <label className="design-field">Cor <input type="color" value={hex(isIcon(active) ? parts(active)[0]?.stroke : active.stroke)} onChange={e => apply({ stroke: e.target.value })} /></label>
+              <label className="design-field">Cor <input type="color" value={hex(isIcon(active) ? parts(active)[0]?.stroke : active.stroke)} onChange={e => { apply({ stroke: e.target.value }); remember(e.target.value); }} /></label>
               <label className="design-field">Espessura <input type="number" min={0.5} max={200} step={0.5} value={(isIcon(active) ? parts(active)[0]?.strokeWidth : active.strokeWidth) ?? 1} onChange={e => apply({ strokeWidth: Math.max(0.5, Number(e.target.value) || 1) })} /></label>
             </div>
+            {colorTools(c => apply({ stroke: c }), 'Cor')}
           </>}
           {typeof (active as FabricObject & { credit?: string }).credit === 'string' && <>
             <p className="sidebar-label">Crédito</p>

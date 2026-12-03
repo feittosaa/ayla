@@ -200,5 +200,15 @@ export function openDesign(id: string) {
   pendingDesign = id;
   window.dispatchEvent(new CustomEvent(OPEN_DESIGN_EVENT));
 }
-export const hasPendingDesign = () => pendingDesign !== null;
+export const hasPendingDesign = () => pendingDesign !== null || pendingDocument !== null;
 export function takePendingDesign() { const id = pendingDesign; pendingDesign = null; return id; }
+
+/** Abrir uma imagem ou PDF da Iris direto no editor (o modo "Editar um arquivo"), para pintar,
+ * escrever ou marcar por cima. Ao fechar o editor, volta para o arquivo no visualizador. */
+export type DocumentRef = { file?: string | null; root?: string | null; path?: string | null };
+let pendingDocument: DocumentRef | null = null;
+export function openDocumentInDesign(ref: DocumentRef) {
+  pendingDocument = ref;
+  window.dispatchEvent(new CustomEvent(OPEN_DESIGN_EVENT));
+}
+export function takePendingDocument() { const ref = pendingDocument; pendingDocument = null; return ref; }

@@ -1,6 +1,6 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { errorText, formatBytes, native, nativeTask, taskId } from '../services/Desktop';
-import { OPEN_DESIGN_EVENT, MAX_SIDE, MIN_SIDE, clampSide, defaultName, draftOf, formatOf, formats, fromPx, takePendingDesign, templates, toPx, type DesignSummary, type Format, type Template, type Unit } from '../services/Design';
+import { OPEN_DESIGN_EVENT, MAX_SIDE, MIN_SIDE, clampSide, defaultName, draftOf, formatOf, formats, fromPx, takePendingDesign, takePendingDocument, templates, toPx, type DesignSummary, type Format, type Template, type Unit } from '../services/Design';
 import { loadPackFonts, resetPackFonts } from '../services/DesignFonts';
 import { FileIcon, PlusIcon, TrashIcon } from './Icons';
 import { documentoDe } from '../services/DesignDocument';
@@ -100,7 +100,7 @@ function FormatShape({ format }: { format: Pick<Format, 'width' | 'height'> }) {
 
 /** Designs da Iris: começar por um formato, um tamanho livre ou um modelo; os guardados; e o
  * pacote opcional de recursos (fontes e ícones). O editor abre por cima, como o visualizador. */
-export default function IrisDesigns({ active, onCount, onExported }: { active: boolean; onCount: (count: number) => void; onExported: () => void }) {
+export default function IrisDesigns({ active, onCount, onExported, onBack }: { active: boolean; onCount: (count: number) => void; onExported: () => void; onBack: (error?: string) => void }) {
   const [designs, setDesigns] = useState<DesignSummary[] | null>(null);
   const [packInstalled, setPackInstalled] = useState(false);
   const [packBytes, setPackBytes] = useState(0);
@@ -113,6 +113,9 @@ export default function IrisDesigns({ active, onCount, onExported }: { active: b
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [picking, setPicking] = useState(false);
   const job = useRef<string | null>(null);
+  // Aberto pelo visualizador da Iris: ao fechar o editor, volta para o arquivo.
+  const fromViewer = useRef(false);
+  const back = useRef(onBack); back.current = onBack;
 
   const load = useCallback(() => native<{ designs: DesignSummary[]; pack: boolean; packBytes: number }>('design_list').then(result => {
     setDesigns(result.designs); setPackInstalled(result.pack); setPackBytes(result.packBytes); onCount(result.designs.length);
@@ -168,7 +171,18 @@ export default function IrisDesigns({ active, onCount, onExported }: { active: b
   // "Abrir no editor" na conversa: abre o design pedido assim que Designs aparece.
   useEffect(() => {
     if (!active) return;
-    const take = () => { const id = takePendingDesign(); if (id) { setOpening(null); void open({ id }); } };
+    const take = () => {
+      const id = takePendingDesign();
+      if (id) { fromViewer.current = false; setOpening(null); void open({ id }); }
+      const ref = takePendingDocument();
+      if (ref) {
+        setOpening(null); setNotice(''); setError('');
+        void documentoDe(ref).then(documento => {
+          fromViewer.current = true;
+          setOpening({ name: documento.nome.replace(/\.[^.]+$/, ''), width: 1200, height: 800, documento });
+        }, e => back.current(errorText(e)));
+      }
+    };
     take();
     window.addEventListener(OPEN_DESIGN_EVENT, take);
     return () => window.removeEventListener(OPEN_DESIGN_EVENT, take);
@@ -204,6 +218,7 @@ export default function IrisDesigns({ active, onCount, onExported }: { active: b
     {sizing && <CustomSize close={() => setSizing(false)} create={(w, h) => { setSizing(false); start({ label: 'Tamanho livre', width: w, height: h }); }} />}
     {picking && <DocumentPicker close={() => setPicking(false)} choose={async item => {
       const documento = await documentoDe(item);
+      fromViewer.current = false;
       setPicking(false); setNotice('');
       setOpening({ name: documento.nome.replace(/\.[^.]+$/, ''), width: 1200, height: 800, documento });
     }} />}
@@ -251,9 +266,9 @@ export default function IrisDesigns({ active, onCount, onExported }: { active: b
               : <button className="icon-button design-card-delete" data-tip="Excluir design" aria-label={`Excluir ${design.name}`} onClick={() => setConfirmDelete(design.id)}><TrashIcon size={15} /></button>}
           </div>)}</div>}
     </section>
-    {opening && <EditorGuard key={opening.id ?? opening.name} onError={message => { setError(message); setOpening(null); }}><Suspense fallback={<div className="design-editor" aria-busy="true"><p className="iris-empty" role="status">Abrindo o editor…</p></div>}>
+    {opening && <EditorGuard key={opening.id ?? opening.name} onError={message => { setOpening(null); if (fromViewer.current) { fromViewer.current = false; onBack(message); } else setError(message); }}><Suspense fallback={<div className="design-editor" aria-busy="true"><p className="iris-empty" role="status">Abrindo o editor…</p></div>}>
       <IrisDesignEditor key={opening.id ?? opening.name} opening={opening} pack={pack}
-        onSaved={() => void load()} onExported={message => { setNotice(message); onExported(); }} onClose={() => { setOpening(null); void load(); }} />
+        onSaved={() => void load()} onExported={message => { setNotice(message); onExported(); }} onClose={() => { setOpening(null); void load(); if (fromViewer.current) { fromViewer.current = false; onBack(); } }} />
     </Suspense></EditorGuard>}
   </div>;
 }
