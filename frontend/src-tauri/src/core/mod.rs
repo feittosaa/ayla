@@ -11,6 +11,7 @@ pub mod external;
 pub mod files;
 pub mod estilo;
 pub mod ferramentas;
+pub mod whatsapp;
 pub mod fichas;
 pub mod feriados;
 pub mod ayla_config;

@@ -6,6 +6,28 @@
 
 pub const CAMINHO: &str = "Ayla/Eu.md";
 const LIMITE: usize = 3000;
+/// Mensagens da própria pessoa importadas (WhatsApp), na pasta de dados: fora da Athena e do Git.
+pub const PROPRIAS: &str = "estilo/mensagens.jsonl";
+const MAX_PROPRIAS: usize = 3000;
+
+/// Junta mensagens novas às guardadas, sem repetir, mantendo as mais recentes até o limite.
+pub fn juntar(guardadas: &[String], novas: &[String]) -> Vec<String> {
+    let mut todas: Vec<String> = Vec::new();
+    for t in guardadas.iter().chain(novas) {
+        let t = t.trim();
+        if t.chars().count() >= 2 && !todas.iter().any(|x| x == t) { todas.push(t.to_string()); }
+    }
+    let excesso = todas.len().saturating_sub(MAX_PROPRIAS);
+    todas.split_off(excesso)
+}
+
+pub fn ler_proprias(conteudo: &str) -> Vec<String> {
+    conteudo.lines().filter_map(|l| serde_json::from_str::<String>(l).ok()).collect()
+}
+
+pub fn gravar_proprias(lista: &[String]) -> String {
+    lista.iter().map(|t| serde_json::to_string(t).unwrap_or_default()).collect::<Vec<_>>().join("\n")
+}
 
 /// "aprende meu jeito de escrever", "atualiza meu eu.md", "refaz o meu estilo de escrita".
 pub fn pede_atualizar(message: &str) -> bool {
@@ -116,6 +138,17 @@ mod tests {
         assert!(e.contains("começam com minúscula: 67%"), "{e}");
         assert!(e.contains("\"nao\" 1x") && e.contains("\"eh\" 1x") && e.contains("\"pra\" 2x") && e.contains("\"você\" 1x"), "{e}");
         assert!(e.contains("com emoji: 33%; com risada: 33%"), "{e}");
+    }
+
+    #[test]
+    fn proprias_sem_repetir_e_com_limite() {
+        let g = vec!["oi".to_string(), "blz".to_string()];
+        let j = juntar(&g, &["blz".into(), "vlw\nflw".into(), " ".into()]);
+        assert_eq!(j, vec!["oi", "blz", "vlw\nflw"]);
+        assert_eq!(ler_proprias(&gravar_proprias(&j)), j);
+        let muitas: Vec<String> = (0..3100).map(|i| format!("m{i}")).collect();
+        let j = juntar(&[], &muitas);
+        assert_eq!((j.len(), j[0].as_str()), (3000, "m100"));
     }
 
     #[test]

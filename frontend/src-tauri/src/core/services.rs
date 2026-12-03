@@ -2786,6 +2786,8 @@ fn send_kept(events: &Channel<Value>, extras: &std::sync::Mutex<Value>, event: V
             Some("hand") => kept["hand"] = event["item"].clone(),
             // Ficha criada pela resposta (não aparece; lembra qual é para o próximo pedido).
             Some("ficha_ref") => kept["ficha_ref"] = event["item"].clone(),
+            // Conversas do WhatsApp anexadas, esperando a pessoa dizer qual autor é ela.
+            Some("estilo_ref") => kept["estilo_ref"] = event["item"].clone(),
             // Nota criada pela resposta: botão para abri-la na Athena.
             Some("note_created") => {
                 let mut list = kept["created"].as_array().cloned().unwrap_or_default();
@@ -4493,8 +4495,45 @@ async fn estilo_da_pessoa(state: &Core, prefs: &Preferences, gerar: bool, events
     gerar_estilo(state, prefs, token).await.ok().map(|c| (c, true))
 }
 
+/// Mensagens que a pessoa escreveu: primeiro as importadas (conversas reais com outras pessoas),
+/// depois as mensagens à Ayla.
+fn escrita_da_pessoa(state: &Core, proprias: usize, ayla: usize) -> Result<Vec<String>, String> {
+    let mut textos: Vec<String> = super::estilo::ler_proprias(&fs::read_to_string(state.root.join(super::estilo::PROPRIAS)).unwrap_or_default())
+        .into_iter().rev().take(proprias).collect();
+    textos.extend(state.store.lock().map_err(|_| "Dados ocupados")?.user_writing(ayla).map_err(|_| "Falha ao ler as mensagens")?);
+    Ok(textos)
+}
+
+/// "Aprende meu jeito de escrever com isso" + conversas exportadas do WhatsApp: guarda só as
+/// mensagens de `autor` (as dos outros não ficam) e refaz a nota.
+fn importar_whatsapp(state: &Core, arquivos: &[String], autor: &str) -> Result<usize, String> {
+    let mut novas = Vec::new();
+    for id in arquivos {
+        let file = state.store.lock().map_err(|_| "Dados ocupados")?.file(id).ok().flatten().ok_or("Um arquivo anexado não foi encontrado; anexe de novo")?;
+        let texto = athena::decode_text(&fs::read(state.root.join(&file.path)).map_err(|_| "Não consegui ler o arquivo anexado")?);
+        novas.extend(super::whatsapp::ler(&texto).into_iter().filter(|m| m.autor == autor).map(|m| m.texto));
+    }
+    if novas.is_empty() { return Err(format!("Não achei mensagens de {autor} nesses arquivos.")); }
+    let caminho = state.root.join(super::estilo::PROPRIAS);
+    let guardadas = super::estilo::ler_proprias(&fs::read_to_string(&caminho).unwrap_or_default());
+    let todas = super::estilo::juntar(&guardadas, &novas);
+    fs::create_dir_all(caminho.parent().ok_or("Pasta inválida")?).map_err(|_| "Não consegui criar a pasta do estilo")?;
+    fs::write(&caminho, super::estilo::gravar_proprias(&todas)).map_err(|_| "Não consegui guardar as mensagens")?;
+    Ok(novas.len())
+}
+
+/// Autores das conversas anexadas, do que mais escreveu ao que menos.
+fn autores_whatsapp(state: &Core, arquivos: &[String]) -> Vec<(String, usize)> {
+    let mut todas = Vec::new();
+    for id in arquivos {
+        let Some(file) = state.store.lock().ok().and_then(|db| db.file(id).ok().flatten()) else { continue };
+        if let Ok(bytes) = fs::read(state.root.join(&file.path)) { todas.extend(super::whatsapp::ler(&athena::decode_text(&bytes))); }
+    }
+    super::whatsapp::autores(&todas)
+}
+
 async fn gerar_estilo(state: &Core, prefs: &Preferences, token: &CancellationToken) -> Result<String, String> {
-    let textos = state.store.lock().map_err(|_| "Dados ocupados")?.user_writing(120).map_err(|_| "Falha ao ler as mensagens")?;
+    let textos = escrita_da_pessoa(state, 100, 40)?;
     if textos.len() < 5 { return Err("Ainda há poucas mensagens suas para aprender o seu jeito de escrever.".into()); }
     let lista = state.models()?;
     let model = models::choose(&lista, Capability::Text, state.budget(prefs), prefs.context_tokens, None)?;
@@ -5657,13 +5696,52 @@ pub async fn chat(
                 return Ok(());
             }
         }
-        // "Aprende meu jeito de escrever": refaz a nota Ayla/Eu.md neste computador.
-        if !project_context && super::estilo::pede_atualizar(&request.message) && request.attachments.is_empty() {
-            let _ = events.send(json!({"type":"status","text":"Lendo as suas mensagens para aprender o seu jeito de escrever…"}));
-            let reply = match gerar_estilo(&state, &prefs, &token).await {
-                Ok(corpo) => format!("Pronto! Salvei o seu jeito de escrever na nota **{}** da Athena. Edite à vontade; eu uso quando escrevo algo para você enviar ou publicar.\n\n{corpo}", super::estilo::CAMINHO),
-                Err(erro) => format!("Não consegui aprender o seu jeito de escrever agora: {erro}"),
-            };
+        // "Aprende meu jeito de escrever" (com conversas do WhatsApp anexadas ou não): refaz a nota
+        // Ayla/Eu.md neste computador. Com anexos, pergunta antes qual autor é a pessoa.
+        let estilo_pendente: Option<(Vec<String>, String)> = {
+            let anterior = state.store.lock().map_err(|_| "Dados ocupados")?.recent_extras(&request.conversation, request.placement.parent, 1).unwrap_or_default().into_iter().next();
+            anterior.and_then(|e| {
+                let arquivos: Vec<String> = e["estilo_ref"]["arquivos"].as_array()?.iter().filter_map(|a| a.as_str().map(str::to_string)).collect();
+                let autores: Vec<String> = e["estilo_ref"]["autores"].as_array()?.iter().filter_map(|a| a.as_str().map(str::to_string)).collect();
+                super::whatsapp::escolhido(&request.message, &autores).map(|autor| (arquivos, autor))
+            })
+        };
+        if !project_context && (estilo_pendente.is_some() || super::estilo::pede_atualizar(&request.message)) {
+            let mut reply = String::new();
+            let mut importar: Option<(Vec<String>, String)> = estilo_pendente;
+            if importar.is_none() && !request.attachments.is_empty() {
+                let autores = autores_whatsapp(&state, &request.attachments);
+                if autores.is_empty() {
+                    reply = "Não reconheci uma conversa exportada do WhatsApp nesses arquivos. No celular, use **Exportar conversa › Sem mídia** e anexe o `.txt` (no iPhone, abra o `.zip` em Arquivos e anexe o `_chat.txt`).".into();
+                } else {
+                    let nomes: Vec<String> = autores.iter().map(|(a, _)| a.clone()).collect();
+                    match super::whatsapp::escolhido(&request.message, &nomes) {
+                        Some(autor) => importar = Some((request.attachments.clone(), autor)),
+                        None => {
+                            send_kept(&events, &extras, json!({"type":"estilo_ref","item":{"arquivos":request.attachments,"autores":nomes}}));
+                            reply = format!("Qual desses é você? Vou guardar só as suas mensagens; as das outras pessoas ficam de fora.\n\n{}",
+                                autores.iter().take(15).enumerate().map(|(i, (a, n))| format!("{}. {a} ({n} mensagens)", i + 1)).collect::<Vec<_>>().join("\n"));
+                        }
+                    }
+                }
+            }
+            if reply.is_empty() {
+                let importadas = match &importar {
+                    Some((arquivos, autor)) => match importar_whatsapp(&state, arquivos, autor) { Ok(n) => Ok(Some(n)), Err(e) => Err(e) },
+                    None => Ok(None),
+                };
+                reply = match importadas {
+                    Err(erro) => format!("Não consegui ler as conversas: {erro}"),
+                    Ok(n) => {
+                        let _ = events.send(json!({"type":"status","text":"Lendo as suas mensagens para aprender o seu jeito de escrever…"}));
+                        let antes = n.map(|n| format!("Guardei {n} mensagens suas (só neste computador; as das outras pessoas ficaram de fora). ")).unwrap_or_default();
+                        match gerar_estilo(&state, &prefs, &token).await {
+                            Ok(corpo) => format!("{antes}Pronto! Salvei o seu jeito de escrever na nota **{}** da Athena. Edite à vontade; eu uso quando escrevo algo para você enviar ou publicar.\n\n{corpo}", super::estilo::CAMINHO),
+                            Err(erro) => format!("{antes}Não consegui aprender o seu jeito de escrever agora: {erro}"),
+                        }
+                    }
+                };
+            }
             metric_model = "estilo".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
             let _ = events.send(json!({"type":"token","text":reply}));
             return Ok(());
@@ -6043,7 +6121,7 @@ pub async fn chat(
             // Texto para a pessoa enviar: no jeito dela, com mensagens dela como amostra (só aqui, local).
             if plan.por_mim {
                 if let Some((estilo, criada)) = estilo_da_pessoa(&state, &prefs, true, &events, &token).await {
-                    let textos = state.store.lock().map_err(|_| "Dados ocupados")?.user_writing(300).unwrap_or_default();
+                    let textos = escrita_da_pessoa(&state, 1000, 300).unwrap_or_default();
                     system.push_str(&super::estilo::bloco(&estilo, &super::estilo::exemplos(&textos, &request.message, 3)));
                     let _ = events.send(json!({"type":"routing","text":if criada { format!("Aprendi o seu jeito de escrever e salvei em {}", super::estilo::CAMINHO) } else { format!("No seu jeito de escrever ({})", super::estilo::CAMINHO) }}));
                 }
@@ -8080,6 +8158,26 @@ mod tests {
         let (cursor, last) = core.store.lock().unwrap().extraction_range(&conversation).unwrap().unwrap();
         assert_eq!(cursor, until);
         assert!(last > cursor);
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn whatsapp_importa_so_as_mensagens_da_pessoa() {
+        let root = std::env::temp_dir().join(format!("ayla-whatsapp-{}", store::id()));
+        fs::create_dir_all(root.join("files")).unwrap();
+        let core = Core::open(root.clone()).unwrap();
+        fs::write(root.join("files/chat.txt"), "02/12/2024 20:13 - Lucas: oi gente\n02/12/2024 20:14 - Maria: segredo da Maria\n02/12/2024 20:15 - Lucas: blz\n").unwrap();
+        let file = store::FileInfo { id: "f1".into(), name: "chat.txt".into(), kind: files::Kind::Text, bytes: 10, created_at: 0, conversation_id: None, project_id: None, message_id: None, path: "files/chat.txt".into(), extracted: None };
+        core.store.lock().unwrap().insert_file(&file, "x", false).unwrap();
+        assert_eq!(autores_whatsapp(&core, &["f1".into()]), vec![("Lucas".to_string(), 2), ("Maria".to_string(), 1)]);
+        assert_eq!(importar_whatsapp(&core, &["f1".into()], "Lucas").unwrap(), 2);
+        assert_eq!(importar_whatsapp(&core, &["f1".into()], "Lucas").unwrap(), 2, "reimportar não duplica");
+        let guardado = fs::read_to_string(root.join(super::super::estilo::PROPRIAS)).unwrap();
+        assert!(guardado.contains("oi gente") && guardado.contains("blz") && !guardado.contains("segredo"));
+        assert_eq!(super::super::estilo::ler_proprias(&guardado).len(), 2);
+        let escrita = escrita_da_pessoa(&core, 10, 10).unwrap();
+        assert_eq!(escrita[0], "blz", "as importadas vêm primeiro, mais recentes antes");
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }
