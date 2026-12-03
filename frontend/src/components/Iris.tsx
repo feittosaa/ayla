@@ -423,7 +423,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     return out;
   }, [visible, shown, order]);
 
-  // "Abrir com Iris": a mídia e as vizinhas da mesma pasta, só para ver (nada é conectado).
+  // "Abrir com Iris": a mídia e as vizinhas da mesma pasta, para ver e mandar à lixeira (nada é conectado).
   const [outside, setOutside] = useState<Item[] | null>(null);
   const handledProject = useRef(0);
   useEffect(() => {
@@ -506,6 +506,12 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     setTrashError('');
     try {
       await native('iris_trash_image', mediaOf(item));
+      // Aberta pelo gerenciador de arquivos: segue para a vizinha da mesma pasta, sem recarregar a Iris.
+      if (outside) {
+        const rest = outside.filter(i => i.key !== item.key);
+        const at = outside.findIndex(i => i.key === item.key);
+        if (rest.length) { setConfirmTrash(false); setOutside(rest); setOpen(rest[Math.min(at, rest.length - 1)].key); return; }
+      }
       closeViewer();
       await load();
     } catch (e) {
@@ -719,7 +725,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
           onClick={() => { setUpscaled(''); setUpscaling(false); setEditing(true); }}><PencilIcon size={17} /></button>}
         {current.kind === 'pdf' && current.source === 'athena' && !outside && current.root && current.path && <button className="icon-button" data-tip="Ficha de RPG" aria-label="Ficha de RPG"
           onClick={() => { setUpscaled(''); setUpscaling(false); setSheet(true); }}><FichaIcon /></button>}
-        {current.kind === 'image' && !outside && <button className="icon-button tip-end" data-tip="Excluir imagem" aria-label="Excluir imagem"
+        {current.kind === 'image' && <button className="icon-button tip-end" data-tip="Excluir imagem" aria-label="Excluir imagem"
           disabled={confirmTrash} onClick={() => setConfirmTrash(true)}><TrashIcon size={17} /></button>}
         <button className="icon-button tip-end" data-tip="Fechar (Esc)" aria-label="Fechar" disabled={trashing} onClick={closeViewer}><CloseIcon size={18} /></button>
       </header>
