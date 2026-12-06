@@ -200,5 +200,38 @@ export function openDesign(id: string) {
   pendingDesign = id;
   window.dispatchEvent(new CustomEvent(OPEN_DESIGN_EVENT));
 }
-export const hasPendingDesign = () => pendingDesign !== null;
+export const hasPendingDesign = () => pendingDesign !== null || pendingDocument !== null;
 export function takePendingDesign() { const id = pendingDesign; pendingDesign = null; return id; }
+
+/** Abrir uma imagem ou PDF da Iris direto no editor (o modo "Editar um arquivo"), para pintar,
+ * escrever ou marcar por cima. Ao fechar o editor, volta para o arquivo no visualizador. */
+export type DocumentRef = { file?: string | null; root?: string | null; path?: string | null };
+let pendingDocument: DocumentRef | null = null;
+export function openDocumentInDesign(ref: DocumentRef) {
+  pendingDocument = ref;
+  window.dispatchEvent(new CustomEvent(OPEN_DESIGN_EVENT));
+}
+export function takePendingDocument() { const ref = pendingDocument; pendingDocument = null; return ref; }
+
+/** Pincel Pixel: as células (pixels da página) de uma linha entre dois pontos, sem pular nenhuma
+ * (Bresenham), para o traço rápido não sair pontilhado. Inclui as duas pontas. */
+export function pixelLine(from: [number, number] | null, to: [number, number]): [number, number][] {
+  if (!from) return [to];
+  let [x0, y0] = from; const [x1, y1] = to;
+  const dx = Math.abs(x1 - x0); const dy = -Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1; const sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy;
+  const cells: [number, number][] = [];
+  for (;;) {
+    cells.push([x0, y0]);
+    if (x0 === x1 && y0 === y1) return cells;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+}
+/** Canto do quadrado de `size` px centrado no pixel (para tamanhos pares, puxa para cima/esquerda). */
+export const pixelStamp = (x: number, y: number, size: number): [number, number] => {
+  const back = Math.floor((Math.max(1, Math.round(size)) - 1) / 2);
+  return [x - back, y - back];
+};

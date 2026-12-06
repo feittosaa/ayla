@@ -721,10 +721,6 @@ pub fn save_last_request(message: &str) -> bool {
     let text = message.to_lowercase();
     SAVE_LAST.iter().any(|t| text.contains(t))
 }
-/// Palavras que fazem a interface tratar o pedido como local.
-pub fn words() -> Vec<&'static str> {
-    CREATE.iter().chain(SAVE_LAST).copied().collect()
-}
 
 /// Nota escrita no próprio pedido: "cria uma nota sobre Ideias de presente: livro, caneca".
 /// Devolve (título, conteúdo) quando há conteúdo depois de ":".

@@ -303,16 +303,29 @@ pub async fn executar(app: &tauri::AppHandle, state: &Core, r: Rotina) -> Execuc
 
 /// "Checa o preço disto a cada 1 hora": o modelo local monta a rotina, que chega desligada num
 /// cartão para a pessoa ativar (ou ajustar em Hand › Rotinas). `None` se não for um pedido de rotina.
-pub(super) async fn rotina_conversa(state: &Core, message: &str, events: &Channel<Value>, extras: &std::sync::Mutex<Value>) -> Result<Option<String>, String> {
-    if !rotinas::pedido(message) { return Ok(None); }
+/// `pedido`: o entendimento (ou, sem modelo, as palavras) reconheceu um pedido de rotina nova.
+pub(super) async fn rotina_conversa(state: &Core, message: &str, pedido: bool, events: &Channel<Value>, extras: &std::sync::Mutex<Value>) -> Result<Option<String>, String> {
+    if !pedido { return Ok(None); }
     let prefs = state.prefs()?;
     let Ok(model) = state.models().and_then(|m| models::choose(&m, Capability::Text, state.budget(&prefs), prefs.context_tokens, None)) else {
         return Ok(Some("Para montar a rotina pela conversa preciso de um modelo local. Dá para criar à mão em **Hand › Rotinas**.".into()));
     };
     let _ = events.send(json!({"type":"status","text":"Montando a rotina…"}));
     let token = CancellationToken::new();
-    let raw = state.runtime.complete_json_sized(&model, &prefs, rotinas::pedido_modelo(message, agora()), rotinas::pedido_schema(), 700, 0.1, &token).await?;
-    let Some(mut r) = rotinas::ler_pedido(&raw, novo_id()) else {
+    let mensagens = rotinas::pedido_modelo(message, agora());
+    // Na nuvem quando o Automático já a usou para este pedido (anonimizado); senão, ou se ela
+    // falhar, o modelo local monta.
+    let instrucoes = mensagens[0]["content"].as_str().unwrap_or_default().to_string();
+    let pela_nuvem = super::acao_pela_nuvem(state, &prefs, message, &instrucoes, &token).await.and_then(|raw| rotinas::ler_pedido(&raw, novo_id()));
+    let onde = if pela_nuvem.is_some() { "Rotina montada na nuvem (pedido anonimizado) · guardada neste computador" } else { "Rotina · neste computador" };
+    let lida = match pela_nuvem {
+        Some(r) => Some(r),
+        None => {
+            let raw = state.runtime.complete_json_sized(&model, &prefs, mensagens, rotinas::pedido_schema(), 700, 0.1, &token).await?;
+            rotinas::ler_pedido(&raw, novo_id())
+        }
+    };
+    let Some(mut r) = lida else {
         return Ok(Some("Não consegui montar essa rotina. Tente dizer quando (\"a cada 1 hora\", \"todo dia às 8h\", \"quando eu abrir o PC\") e o que fazer, ou crie em **Hand › Rotinas**.".into()));
     };
     // O link que a pessoa colou vale mais que o do modelo.
@@ -326,7 +339,7 @@ pub(super) async fn rotina_conversa(state: &Core, message: &str, events: &Channe
     list.push(r.clone());
     rotinas::guardar(&config(), &dir, &list)?;
     send_kept(events, extras, json!({"type":"hand","item":{"tipo":"rotina","id": r.id, "nome": r.nome, "resumo": rotinas::resumo(&r), "falta": falta}}));
-    let _ = events.send(json!({"type":"routing","text":"Rotina · neste computador"}));
+    let _ = events.send(json!({"type":"routing","text":onde}));
     Ok(Some(match &falta {
         None => format!("Montei a rotina **{}**: {}. Ela está desligada até você ativar.", r.nome, rotinas::resumo(&r)),
         Some(f) => format!("Montei a rotina **{}**, mas falta um detalhe: {f}. Ajuste em **Hand › Rotinas** e ative.", r.nome),

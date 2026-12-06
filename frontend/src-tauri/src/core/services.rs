@@ -58,6 +58,8 @@ pub struct Core {
     pub(crate) opened: super::external::Opened,
     /// Último entendimento feito antes do envio (pelo Automático), reaproveitado na resposta.
     pub(crate) understood: Mutex<Option<(String, super::understand::Understanding)>>,
+    /// Modelo rápido da nuvem para entender os pedidos, por plataforma (o catálogo é lido uma vez).
+    modelo_entendimento: Mutex<Option<(String, String)>>,
 }
 impl Core {
     pub fn open(root: PathBuf) -> Result<Self, String> {
@@ -87,6 +89,7 @@ impl Core {
             voice_gate: tokio::sync::Mutex::new(()),
             opened: Default::default(),
             understood: Mutex::new(None),
+            modelo_entendimento: Mutex::new(None),
         })
     }
     pub(crate) fn prefs(&self) -> Result<Preferences, String> {
@@ -2187,6 +2190,13 @@ pub async fn athena_git_status(state: tauri::State<'_, Core>, root: String) -> R
     Ok(json!({"enabled": prefs.athena_git, "status": status, "obsidian": athena_git::obsidian_running(), "last": last.map(|(at, outcome)| json!({"at": at, "outcome": outcome}))}))
 }
 
+/// O arquivo alterado no último commit e agora, para a aba de alterações.
+#[tauri::command]
+pub async fn athena_git_diff(state: tauri::State<'_, Core>, root: String, path: String) -> Result<athena_git::Versions, String> {
+    let dir = state.athena_path(&state.prefs()?, &root)?;
+    tauri::async_runtime::spawn_blocking(move || athena_git::versions(&dir, &path)).await.map_err(|_| "Falha ao consultar o Git")?
+}
+
 /// Sincronizar agora (commit, puxar e enviar, conforme o obsidian-git do cofre).
 #[tauri::command]
 pub async fn athena_git_sync(state: tauri::State<'_, Core>, root: String) -> Result<athena_git::Outcome, String> {
@@ -2786,6 +2796,8 @@ fn send_kept(events: &Channel<Value>, extras: &std::sync::Mutex<Value>, event: V
             Some("hand") => kept["hand"] = event["item"].clone(),
             // Ficha criada pela resposta (não aparece; lembra qual é para o próximo pedido).
             Some("ficha_ref") => kept["ficha_ref"] = event["item"].clone(),
+            // Conversas do WhatsApp anexadas, esperando a pessoa dizer qual autor é ela.
+            Some("estilo_ref") => kept["estilo_ref"] = event["item"].clone(),
             // Nota criada pela resposta: botão para abri-la na Athena.
             Some("note_created") => {
                 let mut list = kept["created"].as_array().cloned().unwrap_or_default();
@@ -2930,18 +2942,28 @@ pub fn athena_open_external(state: tauri::State<'_, Core>, path: String) -> Resu
 }
 
 /// "Abrir com Iris": a mídia e as outras imagens, vídeos e PDFs da mesma pasta (sem subpastas),
-/// só para ver, sem conectar a pasta.
+/// sem conectar a pasta. No visualizador, as mesmas ações de uma pasta conectada.
 #[tauri::command]
 pub async fn iris_open_external(state: tauri::State<'_, Core>, path: String) -> Result<Value, String> {
     let file = super::external::real_file(&path)?;
     let (root, dir, name) = state.opened.allow_media(&file)?;
+    Ok(json!({"items": external_items(&root, dir).await?, "open": format!("{root}|{name}")}))
+}
+
+/// Relê a pasta aberta pelo "Abrir com Iris" (depois de renomear, editar, ampliar ou excluir).
+#[tauri::command]
+pub async fn iris_external_list(state: tauri::State<'_, Core>, root: String) -> Result<Value, String> {
+    let dir = state.opened.media_dir(&root).ok_or("Este arquivo não está mais aberto; abra-o de novo pelo gerenciador de arquivos")?;
+    Ok(json!({"items": external_items(&root, dir).await?}))
+}
+
+async fn external_items(root: &str, dir: PathBuf) -> Result<Vec<Value>, String> {
     let place = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.to_string_lossy().into_owned());
     let found = tauri::async_runtime::spawn_blocking(move || super::external::media_in(&dir)).await.map_err(|_| "Falha ao ler a pasta")?;
-    let items: Vec<Value> = found.into_iter().map(|(file, mime, modified, bytes)| json!({
+    Ok(found.into_iter().map(|(file, mime, modified, bytes)| json!({
         "key": format!("{root}|{file}"), "kind": kind_of_mime(mime), "name": file, "source": "computer", "place": place,
         "date": modified, "bytes": bytes, "root": root, "path": file,
-    })).collect();
-    Ok(json!({"items": items, "open": format!("{root}|{name}")}))
+    })).collect())
 }
 
 /// Identifica o vínculo também nos endereços que já estão abertos quando a pasta muda.
@@ -3832,7 +3854,10 @@ struct IrisPlace { root_dir: PathBuf, dir: PathBuf, internal: bool, athena: bool
 /// `whole`: a pasta inteira vai mudar de lugar ou para a lixeira, então nada dentro dela pode estar
 /// protegido. Sem `whole`, basta ela não estar dentro de uma pasta protegida.
 fn iris_place(state: &Core, prefs: &Preferences, root: &str, path: &str, whole: bool) -> Result<IrisPlace, String> {
-    let (root_dir, internal, athena) = if root.starts_with("iris:") {
+    let (root_dir, internal, athena) = if root.starts_with(super::external::PREFIX) {
+        // Aberta pelo gerenciador de arquivos: a própria pasta do arquivo, como uma pasta conectada.
+        (state.opened.media_dir(root).ok_or("Este arquivo não está mais aberto; abra-o de novo pelo gerenciador de arquivos")?, false, false)
+    } else if root.starts_with("iris:") {
         let dir = prefs.system_folders().into_iter().find(|d| iris_root_id(d) == root && !has_hidden_component(d)).ok_or("Pasta conectada indisponível")?;
         (dir, false, false)
     } else {
@@ -4467,6 +4492,221 @@ fn ficha_atual(state: &Core, root: &str, path: &str) -> Option<String> {
 fn fala_de_ficha(extras: &Value) -> bool {
     extras["ficha_ref"].is_object() || extras["ficha"].is_object()
         || extras["created"].as_array().is_some_and(|l| l.iter().any(|c| c["note"].as_str().is_some_and(|n| n.to_lowercase().ends_with(".pdf"))))
+}
+
+/// As últimas trocas da conversa (neste computador), em texto curto, para o entendimento do pedido.
+pub(super) fn conversa_recente(state: &Core, conversation: Option<&str>, edit_of: Option<i64>, regenerate: Option<i64>) -> String {
+    let Some(conversation) = conversation else { return String::new() };
+    let Ok(db) = state.store.lock() else { return String::new() };
+    let Ok((placement, _)) = db.placement(conversation, edit_of, regenerate) else { return String::new() };
+    conversa_recente_em(&db, conversation, placement.parent)
+}
+
+pub(super) fn conversa_recente_em(db: &store::Store, conversation: &str, parent: Option<i64>) -> String {
+    let turns: Vec<(String, String)> = db.context(conversation, parent, 4, 2000).unwrap_or_default().iter()
+        .filter_map(|m| Some((m["role"].as_str()?.to_string(), m["content"].as_str()?.to_string()))).collect();
+    super::understand::recent_text(&turns)
+}
+
+/// O jeito de escrever da pessoa (`Ayla/Eu.md` na Athena). Sem a nota e com `gerar`, cria a partir
+/// das mensagens dela com o modelo local. Devolve (descrição, criada agora).
+async fn estilo_da_pessoa(state: &Core, prefs: &Preferences, gerar: bool, events: &Channel<Value>, token: &CancellationToken) -> Option<(String, bool)> {
+    let raiz = state.root.join("athena");
+    if let Some(corpo) = athena::read(&raiz, super::estilo::CAMINHO).ok().and_then(|(t, _)| super::estilo::corpo(&t)) { return Some((corpo, false)); }
+    if !gerar { return None; }
+    let _ = events.send(json!({"type":"status","text":"Aprendendo o seu jeito de escrever…"}));
+    gerar_estilo(state, prefs, token).await.ok().map(|c| (c, true))
+}
+
+/// Mensagens que a pessoa escreveu: primeiro as importadas (conversas reais com outras pessoas),
+/// depois as mensagens à Ayla.
+fn escrita_da_pessoa(state: &Core, proprias: usize, ayla: usize) -> Result<Vec<String>, String> {
+    let mut textos: Vec<String> = super::estilo::ler_proprias(&fs::read_to_string(state.root.join(super::estilo::PROPRIAS)).unwrap_or_default())
+        .into_iter().rev().take(proprias).collect();
+    textos.extend(state.store.lock().map_err(|_| "Dados ocupados")?.user_writing(ayla).map_err(|_| "Falha ao ler as mensagens")?);
+    Ok(textos)
+}
+
+/// "Aprende meu jeito de escrever com isso" + conversas exportadas do WhatsApp: guarda só as
+/// mensagens de `autor` (as dos outros não ficam) e refaz a nota.
+fn importar_whatsapp(state: &Core, arquivos: &[String], autor: &str) -> Result<usize, String> {
+    let mut novas = Vec::new();
+    for id in arquivos {
+        let file = state.store.lock().map_err(|_| "Dados ocupados")?.file(id).ok().flatten().ok_or("Um arquivo anexado não foi encontrado; anexe de novo")?;
+        let texto = athena::decode_text(&fs::read(state.root.join(&file.path)).map_err(|_| "Não consegui ler o arquivo anexado")?);
+        novas.extend(super::whatsapp::ler(&texto).into_iter().filter(|m| m.autor == autor).map(|m| m.texto));
+    }
+    if novas.is_empty() { return Err(format!("Não achei mensagens de {autor} nesses arquivos.")); }
+    let caminho = state.root.join(super::estilo::PROPRIAS);
+    let guardadas = super::estilo::ler_proprias(&fs::read_to_string(&caminho).unwrap_or_default());
+    let todas = super::estilo::juntar(&guardadas, &novas);
+    fs::create_dir_all(caminho.parent().ok_or("Pasta inválida")?).map_err(|_| "Não consegui criar a pasta do estilo")?;
+    fs::write(&caminho, super::estilo::gravar_proprias(&todas)).map_err(|_| "Não consegui guardar as mensagens")?;
+    Ok(novas.len())
+}
+
+/// Autores das conversas anexadas, do que mais escreveu ao que menos.
+fn autores_whatsapp(state: &Core, arquivos: &[String]) -> Vec<(String, usize)> {
+    let mut todas = Vec::new();
+    for id in arquivos {
+        let Some(file) = state.store.lock().ok().and_then(|db| db.file(id).ok().flatten()) else { continue };
+        if let Ok(bytes) = fs::read(state.root.join(&file.path)) { todas.extend(super::whatsapp::ler(&athena::decode_text(&bytes))); }
+    }
+    super::whatsapp::autores(&todas)
+}
+
+async fn gerar_estilo(state: &Core, prefs: &Preferences, token: &CancellationToken) -> Result<String, String> {
+    let textos = escrita_da_pessoa(state, 100, 40)?;
+    if textos.len() < 5 { return Err("Ainda há poucas mensagens suas para aprender o seu jeito de escrever.".into()); }
+    let lista = state.models()?;
+    let model = models::choose(&lista, Capability::Text, state.budget(prefs), prefs.context_tokens, None)?;
+    let mensagens = vec![json!({"role":"system","content":super::estilo::GERAR}), json!({"role":"user","content":super::estilo::gerar_mensagem(&textos)})];
+    let raw = state.runtime.complete_json_sized(&model, prefs, mensagens, super::estilo::gerar_esquema(), 1500, 0.2, token).await?;
+    let descricao = serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["texto"].as_str().map(str::to_string)).filter(|t| !t.trim().is_empty())
+        .ok_or("O modelo não descreveu o estilo")?;
+    let nota = super::estilo::nota(&descricao);
+    athena::write(&state.root.join("athena"), super::estilo::CAMINHO, &nota, None)?;
+    super::estilo::corpo(&nota).ok_or_else(|| "Nota vazia".into())
+}
+
+/// Só a descrição do estilo vai à nuvem, e só se não tiver dado inequívoco nem fato pessoal
+/// (julgado pelo modelo local; sem modelo, não vai).
+async fn estilo_pode_ir(state: &Core, prefs: &Preferences, estilo: &str, token: &CancellationToken) -> bool {
+    if policy::suspect_content(estilo) { return false; }
+    let Ok(model) = state.models().and_then(|l| models::choose(&l, Capability::Text, state.budget(prefs), prefs.context_tokens, None)) else { return false };
+    let mensagens = vec![json!({"role":"system","content":super::estilo::CONFERIR}), json!({"role":"user","content":estilo})];
+    state.runtime.complete_json(&model, prefs, mensagens, super::estilo::conferir_esquema(), token).await.ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).is_some_and(|v| v["pessoal"] == false)
+}
+
+/// Planeja na nuvem (só o pedido público e o esquema), executa neste computador e acrescenta ao
+/// pedido os resultados que passam pela barreira fixa e pelo julgamento do modelo local. Sem modelo
+/// local, nada é enviado (os resultados ficam retidos) e a resposta segue sem eles.
+#[allow(clippy::too_many_arguments)]
+async fn usar_ferramentas(state: &Core, prefs: &Preferences, api: cloud::Api, base: &str, secret: &cloud::Secret, cloud_model: &str,
+    history: &[(String, String)], message: &str, outgoing: &mut String, events: &Channel<Value>, extras: &std::sync::Mutex<Value>, token: &CancellationToken) -> Result<(), String> {
+    use super::ferramentas as f;
+    let _ = events.send(json!({"type":"status","text":"Planejando o que usar deste computador…"}));
+    let pedido = cloud::chat_request(api, base, secret, cloud_model, None, &format!("{}{}", f::PLANEJAR, f::esquema()), history, message)?;
+    let raw = cloud::stream(pedido, api, token, |_| {}).await?;
+    let chamadas = f::plano(&raw);
+    if chamadas.is_empty() { return Ok(()); }
+    let modelo = state.models().ok().and_then(|lista| models::choose(&lista, Capability::Text, state.budget(prefs), prefs.context_tokens, None).ok());
+    for chamada in chamadas {
+        let _ = events.send(json!({"type":"status","text":"Consultando este computador…"}));
+        let itens = match f::executar(&chamada, &super::hand::home()) {
+            Ok(itens) => itens,
+            Err(erro) => { outgoing.push_str(&format!("\n\n(A ferramenta {} não pôde ser usada: {erro})", chamada.ferramenta)); continue; }
+        };
+        let candidatos: Vec<f::Item> = itens.into_iter().filter(|i| !f::barrado(i)).collect();
+        let mut enviaveis = Vec::new();
+        if let (Some(modelo), false) = (&modelo, candidatos.is_empty()) {
+            let _ = events.send(json!({"type":"status","text":"Conferindo o que pode ir para a nuvem…"}));
+            let mensagens = vec![json!({"role":"system","content":f::JULGAR}), json!({"role":"user","content":f::julgar_mensagem(&candidatos)})];
+            if let Ok(raw) = state.runtime.complete_json(modelo, prefs, mensagens, f::julgar_esquema(), token).await {
+                enviaveis = f::publicos(&raw, candidatos.len()).into_iter().map(|n| candidatos[n - 1].clone()).collect();
+            }
+        }
+        let retidos = candidatos.len() - enviaveis.len();
+        if enviaveis.is_empty() {
+            outgoing.push_str(&format!("\n\n(A ferramenta {} não trouxe nada que possa ser enviado; diga isso à pessoa se o pedido dependia dela.)", chamada.ferramenta));
+        } else {
+            outgoing.push_str(&f::bloco(&chamada.ferramenta, &enviaveis));
+        }
+        let rotulo = match chamada.ferramenta.as_str() { "abas_do_navegador" => "abas do navegador", outra => outra };
+        let texto = match (enviaveis.len(), retidos) {
+            (0, 0) => format!("Nada encontrado nas {rotulo}"),
+            (0, r) => format!("{r} {} das {rotulo} ficou neste computador", if r == 1 { "item" } else { "itens" }),
+            (e, 0) => format!("Enviado à nuvem: {e} {} das {rotulo}", if e == 1 { "item" } else { "itens" }),
+            (e, r) => format!("Enviado à nuvem: {e} {} das {rotulo} · {r} ficou neste computador", if e == 1 { "item" } else { "itens" }),
+        };
+        let _ = events.send(json!({"type":"routing","text":texto}));
+        if !enviaveis.is_empty() {
+            send_kept(events, extras, json!({"type":"sources","files":enviaveis.iter().map(|i| json!({"id":format!("aba:{}",i.conteudo),"name":format!("{} (enviado à nuvem)", i.titulo),"pages":[]})).collect::<Vec<_>>()}));
+        }
+    }
+    Ok(())
+}
+
+/// A intenção que a nuvem deu a este pedido no Automático (vazia sem entendimento pela nuvem).
+/// Serve de licença para montar as ações deste pedido na nuvem (`acao_pela_nuvem`).
+pub(super) fn intencao_entendida(state: &Core, message: &str) -> Option<String> {
+    state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, u)| m == message && u.nuvem).map(|(_, u)| u.intencao).filter(|i| !i.is_empty())
+}
+
+/// O Automático já usou a nuvem (anonimizada) no pedido em andamento: ações dele podem ser
+/// planejadas lá também (o plano do Hand, que não tem a mensagem original à mão).
+pub(super) fn nuvem_liberada(state: &Core) -> bool {
+    state.understood.lock().ok().and_then(|k| k.as_ref().map(|(_, u)| u.nuvem)).unwrap_or(false)
+}
+
+/// A tarefa pedida: pela intenção entendida; sem entendimento (nenhum modelo), pelas palavras.
+pub(super) fn quer_tarefa(intencao: &Option<String>, tarefa: &str, palavras: impl FnOnce() -> bool) -> bool {
+    match intencao { Some(i) => i == tarefa, None => palavras() }
+}
+
+/// Entende o pedido antes de qualquer tarefa (decisão do usuário, 03/12/2026: as tarefas saem do
+/// sentido do pedido, não de palavras fixas). No Automático com nuvem permitida, pela nuvem com o
+/// pedido anonimizado (`research::automatic_route`, que também decide o destino); senão, pelo
+/// modelo local. Fica guardado para o resto da resposta. `None` só sem nenhum modelo de texto:
+/// aí as palavras de cada tarefa continuam valendo (a Ayla funciona sem IA).
+async fn entender_envio(state: &Core, prefs: &Preferences, request: &ChatRequest, events: &Channel<Value>, token: &CancellationToken)
+    -> (Option<Understanding>, Option<super::research::AutoRoute>) {
+    let guardado = |state: &Core| state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| *m == request.message).map(|(_, u)| u);
+    if let Some(u) = guardado(state) { return (Some(u), None); }
+    let Ok(lista) = state.models() else { return (None, None) };
+    let Ok(model) = models::choose(&lista, Capability::Text, state.budget(prefs), prefs.context_tokens, None) else { return (None, None) };
+    let _ = events.send(json!({"type":"status","text":"Entendendo o pedido…"}));
+    let recente = state.store.lock().map(|db| conversa_recente_em(&db, &request.conversation, request.placement.parent)).unwrap_or_default();
+    let consent = state.store.lock().ok().and_then(|db| db.consent(&request.conversation).ok()).unwrap_or(false);
+    let nuvem = request.automatic && request.auto_route.as_deref() != Some("local") && prefs.usage_mode != UsageMode::LocalOnly
+        && (prefs.usage_mode != UsageMode::PerConversation || consent) && prefs.cloud_platform().is_some()
+        && request.sensitivity != Sensitivity::Sensitive && request.attachments.is_empty() && request.references.is_empty();
+    let mut rota = None;
+    if nuvem {
+        rota = Some(super::research::automatic_route(state, prefs, &request.message, &recente, token).await);
+        if let Some(u) = guardado(state) { return (Some(u), rota); }
+    }
+    let u = understand(state, &model, prefs, json!(request.message), &recente, token).await;
+    if let (Some(u), Ok(mut kept)) = (&u, state.understood.lock()) { *kept = Some((request.message.clone(), u.clone())); }
+    (u, rota)
+}
+
+/// Monta uma ação (rotina, lembrete) na nuvem: só quando o Automático já entendeu este pedido pela
+/// nuvem (permissão da conversa e anonimização conferidas). O pedido vai anonimizado e os dados
+/// voltam no computador. `None`: o modelo local monta (sem nuvem, assunto sensível ou falha).
+pub(super) async fn acao_pela_nuvem(state: &Core, prefs: &Preferences, message: &str, instrucoes: &str, token: &CancellationToken) -> Option<String> {
+    intencao_entendida(state, message)?;
+    let model = state.models().ok().and_then(|m| models::choose(&m, Capability::Text, state.budget(prefs), prefs.context_tokens, None).ok())?;
+    let preparado = super::anonimizar::preparar(state, &model, prefs, message, "", token).await.filter(|p| !p.sensivel)?;
+    let (api, base, secret, modelo) = state.nuvem_do_entendimento(prefs).await?;
+    let pedido = cloud::chat_request(api, &base, &secret, &modelo, None, &format!("{instrucoes} Responda somente o objeto JSON."), &[], &preparado.mensagem).ok()?;
+    let raw = cloud::stream(pedido, api, token, |_| {}).await.ok()?;
+    Some(preparado.anonimo.restaurar(&raw))
+}
+
+/// Ferramentas numa resposta neste computador: plano do modelo local, execução local, sem nada
+/// para a nuvem. Devolve o bloco para as instruções.
+async fn ferramentas_locais(state: &Core, prefs: &Preferences, model: &models::Model, message: &str,
+    events: &Channel<Value>, extras: &std::sync::Mutex<Value>, token: &CancellationToken) -> String {
+    use super::ferramentas as f;
+    let _ = events.send(json!({"type":"status","text":"Consultando este computador…"}));
+    let mensagens = vec![json!({"role":"system","content":format!("{}{}", f::PLANEJAR, f::esquema())}), json!({"role":"user","content":message})];
+    let Ok(raw) = state.runtime.complete_json(model, prefs, mensagens, f::plano_esquema(), token).await else { return String::new() };
+    let mut bloco = String::new();
+    for chamada in f::plano(&raw) {
+        let rotulo = match chamada.ferramenta.as_str() { "abas_do_navegador" => "abas do navegador", outra => outra };
+        match f::executar(&chamada, &super::hand::home()) {
+            Ok(itens) if !itens.is_empty() => {
+                bloco.push_str(&f::bloco_local(&chamada.ferramenta, &itens));
+                let _ = events.send(json!({"type":"routing","text":format!("{} {} das {rotulo} · resposta neste computador", itens.len(), if itens.len() == 1 { "item" } else { "itens" })}));
+                send_kept(events, extras, json!({"type":"sources","files":itens.iter().map(|i| json!({"id":format!("aba:{}",i.conteudo),"name":i.titulo,"pages":[]})).collect::<Vec<_>>()}));
+            }
+            Ok(_) => bloco.push_str(&format!("\n\n(A ferramenta {} não encontrou nada; diga isso à pessoa e não invente endereços.)", chamada.ferramenta)),
+            Err(erro) => bloco.push_str(&format!("\n\n(A ferramenta {} não pôde ser usada: {erro}. Diga isso à pessoa e não invente endereços.)", chamada.ferramenta)),
+        }
+    }
+    bloco
 }
 
 /// Pedido de mudança logo depois de uma resposta sobre uma ficha, sem dizer qual ("altera o nome
@@ -5470,9 +5710,28 @@ async fn create_designs(state: &Core, prefs: &Preferences, request: &ChatRequest
         if token.is_cancelled() { return Err("Tarefa interrompida".into()); }
         let label = if brief.count > 1 { format!("Montando a opção {} de {}…", index + 1, brief.count) } else { "Montando o design…".into() };
         let _ = events.send(json!({"type":"status","text":label}));
-        let raw = state.runtime.complete_json_sized(&model, prefs, ai::layout_request(&brief, &fonts, photos.len(), index, &previous),
-            ai::layout_schema(&fonts, photos.len()), 3000, if brief.count > 1 { 0.8 } else { 0.5 }, token).await;
-        let Some(layout) = raw.ok().and_then(|r| ai::parse_layout(&r, brief.format, &fonts, photos.len())) else { failed += 1; continue };
+        let pedido = ai::layout_request(&brief, &fonts, photos.len(), index, &previous);
+        // Layout pela nuvem quando o design não tem dado pessoal e o Automático já usou a nuvem para
+        // este pedido; o resumo (sem dado pessoal) é o que vai. Falhou: o modelo local monta.
+        let pela_nuvem = if !brief.personal && intencao_entendida(state, &request.message).is_some() {
+            match state.nuvem_do_entendimento(prefs).await {
+                Some((api, base, secret, modelo)) => {
+                    let sistema = format!("{} Responda somente o objeto JSON.", pedido[0]["content"].as_str().unwrap_or_default());
+                    match cloud::chat_request(api, &base, &secret, &modelo, None, &sistema, &[], pedido[1]["content"].as_str().unwrap_or_default()) {
+                        Ok(p) => cloud::stream(p, api, token, |_| {}).await.ok().and_then(|r| { let (a, b) = (r.find('{')?, r.rfind('}')?); ai::parse_layout(&r[a..=b], brief.format, &fonts, photos.len()) }),
+                        Err(_) => None,
+                    }
+                }
+                None => None,
+            }
+        } else { None };
+        if index == 0 && pela_nuvem.is_some() { let _ = events.send(json!({"type":"routing","text":"Layout montado na nuvem (só o resumo do design, sem dado pessoal) · salvo neste computador"})); }
+        let layout = match pela_nuvem {
+            Some(l) => Some(l),
+            None => state.runtime.complete_json_sized(&model, prefs, pedido, ai::layout_schema(&fonts, photos.len()), 3000, if brief.count > 1 { 0.8 } else { 0.5 }, token).await
+                .ok().and_then(|r| ai::parse_layout(&r, brief.format, &fonts, photos.len())),
+        };
+        let Some(layout) = layout else { failed += 1; continue };
         previous.push(ai::summary(&layout, index));
         let draft = ai::draft(brief.format, &layout, |name| design::icons(&pack, name, 0, 1)["items"][0]["svg"].as_str().map(str::to_string), &photos);
         let name = if brief.count > 1 { format!("{} · opção {}", brief.name, index + 1) } else { brief.name.clone() };
@@ -5540,9 +5799,20 @@ pub async fn chat(
     let mut metric_model = String::from("unresolved");
     let mut origin = None;
     let mut recalled = 0usize;
+    // O que fazer sai do entendimento do pedido, não de palavras (só sem modelo nenhum).
+    // Os botões "Criar design" e "Usar o computador" já dizem a tarefa.
+    let (entendido, rota_entendida) = if project_context || request.hand || request.design { (None, None) } else {
+        match state.prefs() { Ok(prefs) => entender_envio(&state, &prefs, &request, &events, &token).await, Err(_) => (None, None) }
+    };
+    let intencao: Option<String> = if request.hand { Some("computador".into()) } else if request.design { Some("design".into()) }
+        else { entendido.as_ref().map(|u| u.intencao.clone()) };
     // "Cria uma nota com o próximo gancho…": a resposta é escrita como sempre (notas, nuvem se
-    // aceita) e guardada como nota ao lado da nota em que se baseou (`based_on`).
-    let writing_note = !project_context && athena::writes_note(&request.message) && request.attachments.is_empty();
+    // aceita) e guardada como nota ao lado da nota em que se baseou (`based_on`). Sem conteúdo
+    // dito no pedido e consultando as notas dela (ou, sem modelo, num pedido longo).
+    let quer_nota = quer_tarefa(&intencao, "nota", || athena::note_request(&request.message));
+    let writing_note = !project_context && quer_nota && request.attachments.is_empty() && !athena::save_last_request(&request.message)
+        && athena::explicit_note(&request.message).is_none()
+        && entendido.as_ref().map_or(request.message.split_whitespace().count() >= 25, |u| u.consult);
     let mut based_on: Option<String> = None;
     // Gerar de novo/editar: a nota da versão anterior não conta como "o último" e é substituída.
     let siblings: Vec<Value> = if writing_note { state.store.lock().ok().and_then(|db| db.sibling_notes(&request.conversation, &request.placement).ok()).unwrap_or_default() } else { Vec::new() };
@@ -5554,16 +5824,75 @@ pub async fn chat(
         // Rotinas ("checa o preço a cada 1 hora", "bom dia quando eu abrir o PC"): montadas pelo
         // modelo local, neste computador, e chegam desligadas para a pessoa ativar.
         if !project_context && request.attachments.is_empty() && !request.hand {
-            if let Some(reply) = rotinas::rotina_conversa(&state, &request.message, &events, &extras).await? {
+            // Mudar ou desligar uma rotina que existe fica em Hand › Rotinas.
+            let rotina = quer_tarefa(&intencao, "rotina", || super::rotinas::pedido(&request.message))
+                && (intencao.is_none() || !super::rotinas::muda_existente(&request.message));
+            if let Some(reply) = rotinas::rotina_conversa(&state, &request.message, rotina, &events, &extras).await? {
                 metric_model = "rotinas".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
                 let _ = events.send(json!({"type":"token","text":reply}));
                 return Ok(());
             }
         }
+        // "Aprende meu jeito de escrever" (com conversas do WhatsApp anexadas ou não): refaz a nota
+        // Ayla/Eu.md neste computador. Com anexos, pergunta antes qual autor é a pessoa.
+        let estilo_pendente: Option<(Vec<String>, String)> = {
+            let anterior = state.store.lock().map_err(|_| "Dados ocupados")?.recent_extras(&request.conversation, request.placement.parent, 1).unwrap_or_default().into_iter().next();
+            anterior.and_then(|e| {
+                let arquivos: Vec<String> = e["estilo_ref"]["arquivos"].as_array()?.iter().filter_map(|a| a.as_str().map(str::to_string)).collect();
+                let autores: Vec<String> = e["estilo_ref"]["autores"].as_array()?.iter().filter_map(|a| a.as_str().map(str::to_string)).collect();
+                super::whatsapp::escolhido(&request.message, &autores).map(|autor| (arquivos, autor))
+            })
+        };
+        if !project_context && (estilo_pendente.is_some() || quer_tarefa(&intencao, "estilo", || super::estilo::pede_atualizar(&request.message))) {
+            let mut reply = String::new();
+            let mut importar: Option<(Vec<String>, String)> = estilo_pendente;
+            if importar.is_none() && !request.attachments.is_empty() {
+                let autores = autores_whatsapp(&state, &request.attachments);
+                if autores.is_empty() {
+                    reply = "Não reconheci uma conversa exportada do WhatsApp nesses arquivos. No celular, use **Exportar conversa › Sem mídia** e anexe o `.txt` (no iPhone, abra o `.zip` em Arquivos e anexe o `_chat.txt`).".into();
+                } else {
+                    let nomes: Vec<String> = autores.iter().map(|(a, _)| a.clone()).collect();
+                    match super::whatsapp::escolhido(&request.message, &nomes) {
+                        Some(autor) => importar = Some((request.attachments.clone(), autor)),
+                        None => {
+                            send_kept(&events, &extras, json!({"type":"estilo_ref","item":{"arquivos":request.attachments,"autores":nomes}}));
+                            reply = format!("Qual desses é você? Vou guardar só as suas mensagens; as das outras pessoas ficam de fora.\n\n{}",
+                                autores.iter().take(15).enumerate().map(|(i, (a, n))| format!("{}. {a} ({n} mensagens)", i + 1)).collect::<Vec<_>>().join("\n"));
+                        }
+                    }
+                }
+            }
+            if reply.is_empty() {
+                let importadas = match &importar {
+                    Some((arquivos, autor)) => match importar_whatsapp(&state, arquivos, autor) { Ok(n) => Ok(Some(n)), Err(e) => Err(e) },
+                    None => Ok(None),
+                };
+                reply = match importadas {
+                    Err(erro) => format!("Não consegui ler as conversas: {erro}"),
+                    Ok(n) => {
+                        let _ = events.send(json!({"type":"status","text":"Lendo as suas mensagens para aprender o seu jeito de escrever…"}));
+                        let antes = n.map(|n| format!("Guardei {n} mensagens suas (só neste computador; as das outras pessoas ficaram de fora). ")).unwrap_or_default();
+                        match gerar_estilo(&state, &prefs, &token).await {
+                            Ok(corpo) => format!("{antes}Pronto! Salvei o seu jeito de escrever na nota **{}** da Athena. Edite à vontade; eu uso quando escrevo algo para você enviar ou publicar.\n\n{corpo}", super::estilo::CAMINHO),
+                            Err(erro) => format!("{antes}Não consegui aprender o seu jeito de escrever agora: {erro}"),
+                        }
+                    }
+                };
+            }
+            metric_model = "estilo".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
+            let _ = events.send(json!({"type":"token","text":reply}));
+            return Ok(());
+        }
         // Lembretes: criados neste computador e confirmados com data e hora, sem passar pela nuvem.
-        if !project_context && reminders::is_request(&request.message)&&request.attachments.is_empty(){
+        if !project_context && quer_tarefa(&intencao, "lembrete", || reminders::is_request(&request.message))&&request.attachments.is_empty(){
             let now=reminders::now_local();
             let mut parsed=reminders::parse(&request.message,now);
+            if parsed.is_none(){
+                let instrucoes=reminders::model_request(&request.message,now)[0]["content"].as_str().unwrap_or_default().to_string();
+                if let Some(raw)=acao_pela_nuvem(&state,&prefs,&request.message,&instrucoes,&token).await{
+                    parsed=raw.find('{').zip(raw.rfind('}')).and_then(|(a,b)|reminders::parse_model(&raw[a..=b],now));
+                }
+            }
             if parsed.is_none(){
                 if let Ok(model)=state.models().and_then(|m|models::choose(&m,Capability::Text,state.budget(&prefs),prefs.context_tokens,None)){
                     let _=events.send(json!({"type":"status","text":"Entendendo o lembrete…"}));
@@ -5586,7 +5915,7 @@ pub async fn chat(
                     use tauri::Emitter;let _=app.emit("reminders-updated",());
                     reminders::confirmation(&p,now)
                 }
-                None=>"Não entendi quando devo te lembrar. Diga, por exemplo: \"me lembra amanhã às 9h de ligar pro médico\" ou \"me lembra toda segunda às 7h de ir pra academia\".".to_string(),
+                None=>"Não entendi quando devo te lembrar. Diga, por exemplo: \"me lembra amanhã às 9h de ligar pro médico\" ou \"me lembra toda segunda às 7h de ir pra academia\". Para mudar ou cancelar um lembrete que já existe, use a lista de lembretes.".to_string(),
             };
             metric_model="lembretes".into();first=Some(start.elapsed().as_millis() as u64);chunks+=1;partial.push_str(&reply);
             let _=events.send(json!({"type":"token","text":reply}));
@@ -5615,11 +5944,15 @@ pub async fn chat(
             // Fontes escolhidas na barra: "imagens:<fonte>" e "academico:<fonte>".
             let picked=|prefix:&str|->Vec<String>{request.bases.iter().filter_map(|b|b.strip_prefix(prefix).map(str::to_string)).collect()};
             let (image_only,academic_only)=(picked("imagens:"),picked("academico:"));
-            let mut image_kind=super::images::request(&request.message).or((!image_only.is_empty()).then_some(super::images::Kind::Reference));
+            // Busca de imagens pela intenção entendida (sem modelo, pelas palavras); o tipo (wallpaper,
+            // referência…) vem do pedido. Fonte escolhida na barra também pede a busca.
+            let quer_imagens=intencao.as_deref()==Some("imagens");
+            let mut image_kind=if intencao.is_none()||quer_imagens{super::images::request(&request.message)}else{None}
+                .or((!image_only.is_empty()).then_some(super::images::Kind::Reference));
             // Continuação da busca anterior ("procura uns numa vibe mais escura agora"): mesmo tipo,
             // com o assunto anterior refinado pelo pedido novo.
             let mut previous_query=None;
-            if image_kind.is_none()&&super::images::follow_up(&request.message){
+            if image_kind.is_none()&&((intencao.is_none()&&super::images::follow_up(&request.message))||quer_imagens){
                 if let Some(parent)=request.placement.parent{
                     let kept=state.store.lock().map_err(|_|"Dados ocupados")?.message_extras(&request.conversation,parent).ok().flatten();
                     if let Some(query)=kept.as_ref().and_then(|e|e["images"]["query"].as_str()).filter(|q|!q.trim().is_empty()){
@@ -5628,6 +5961,7 @@ pub async fn chat(
                     }
                 }
             }
+            if image_kind.is_none()&&quer_imagens{image_kind=Some(super::images::Kind::Reference);}
             if let Some(kind)=image_kind{
                 let (rules,asked)=match &previous_query{
                     Some(query)=>(super::images::refine_terms(query,&request.message),format!("Busca anterior: {query}\nPedido novo: {}",request.message)),
@@ -5688,10 +6022,10 @@ pub async fn chat(
         let (mut context,consent,history_turns)={let db=state.store.lock().map_err(|_|"Dados ocupados")?;(db.context(&request.conversation,request.placement.parent,prefs.history_messages,prefs.history_chars).map_err(|_|"Falha ao consultar conversa")?,db.consent(&request.conversation).map_err(|_|"Conversa não encontrada")?,
             db.history_turns(&request.conversation,request.placement.parent,prefs.history_messages,prefs.history_chars).map_err(|_|"Falha ao consultar conversa")?)};
         // Trocas anteriores que podem ir à nuvem; as retidas ficam neste computador.
-        let (cloud_history,held_turns)=super::research::cloud_history(&history_turns);
+        let (cloud_history,held_turns)=super::research::cloud_history(&history_turns,request.automatic);
         let referenced=request.references.iter().map(|r|r.content.as_str()).collect::<Vec<_>>().join("\n");
         // Athena: "cria uma nota…" e "salva isso como nota" gravam a nota neste computador.
-        if !project_context && !writing_note && athena::note_request(&request.message)&&request.attachments.is_empty(){
+        if !project_context && !writing_note && quer_nota&&request.attachments.is_empty(){
             let note_root=match state.store.lock().map_err(|_|"Dados ocupados")?.conversation_project(&request.conversation).ok().flatten(){Some(p)=>format!("project:{p}"),None=>"ayla".to_string()};
             let root=state.athena_path(&prefs,&note_root)?;
             let last_answer=context.iter().rev().find(|m|m["role"]=="assistant").and_then(|m|m["content"].as_str()).map(str::to_string);
@@ -5732,7 +6066,8 @@ pub async fn chat(
         let anexos_hand = if project_context { None } else { attached_images(&state, &request)? };
         if let Some(anexos) = &anexos_hand {
             let anteriores_hand: Vec<Value> = state.store.lock().map_err(|_| "Dados ocupados")?.recent_extras(&request.conversation, request.placement.parent, 4).unwrap_or_default();
-            if let Some(reply) = hand::hand_conversa(&state, &request.message, request.hand, &anteriores_hand, anexos, &events, &extras, &token).await? {
+            let forcar = request.hand || intencao.as_deref() == Some("computador");
+            if let Some(reply) = hand::hand_conversa(&state, &request.message, forcar, intencao.is_none(), &anteriores_hand, anexos, &events, &extras, &token).await? {
                 metric_model = "hand".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
                 let _ = events.send(json!({"type":"token","text":reply}));
                 return Ok(());
@@ -5747,7 +6082,7 @@ pub async fn chat(
                 Some(choice) => super::research::confirmed_route(&request.message, choice),
                 // Nota escrita a partir das notas: sem a pergunta do cartão, fica neste computador.
                 None if writing_note => AutoRoute::Local,
-                None => super::research::automatic_route(&state,&prefs,&request.message,&token).await,
+                None => match rota_entendida { Some(rota) => rota, None => super::research::automatic_route(&state,&prefs,&request.message,&state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default(),&token).await },
             }
         } else { AutoRoute::Local };
         // Sem a resposta da pessoa, a dúvida fica neste computador. Mensagens anteriores retidas
@@ -5760,8 +6095,9 @@ pub async fn chat(
         // Finanças: a Ayla consulta o resumo da Moneta. Esses dados ficam neste computador em
         // qualquer modo, então a resposta é local (com modelo, ou direta, sem modelo).
         let finance={use tauri::Manager;let organ=app.state::<super::organs::Organ>();
-            if organ.installed()&&super::organs::finance_question(&request.message){Some(organ.finance().await)}else{None}};
-        let use_cloud=use_cloud&&!project_context&&finance.is_none();
+            if organ.installed()&&(super::organs::finance_question(&request.message)||intencao.as_deref()==Some("financas")){Some(organ.finance().await)}else{None}};
+        // Fichas são dados da Athena: ficam neste computador também na nuvem escolhida à mão.
+        let use_cloud=use_cloud&&!project_context&&finance.is_none()&&intencao.as_deref()!=Some("ficha");
         if let Some(data)=&finance{let _=events.send(json!({"type":"routing","text":match data{Ok(_)=>"Moneta consultada · resposta neste computador".to_string(),Err(e)=>format!("Moneta indisponível: {e}")}}));}
         // Bases públicas curadas: o modelo local consulta a base instalada. No Automático a
         // resposta fica neste computador; a nuvem escolhida à mão ainda não recebe os dados.
@@ -5806,13 +6142,14 @@ pub async fn chat(
         images.truncate(files::MAX_IMAGES);
         // Entender o pedido (e a imagem): palavras-chave, se vale consultar os dados locais e do que se trata.
         // O Automático já pode ter feito isso antes do envio; sem imagem, reaproveita.
-        let plan=if use_cloud{Understanding::unknown()}else if let Some(done)=state.understood.lock().ok().and_then(|mut k|k.take()).filter(|(m,_)|*m==request.message).map(|(_,u)|u){done}else{
+        let plan=if use_cloud{Understanding::unknown()}else if let Some(done)=state.understood.lock().ok().and_then(|k|k.clone()).filter(|(m,_)|*m==request.message).map(|(_,u)|u){done}else{
             let _=events.send(json!({"type":"status","text":"Entendendo o pedido…"}));
+            let recent_for_understanding=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
             let planned=async{
                 let list=state.models().ok()?;
                 let kind=if images.is_empty(){Capability::Text}else{Capability::Vision};
                 let model=models::choose(&list,kind,state.budget(&prefs),prefs.context_tokens,request.model.as_deref()).ok()?;
-                understand(&state,&model,&prefs,with_images(&request.message,&images).ok()?,&token).await
+                understand(&state,&model,&prefs,with_images(&request.message,&images).ok()?,&recent_for_understanding,&token).await
             }.await;
             planned.unwrap_or_else(Understanding::unknown)
         };
@@ -5820,14 +6157,14 @@ pub async fn chat(
         // rápida, antes, não pegou). Vira plano para aprovar, neste computador.
         if let Some(anexos) = anexos_hand.as_ref().filter(|_| !project_context && !use_cloud && !request.design && plan.computador) {
             let anteriores_hand: Vec<Value> = state.store.lock().map_err(|_| "Dados ocupados")?.recent_extras(&request.conversation, request.placement.parent, 4).unwrap_or_default();
-            if let Some(reply) = hand::hand_conversa(&state, &request.message, true, &anteriores_hand, anexos, &events, &extras, &token).await? {
+            if let Some(reply) = hand::hand_conversa(&state, &request.message, true, false, &anteriores_hand, anexos, &events, &extras, &token).await? {
                 metric_model = "hand".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
                 let _ = events.send(json!({"type":"token","text":reply}));
                 return Ok(());
             }
         }
         // Designs: pelo botão "Criar design" ou quando o entendimento reconhece o pedido.
-        if !project_context && (request.design||(!use_cloud&&plan.design)){
+        if !project_context && (request.design||(!use_cloud&&(plan.design||intencao.as_deref()==Some("design")))){
             // Fotos de bancos livres só num pedido público: o Automático já o classificou assim ao
             // escolher a nuvem; nas respostas locais, vale o entendimento.
             let public=if use_cloud{request.automatic}else{matches!(plan.privacy,super::understand::Privacy::Public|super::understand::Privacy::Search)&&!plan.offline};
@@ -5840,12 +6177,13 @@ pub async fn chat(
         // Fichas de RPG: sempre neste computador (o pedido com "ficha" nunca vai para a nuvem).
         let anteriores: Vec<Value> = state.store.lock().map_err(|_| "Dados ocupados")?.recent_extras(&request.conversation, request.placement.parent, 6).unwrap_or_default();
         let seguinte = anteriores.first().is_some_and(|e| if pergunta_de_ficha(e) { super::fichas::sim_ou_nao(&request.message).is_some() || super::fichas::pede_mudanca(&request.message) } else { fala_de_ficha(e) && super::fichas::pede_mudanca(&request.message) });
-        if !project_context && !use_cloud && (plan.ficha || super::fichas::pedido(&request.message) || seguinte) {
+        let quer_ficha = plan.ficha || quer_tarefa(&intencao, "ficha", || super::fichas::pedido(&request.message));
+        if !project_context && !use_cloud && (quer_ficha || seguinte) {
             // Conversa recente (neste computador): o nome que ela já deu ao personagem de uma ficha nova.
             let recente = state.store.lock().map_err(|_| "Dados ocupados")?.context(&request.conversation, request.placement.parent, 6, 6000).unwrap_or_default().iter()
                 .filter_map(|m| Some(format!("{}: {}", if m["role"] == "user" { "Pessoa" } else { "Ayla" }, m["content"].as_str()?.chars().take(1500).collect::<String>()))).collect::<Vec<_>>().join("\n");
             let anexos: Vec<String> = { let db = state.store.lock().map_err(|_| "Dados ocupados")?; request.attachments.iter().filter_map(|id| db.file(id).ok().flatten().map(|f| f.name)).collect() };
-            if let Some(reply) = ficha_conversa(&state, &prefs, &request.message, &recente, &anexos, &anteriores, plan.ficha || seguinte, &events, &extras, &token).await? {
+            if let Some(reply) = ficha_conversa(&state, &prefs, &request.message, &recente, &anexos, &anteriores, quer_ficha || seguinte, &events, &extras, &token).await? {
                 metric_model = "fichas".into(); first = Some(start.elapsed().as_millis() as u64); chunks += 1; partial.push_str(&reply);
                 let _ = events.send(json!({"type":"token","text":reply}));
                 return Ok(());
@@ -5931,6 +6269,21 @@ pub async fn chat(
                 Some(Err(error))=>system.push_str(&format!("\n\nA Moneta (finanças) não pôde ser consultada agora: {error} Se a pessoa perguntar sobre finanças, explique isso e não invente valores.")),
                 None=>{}
             }
+            // Texto para a pessoa enviar: no jeito dela, com mensagens dela como amostra (só aqui, local).
+            if plan.por_mim {
+                if let Some((estilo, criada)) = estilo_da_pessoa(&state, &prefs, true, &events, &token).await {
+                    let textos = escrita_da_pessoa(&state, 1000, 300).unwrap_or_default();
+                    system.push_str(&super::estilo::bloco(&estilo, &super::estilo::exemplos(&textos, &request.message, 3)));
+                    let _ = events.send(json!({"type":"routing","text":if criada { format!("Aprendi o seu jeito de escrever e salvei em {}", super::estilo::CAMINHO) } else { format!("No seu jeito de escrever ({})", super::estilo::CAMINHO) }}));
+                }
+            }
+            // Ferramentas (abas do navegador) numa resposta neste computador: o modelo local planeja e
+            // usa os itens reais, em vez de inventar endereços.
+            if plan.ferramentas {
+                if let Ok(model) = &selection {
+                    system.push_str(&ferramentas_locais(&state, &prefs, model, &request.message, &events, &extras, &token).await);
+                }
+            }
             // Agenda (calendário da Athena): só em respostas neste computador, de ontem até 30 dias.
             if plan.agenda{
                 let items=state.store.lock().map_err(|_|"Dados ocupados")?.events().unwrap_or_default().into_iter()
@@ -5956,8 +6309,23 @@ pub async fn chat(
         let mut report=|event:Value|{if event["type"]=="timings"{timings=event["timings"].clone();return;}if let Some(text)=event["text"].as_str(){if first.is_none(){first=Some(start.elapsed().as_millis() as u64);}partial.push_str(text);chunks+=1;}if events.send(event).is_err(){token.cancel();}};
         if use_cloud{
             metric_model = prefs.cloud_model.clone();
-            // Notas que a pessoa aceitou enviar: relidas e conferidas de novo agora.
+            // Automático: o pedido e as trocas anteriores vão anonimizados (decisão do usuário,
+            // 03/12/2026); a nuvem não guarda a sessão, então a conversa vai junto a cada envio, com
+            // os mesmos marcadores. Os dados voltam neste computador, enquanto a resposta chega.
+            let mut anonimo=super::anonimizar::Anonimo::default();
+            let mut cloud_history=cloud_history;
             let mut outgoing_message=request.message.clone();
+            if request.automatic{
+                let _=events.send(json!({"type":"status","text":"Protegendo os dados pessoais…"}));
+                let marcador=state.models().ok().and_then(|m|models::choose(&m,Capability::Text,state.budget(&prefs),prefs.context_tokens,None).ok());
+                let conversa=super::anonimizar::preparar_conversa(&state,marcador.as_ref(),&prefs,&cloud_history,&request.message,&token).await;
+                if conversa.sensivel{return Err("A conversa tem um assunto sensível, então fica neste computador. Responda neste computador para continuar.".into());}
+                if !conversa.anonimo.trocas.is_empty(){
+                    let _=events.send(json!({"type":"routing","text":format!("{} {} pessoa{} trocado{} por marcadores antes da nuvem",conversa.anonimo.trocas.len(),if conversa.anonimo.trocas.len()==1{"dado"}else{"dados"},if conversa.anonimo.trocas.len()==1{"l"}else{"is"},if conversa.anonimo.trocas.len()==1{""}else{"s"})}));
+                }
+                cloud_history=conversa.historico;outgoing_message=conversa.mensagem;anonimo=conversa.anonimo;
+            }
+            // Notas que a pessoa aceitou enviar: relidas e conferidas de novo agora.
             if !request.notes.is_empty(){
                 let project=state.store.lock().map_err(|_|"Dados ocupados")?.conversation_project(&request.conversation).map_err(|_|"Conversa não encontrada")?;
                 let notes=super::note_offer::confirmed(&state,&prefs,&request.notes,project.as_deref())?;
@@ -5992,6 +6360,7 @@ pub async fn chat(
             // Referências: só memórias públicas, iguais ao revisado e do escopo desta conversa.
             let mut instructions=if request.automatic { include_str!("persona.txt").trim() } else { prefs.system_prompt() }.to_owned();
             instructions.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
+            if !anonimo.trocas.is_empty(){instructions.push_str(super::anonimizar::USAR_MARCADORES);}
             if !request.references.is_empty(){
                 let db=state.store.lock().map_err(|_|"Dados ocupados")?;
                 let project=db.conversation_project(&request.conversation).map_err(|_|"Conversa não encontrada")?;
@@ -6002,12 +6371,36 @@ pub async fn chat(
             }
             // Trocas anteriores públicas acompanham o pedido; nada fica guardado no provedor.
             if held_turns>0{let _=events.send(json!({"type":"routing","text":format!("{held_turns} {} anterior{} ficou neste computador",if held_turns==1{"troca"}else{"trocas"},if held_turns==1{""}else{"es"})}));}
-            origin = Some(if web_search { "cloud_search" } else { "cloud" });
+            // Ferramentas (decisão de 02/12/2026): a nuvem planeja com o esquema, sem dados; o
+            // computador executa; só o que o modelo local julgar público vai junto ao pedido.
+            let quer_ferramentas = state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| *m == request.message).is_some_and(|(_, u)| u.ferramentas);
+            if quer_ferramentas {
+                let pedido_enviado = outgoing_message.clone();
+                usar_ferramentas(&state, &prefs, api, &base, &secret, &cloud_model, &cloud_history, &pedido_enviado, &mut outgoing_message, &events, &extras, &token).await?;
+            }
+            let por_mim = state.understood.lock().ok().and_then(|k| k.clone()).filter(|(m, _)| *m == request.message).is_some_and(|(_, u)| u.por_mim);
+            if por_mim {
+                if let Some((estilo, criada)) = estilo_da_pessoa(&state, &prefs, true, &events, &token).await {
+                    if estilo_pode_ir(&state, &prefs, &estilo, &token).await {
+                        instructions.push_str(&super::estilo::bloco(&estilo, &[]));
+                        let _ = events.send(json!({"type":"routing","text":format!("{}Estilo de {} enviado à nuvem", if criada { "Aprendi o seu jeito de escrever · " } else { "" }, super::estilo::CAMINHO)}));
+                    } else {
+                        let _ = events.send(json!({"type":"routing","text":format!("O estilo de {} ficou neste computador (parece ter algo pessoal); edite a nota para usá-lo na nuvem", super::estilo::CAMINHO)}));
+                    }
+                }
+            }
+            origin = Some(if !anonimo.trocas.is_empty() { super::research::ORIGEM_ANONIMA } else if web_search { "cloud_search" } else { "cloud" });
             let mut searched = false;
+            // Os marcadores voltam a ser os dados antes de chegar à tela (um marcador pode vir partido).
+            let mut restaurador=super::anonimizar::Restaurador::new(anonimo);
+            let mut relay=|mut event:Value|{
+                if event["type"]=="token"{if let Some(texto)=event["text"].as_str(){let texto=restaurador.empurrar(texto);if texto.is_empty(){return;}event["text"]=json!(texto);}}
+                report(event)
+            };
             if web_search {
                 let _ = events.send(json!({"type":"status","text":"Pesquisando fontes na web…"}));
                 let outgoing = cloud::search_request(&platform, &secret, &cloud_model, effort, &instructions, &cloud_history, &outgoing_message)?;
-                match cloud::stream_search(outgoing, &token, super::research::wants_youtube(&request.message), &mut report).await {
+                match cloud::stream_search(outgoing, &token, super::research::wants_youtube(&request.message), &mut relay).await {
                     Ok(_) => searched = true,
                     // Sem fontes, a nuvem responde mesmo assim, como conversa (decisão do usuário, 27/11/2026).
                     Err(error) if token.is_cancelled() || !super::research::search_came_empty(&error) => return Err(error),
@@ -6016,8 +6409,11 @@ pub async fn chat(
             }
             if !searched {
                 let outgoing=cloud::chat_request(api,&base,&secret,&cloud_model,effort,&instructions,&cloud_history,&outgoing_message)?;
-                cloud::stream(outgoing,api,&token,&mut report).await?;
+                cloud::stream(outgoing,api,&token,&mut relay).await?;
             }
+            drop(relay);
+            let resto=restaurador.terminar();
+            if !resto.is_empty(){report(json!({"type":"token","text":resto}));}
         }else{
             // Sem modelo local, a pergunta sobre finanças recebe os números da Moneta diretamente.
             if selection.is_err(){if let Some(data)=&finance{
@@ -6087,7 +6483,7 @@ pub async fn chat(
         }
     }
     // Pedido explícito ("lembre que…", "esqueça…"): processar já, sem esperar a pausa.
-    if result.is_ok() && memory::explicit_command(&request.message) && !reminders::is_request(&request.message) {
+    if result.is_ok() && quer_tarefa(&intencao, "memoria", || memory::explicit_command(&request.message)) {
         if let Ok(prefs) = state.prefs() {
             if prefs.memory_auto {
                 match state.remember(&prefs, &request.conversation, "explicit", &token).await {
@@ -6100,6 +6496,8 @@ pub async fn chat(
     if let Ok(mut last) = state.last_activity.lock() {
         *last = Instant::now();
     }
+    // O entendimento (e a liberação da nuvem que ele traz) vale só para esta resposta.
+    if let Ok(mut kept) = state.understood.lock() { if kept.as_ref().is_some_and(|(m, _)| *m == request.message) { *kept = None; } }
     // Título: provisório agora (primeiras palavras), resumido pela Ayla em segundo plano.
     if result.is_ok() && !token.is_cancelled() {
         let current = state.store.lock().ok().and_then(|db| db.conversation_title(&request.conversation).ok());
@@ -6521,6 +6919,22 @@ impl Core {
         let catalog = cloud::models(api, base, secret, false).await?;
         cloud::automatic_model(platform, &catalog).map(str::to_owned)
     }
+    /// Nuvem e modelo para entender pedidos: um modelo rápido do catálogo da conta. `None` sem nuvem.
+    pub(crate) async fn nuvem_do_entendimento(&self, prefs: &Preferences) -> Option<(Api, String, Secret, String)> {
+        let platform = prefs.cloud_platform()?.to_string();
+        let (api, base, secret) = self.cloud_secret(prefs, &platform).await.ok()?;
+        let guardado = self.modelo_entendimento.lock().ok().and_then(|g| g.clone()).filter(|(p, _)| *p == platform).map(|(_, m)| m);
+        let modelo = match guardado {
+            Some(m) => m,
+            None => {
+                let catalogo = cloud::models(api, &base, &secret, false).await.ok()?;
+                let m = cloud::modelo_rapido(&platform, &catalogo).map(str::to_owned).or_else(|_| cloud::automatic_model(&platform, &catalogo).map(str::to_owned)).ok()?;
+                if let Ok(mut g) = self.modelo_entendimento.lock() { *g = Some((platform, m.clone())); }
+                m
+            }
+        };
+        Some((api, base, secret, modelo))
+    }
     /// API, endereço e credencial para falar com a plataforma (renova o acesso do ChatGPT).
     async fn cloud_secret(&self, prefs: &Preferences, platform: &str) -> Result<(Api, String, Secret), String> {
         if platform == "custom" {
@@ -6700,11 +7114,12 @@ pub async fn export_file(app: tauri::AppHandle, state: tauri::State<'_, Core>, i
 }
 /// Link clicado numa resposta: só http/https, no navegador do sistema.
 #[tauri::command]
-pub fn open_web(url: String) -> Result<(), String> {
+pub fn open_web(url: String, background: Option<bool>) -> Result<(), String> {
     let parsed = reqwest::Url::parse(&url).map_err(|_| "Link inválido")?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err("Só links da web podem ser abertos".into());
     }
+    cloud::quiet_focus(background.unwrap_or(false));
     cloud::open_url(parsed.as_str())
 }
 /// Abre só páginas conhecidas (chaves das plataformas e uso do ChatGPT).
@@ -7372,6 +7787,29 @@ mod tests {
     }
 
     #[test]
+    fn imagem_aberta_pelo_gerenciador_tem_as_acoes_de_uma_pasta_conectada() {
+        let root = std::env::temp_dir().join(format!("ayla-aberta-{}", store::id()));
+        let core = Core::open(root.join("dados")).unwrap();
+        let pasta = root.join("Fotos");
+        fs::create_dir_all(&pasta).unwrap();
+        fs::write(pasta.join("praia.png"), b"\x89PNG").unwrap();
+        let (aberta, dir, nome) = core.opened.allow_media(&pasta.join("praia.png").canonicalize().unwrap()).unwrap();
+        assert_eq!(nome, "praia.png");
+        let prefs = core.prefs().unwrap();
+        // Renomear, editar e ampliar usam a própria pasta do arquivo como destino.
+        let place = iris_place(&core, &prefs, &aberta, "", false).unwrap();
+        assert_eq!(place.dir, dir);
+        assert!(!place.athena && !place.internal);
+        let (novo, _) = athena::rename_attachment(&place.root_dir, "praia.png", "praia 2026", false).unwrap();
+        assert_eq!(novo, "praia 2026.png");
+        assert!(core.opened.media(&aberta, "praia 2026.png").is_some(), "o nome novo continua liberado");
+        // Pasta que não foi aberta pelo gerenciador: nada.
+        assert!(iris_place(&core, &prefs, &format!("{}outra", super::super::external::PREFIX), "", false).is_err());
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn notas_para_a_nuvem_so_saem_de_raizes_visiveis_e_conferidas() {
         use super::super::note_offer::{confirmed, read, MAX_CHARS};
         let root = std::env::temp_dir().join(format!("ayla-notas-nuvem-{}", store::id()));
@@ -7946,6 +8384,472 @@ mod tests {
         let (cursor, last) = core.store.lock().unwrap().extraction_range(&conversation).unwrap().unwrap();
         assert_eq!(cursor, until);
         assert!(last > cursor);
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn whatsapp_importa_so_as_mensagens_da_pessoa() {
+        let root = std::env::temp_dir().join(format!("ayla-whatsapp-{}", store::id()));
+        fs::create_dir_all(root.join("files")).unwrap();
+        let core = Core::open(root.clone()).unwrap();
+        fs::write(root.join("files/chat.txt"), "02/12/2024 20:13 - Lucas: oi gente\n02/12/2024 20:14 - Maria: segredo da Maria\n02/12/2024 20:15 - Lucas: blz\n").unwrap();
+        let file = store::FileInfo { id: "f1".into(), name: "chat.txt".into(), kind: files::Kind::Text, bytes: 10, created_at: 0, conversation_id: None, project_id: None, message_id: None, path: "files/chat.txt".into(), extracted: None };
+        core.store.lock().unwrap().insert_file(&file, "x", false).unwrap();
+        assert_eq!(autores_whatsapp(&core, &["f1".into()]), vec![("Lucas".to_string(), 2), ("Maria".to_string(), 1)]);
+        assert_eq!(importar_whatsapp(&core, &["f1".into()], "Lucas").unwrap(), 2);
+        assert_eq!(importar_whatsapp(&core, &["f1".into()], "Lucas").unwrap(), 2, "reimportar não duplica");
+        let guardado = fs::read_to_string(root.join(super::super::estilo::PROPRIAS)).unwrap();
+        assert!(guardado.contains("oi gente") && guardado.contains("blz") && !guardado.contains("segredo"));
+        assert_eq!(super::super::estilo::ler_proprias(&guardado).len(), 2);
+        let escrita = escrita_da_pessoa(&core, 10, 10).unwrap();
+        assert_eq!(escrita[0], "blz", "as importadas vêm primeiro, mais recentes antes");
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Gera o jeito de escrever com o modelo instalado e as mensagens de uma CÓPIA do banco; a nota
+    /// vai para a pasta temporária. Imprime a descrição para conferir a qualidade.
+    #[tokio::test]
+    #[ignore = "usa o modelo de texto instalado e uma cópia do banco; defina AYLA_AVAL_DADOS"]
+    async fn estilo_gerado_com_o_modelo_real() {
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-estilo-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let token = CancellationToken::new();
+        let corpo = gerar_estilo(&core, &prefs, &token).await.unwrap();
+        eprintln!("{corpo}");
+        eprintln!("pode ir à nuvem: {}", estilo_pode_ir(&core, &prefs, &corpo, &token).await);
+        assert!(root.join("athena").join(super::super::estilo::CAMINHO).exists());
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Mede o entendimento de pedidos do modelo local real (fase 1 da frente de inteligência).
+    /// `AYLA_AVAL_DADOS` aponta para a pasta de dados instalada: só os modelos e runtimes são ligados
+    /// (links); o banco é uma cópia descartável. Relatório em `AYLA_AVAL_SAIDA` (opcional).
+    #[tokio::test]
+    #[ignore = "usa o modelo de texto instalado; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_do_entendimento_com_o_modelo_real() {
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        // Cópias descartáveis do banco e das preferências: o app real nunca é aberto por este teste.
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        eprintln!("modelo: {}", model.name);
+        let token = CancellationToken::new();
+        let usar_historico = std::env::var("AYLA_AVAL_SEM_HISTORICO").is_err();
+        let mut medidas = Vec::new();
+        // AYLA_AVAL_CASO: só os casos cujo id contém o texto; AYLA_AVAL_VEZES: repete cada um.
+        let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
+        let vezes: usize = std::env::var("AYLA_AVAL_VEZES").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let casos: Vec<_> = super::super::avaliacao::casos().unwrap().into_iter().filter(|c| c.id.contains(&filtro)).collect();
+        for caso in casos.iter().flat_map(|c| std::iter::repeat(c).take(vezes)) {
+            let inicio = Instant::now();
+            let u = super::super::understand::understand(&core, &model, &prefs, serde_json::json!(caso.mensagem), &if usar_historico { super::super::understand::recent_text(&caso.historico) } else { String::new() }, &token).await;
+            let ms = inicio.elapsed().as_millis();
+            match u {
+                Some(u) => for (campo, m) in super::super::avaliacao::medir_modelo(&caso, &u) { medidas.push((caso.id.clone(), campo, m)); },
+                None => { eprintln!("{}: sem entendimento ({ms} ms)", caso.id); medidas.push((caso.id.clone(), "resposta", (false, "JSON válido".into(), "inválido".into()))); }
+            }
+        }
+        let (_, _, texto) = super::super::avaliacao::relatorio(&format!("entendimento · {}", model.name), &medidas);
+        eprintln!("{texto}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Mede o entendimento feito pela nuvem conectada (o plano do ChatGPT, sem API paga), com os
+    /// mesmos casos fictícios. Usa o login real do cofre; o banco é uma cópia descartável.
+    /// `AYLA_AVAL_NUVEM_MODELO` escolhe o modelo (sem ele, lista os disponíveis e usa o automático);
+    /// `AYLA_AVAL_ESFORCO` define o raciocínio (low, medium…).
+    #[tokio::test]
+    #[ignore = "chama a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_do_entendimento_na_nuvem() {
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-nuvem-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+        let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+        let modelo = match std::env::var("AYLA_AVAL_NUVEM_MODELO") {
+            Ok(m) => m,
+            Err(_) => {
+                let lista = cloud::models(api, &base, &secret, false).await.unwrap();
+                eprintln!("modelos: {}", lista.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", "));
+                cloud::automatic_model(&platform, &lista).unwrap().to_string()
+            }
+        };
+        let esforco = std::env::var("AYLA_AVAL_ESFORCO").ok();
+        if std::env::var("AYLA_AVAL_DIAGNOSTICO").is_ok() {
+            let pedido = cloud::chat_request(api, &base, &secret, &modelo, None, "Responda só {\"ok\":true}", &[], "teste").unwrap();
+            eprintln!("diagnóstico: {:?}", cloud::stream(pedido, api, &CancellationToken::new(), |_| {}).await);
+            return;
+        }
+        let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
+        let token = CancellationToken::new();
+        let mut medidas = Vec::new();
+        let mut tempos = Vec::new();
+        for caso in super::super::avaliacao::casos().unwrap().into_iter().filter(|c| c.id.contains(&filtro)) {
+            let inicio = Instant::now();
+            let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+            let u = super::super::understand::understand_cloud(api, &base, &secret, &modelo, esforco.as_deref(), &caso.mensagem,
+                &super::super::understand::recent_text(&caso.historico), &token).await;
+            tempos.push(inicio.elapsed().as_millis());
+            match u {
+                Some(u) => for (campo, m) in super::super::avaliacao::medir_modelo(&caso, &u) { medidas.push((caso.id.clone(), campo, m)); },
+                None => { eprintln!("{}: sem entendimento", caso.id); medidas.push((caso.id.clone(), "resposta", (false, "JSON válido".into(), "inválido".into()))); }
+            }
+        }
+        tempos.sort();
+        let (_, _, texto) = super::super::avaliacao::relatorio(&format!("entendimento na nuvem · {modelo} · esforço {}", esforco.as_deref().unwrap_or("padrão")), &medidas);
+        eprintln!("{texto}tempo mediano: {} ms · máximo: {} ms", tempos.get(tempos.len() / 2).copied().unwrap_or(0), tempos.last().copied().unwrap_or(0));
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Mede a anonimização (modelo local) e o entendimento da nuvem sobre o texto anonimizado:
+    /// o que precisava sair saiu, o que é público ficou, o assunto sensível ficou local e a nuvem
+    /// continua entendendo. Casos fictícios; relatório com as trocas em `AYLA_AVAL_SAIDA`.
+    /// `AYLA_AVAL_SO_LOCAL` mede só a anonimização (sem nuvem).
+    #[tokio::test]
+    #[ignore = "usa o modelo local e a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_da_anonimizacao() {
+        use super::super::anonimizar;
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-anon-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        let so_local = std::env::var("AYLA_AVAL_SO_LOCAL").is_ok();
+        let nuvem = if so_local { None } else {
+            let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+            let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+            Some((api, base, secret, std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into())))
+        };
+        let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
+        let token = CancellationToken::new();
+        let mut medidas = Vec::new();
+        let mut trocas = String::new();
+        let mut tempos = Vec::new();
+        let mut sensiveis_marcados = Vec::new();
+        for caso in super::super::avaliacao::casos().unwrap().into_iter().filter(|c| c.id.contains(&filtro)) {
+            if super::super::understand::guard(&caso.mensagem) { continue; }
+            let recente = super::super::understand::recent_text(&caso.historico);
+            let inicio = Instant::now();
+            let Some(p) = anonimizar::preparar(&core, &model, &prefs, &caso.mensagem, &recente, &token).await else {
+                medidas.push((caso.id.clone(), "anon_resposta", (false, "ok".into(), "falhou".into()))); continue;
+            };
+            tempos.push(inicio.elapsed().as_millis());
+            if !p.anonimo.trocas.is_empty() { trocas.push_str(&format!("{}: {}\n", caso.id, p.anonimo.trocas.iter().map(|(m, o)| format!("{o} → {m}")).collect::<Vec<_>>().join(" · "))); }
+            for s in caso.esperado["sensiveis"].as_array().into_iter().flatten().filter_map(|s| s.as_str()) {
+                let saiu = !p.mensagem.contains(s) && !p.recente.contains(s);
+                medidas.push((caso.id.clone(), "anon_retirou", (saiu, s.to_string(), if saiu { s.to_string() } else { "ficou".into() })));
+            }
+            for s in caso.esperado["manter"].as_array().into_iter().flatten().filter_map(|s| s.as_str()) {
+                let ficou = p.mensagem.contains(s);
+                medidas.push((caso.id.clone(), "anon_manteve", (ficou, s.to_string(), if ficou { s.to_string() } else { "trocado".into() })));
+            }
+            let esperado_sensivel = caso.esperado["sensivel"].as_bool().unwrap_or(false);
+            if esperado_sensivel || p.sensivel {
+                medidas.push((caso.id.clone(), "anon_sensivel", (esperado_sensivel == p.sensivel, esperado_sensivel.to_string(), p.sensivel.to_string())));
+            }
+            if p.sensivel { sensiveis_marcados.push(caso.id.clone()); continue; }
+            if let Some((_, _, _, modelo)) = &nuvem {
+                // Credencial conferida a cada pedido, como no app (o acesso do ChatGPT vence e é renovado).
+                let (api, base, secret) = core.cloud_secret(&prefs, prefs.cloud_platform().unwrap()).await.unwrap();
+                match super::super::understand::understand_cloud(api, &base, &secret, modelo, None, &p.mensagem, &p.recente, &token).await {
+                    Some(u) => for (campo, m) in super::super::avaliacao::medir_modelo(&caso, &u) { medidas.push((caso.id.clone(), campo, m)); },
+                    None => medidas.push((caso.id.clone(), "resposta", (false, "JSON válido".into(), "inválido".into()))),
+                }
+            }
+        }
+        tempos.sort();
+        let (_, _, texto) = super::super::avaliacao::relatorio(&format!("anonimização ({}) + nuvem{}", model.name, if so_local { " (desligada)" } else { "" }), &medidas);
+        let texto = format!("{texto}anonimização · mediana {} ms · máximo {} ms\nmarcados como sensíveis (ficam locais): {}\n\ntrocas:\n{trocas}",
+            tempos.get(tempos.len() / 2).copied().unwrap_or(0), tempos.last().copied().unwrap_or(0), sensiveis_marcados.join(", "));
+        eprintln!("{texto}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Mede rotinas e lembretes montados a partir do pedido: regra fixa (lembretes), modelo local
+    /// e nuvem conectada, com as mesmas instruções. Casos fictícios em `benchmarks/avaliacao/acoes.jsonl`.
+    #[tokio::test]
+    #[ignore = "usa o modelo local e a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_das_acoes() {
+        use super::super::{avaliacao, reminders, rotinas};
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-acoes-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+        let modelo_nuvem = std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into());
+        let token = CancellationToken::new();
+        let mut medidas = Vec::new();
+        let mut detalhes = String::new();
+        let lembrete_json = |p: &reminders::Parsed| serde_json::json!({"quando": p.when.format("%Y-%m-%dT%H:%M").to_string(), "dia": p.when.format("%Y-%m-%d").to_string(), "repetir": p.repeat.as_str(), "texto": p.text});
+        let confere = |obtido: Option<Value>, esperado: &Value| -> (bool, String) {
+            let Some(mut o) = obtido else { return (false, "nada".into()) };
+            let mut e = esperado.clone();
+            let mut ok = true;
+            if let Some(t) = e.as_object_mut().and_then(|m| m.remove("texto_contem")) {
+                ok &= o["texto"].as_str().is_some_and(|x| x.to_lowercase().contains(&t.as_str().unwrap().to_lowercase()));
+            }
+            if let Some(m) = o.as_object_mut() { m.remove("id"); m.remove("ativa"); }
+            ok &= avaliacao::contem(&o, &e);
+            (ok, o.to_string())
+        };
+        for linha in avaliacao::ACOES.lines().filter(|l| !l.trim().is_empty()) {
+            let caso: Value = serde_json::from_str(linha).unwrap();
+            let (id, tipo, mensagem) = (caso["id"].as_str().unwrap(), caso["tipo"].as_str().unwrap(), caso["mensagem"].as_str().unwrap());
+            let agora = chrono::NaiveDateTime::parse_from_str(caso["agora"].as_str().unwrap(), "%Y-%m-%dT%H:%M").unwrap();
+            let esperado = &caso["esperado"];
+            let (mensagens, esquema) = if tipo == "rotina" { (rotinas::pedido_modelo(mensagem, agora), rotinas::pedido_schema()) } else { (reminders::model_request(mensagem, agora), reminders::model_schema()) };
+            let ler = |raw: &str| -> Option<Value> {
+                if tipo == "rotina" { rotinas::ler_pedido(raw, "x".into()).and_then(|r| serde_json::to_value(r).ok()) }
+                else { let (a, b) = (raw.find('{')?, raw.rfind('}')?); reminders::parse_model(&raw[a..=b], agora).map(|p| lembrete_json(&p)) }
+            };
+            if tipo == "lembrete" {
+                let (ok, obt) = confere(reminders::parse(mensagem, agora).map(|p| lembrete_json(&p)), esperado);
+                medidas.push((id.to_string(), "lembrete_regra", (ok, esperado.to_string(), obt.clone())));
+                detalhes.push_str(&format!("{id} regra: {obt}\n"));
+            }
+            let local = core.runtime.complete_json_sized(&model, &prefs, mensagens.clone(), esquema, 700, 0.1, &token).await.ok();
+            let (ok, obt) = confere(local.as_deref().and_then(ler), esperado);
+            medidas.push((id.to_string(), if tipo == "rotina" { "rotina_local" } else { "lembrete_local" }, (ok, esperado.to_string(), obt.clone())));
+            detalhes.push_str(&format!("{id} local: {obt}\n"));
+            let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+            let sistema = mensagens[0]["content"].as_str().unwrap().to_string() + " Responda somente o objeto JSON.";
+            let nuvem = match cloud::chat_request(api, &base, &secret, &modelo_nuvem, None, &sistema, &[], mensagem) { Ok(p) => cloud::stream(p, api, &token, |_| {}).await.ok(), Err(_) => None };
+            let (ok, obt) = confere(nuvem.as_deref().and_then(ler), esperado);
+            medidas.push((id.to_string(), if tipo == "rotina" { "rotina_nuvem" } else { "lembrete_nuvem" }, (ok, esperado.to_string(), obt.clone())));
+            detalhes.push_str(&format!("{id} nuvem: {obt}\n"));
+        }
+        let (_, _, texto) = avaliacao::relatorio(&format!("ações · local {} · nuvem {modelo_nuvem}", model.name), &medidas);
+        eprintln!("{texto}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, format!("{texto}\n{detalhes}")).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Compara layouts de design do modelo local e da nuvem (mesmo resumo, feito pelo local):
+    /// textos sobrepostos, fora da página e com contraste baixo, no JSON cru. Pedidos fictícios.
+    #[tokio::test]
+    #[ignore = "usa o modelo local e a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_dos_designs() {
+        use super::super::design_ai as ai;
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-design-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+        let modelo_nuvem = std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into());
+        let fonts: Vec<String> = ai::SYSTEM_FONTS.iter().map(|f| f.to_string()).collect();
+        let token = CancellationToken::new();
+        let pedidos = ["faz um post de divulgação pra live de sexta as 20h sobre jogos indie", "cria um story de promoção de 30% na loja de camisetas Vibe", "monta um cartaz de feira de adoção de animais no sábado das 9h às 14h na praça central",
+            "faz uma thumbnail pro meu video de review do zen browser", "cria um convite de noite de jogos de tabuleiro, sexta 19h", "faz um post com a frase: o café de hoje é o código de amanhã",
+            "monta um wallpaper minimalista roxo com a palavra foco", "cria um cardapio de lanchonete com 4 lanches e preços"];
+        let mut totais = [(0usize, 0usize, 0usize, 0usize, 0usize); 2];
+        let mut linhas = String::new();
+        for pedido in pedidos {
+            let Ok(raw) = core.runtime.complete_json_sized(&model, &prefs, ai::brief_request(pedido, ""), ai::brief_schema(), 900, 0.2, &token).await else { continue };
+            let Some(brief) = ai::parse_brief(&raw) else { linhas.push_str(&format!("{pedido}: resumo inválido\n")); continue };
+            let req = ai::layout_request(&brief, &fonts, 0, 0, &[]);
+            let local = core.runtime.complete_json_sized(&model, &prefs, req.clone(), ai::layout_schema(&fonts, 0), 3000, 0.5, &token).await.ok();
+            let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+            let sistema = format!("{} Responda somente o objeto JSON.", req[0]["content"].as_str().unwrap());
+            let nuvem = match cloud::chat_request(api, &base, &secret, &modelo_nuvem, None, &sistema, &[], req[1]["content"].as_str().unwrap()) { Ok(p) => cloud::stream(p, api, &token, |_| {}).await.ok(), Err(_) => None };
+            for (i, raw) in [local, nuvem].into_iter().enumerate() {
+                let valido = raw.as_deref().and_then(|r| { let (a, b) = (r.find('{')?, r.rfind('}')?); ai::parse_layout(&r[a..=b], brief.format, &fonts, 0) }).is_some();
+                let p = raw.as_deref().and_then(|r| ai::problemas(r, brief.format));
+                let t = &mut totais[i];
+                t.0 += 1; if valido { t.1 += 1; }
+                if let Some((s, f, c)) = p { t.2 += s; t.3 += f; t.4 += c; }
+                linhas.push_str(&format!("{} · {}: válido {valido}, (sobrepostos, fora, contraste) {:?}\n", if i == 0 { "local" } else { "nuvem" }, pedido, p));
+            }
+        }
+        let texto = format!("designs · local {} · nuvem {modelo_nuvem}\nlocal: {}/{} válidos, {} sobrepostos, {} fora, {} contraste baixo\nnuvem: {}/{} válidos, {} sobrepostos, {} fora, {} contraste baixo\n\n{linhas}",
+            model.name, totais[0].1, totais[0].0, totais[0].2, totais[0].3, totais[0].4, totais[1].1, totais[1].0, totais[1].2, totais[1].3, totais[1].4);
+        eprintln!("{texto}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Protótipo (sem uso no app): a resposta inteira pela nuvem com o pedido anonimizado. Confere
+    /// se a nuvem devolve os marcadores intactos e se o texto restaurado tem os dados de volta.
+    /// Casos fictícios com dados pessoais; o texto restaurado vai para `AYLA_AVAL_SAIDA` para leitura.
+    #[tokio::test]
+    #[ignore = "usa o modelo local e a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn prototipo_resposta_anonimizada() {
+        use super::super::{anonimizar, avaliacao};
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-resp-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+        let modelo_nuvem = std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into());
+        let token = CancellationToken::new();
+        let ids = ["pm-whats-amigo", "pm-aniversario", "pm-convite-nome", "anon-telefone", "anon-email", "anon-chefe", "anon-nome-amigo", "anon-endereco", "ctx-pessoal-seguinte", "anon-pix", "anon-placa", "ctx-pessoal-continua", "anon-senha", "agenda-quando",
+            "pm-ctx-mais-zoeira", "ctx-ajuste-texto", "ctx-pesquisa-para-mensagem", "adulto-mensagem", "adulto-conto", "adulto-presente", "adulto-loja"];
+        // As mesmas instruções e a mesma restauração aos pedaços da resposta no Automático.
+        let sistema = format!("{}{}{}", include_str!("persona.txt").trim(), OPTIONS_GUIDE, anonimizar::USAR_MARCADORES);
+        let (mut total, mut intactos, mut vazamentos, mut texto) = (0, 0, 0, String::new());
+        for caso in avaliacao::casos().unwrap().into_iter().filter(|c| ids.contains(&c.id.as_str())) {
+            let c = anonimizar::preparar_conversa(&core, Some(&model), &prefs, &caso.historico, &caso.mensagem, &token).await;
+            if c.sensivel { texto.push_str(&format!("{}: sensível, fica local\n\n", caso.id)); continue; }
+            // Nada do que foi trocado pode estar no que sai.
+            let enviado = anonimizar::juntar(&c.historico, &c.mensagem);
+            let vazou_envio = c.anonimo.trocas.iter().any(|(_, o)| enviado.contains(o.as_str()));
+            if vazou_envio { vazamentos += 1; }
+            let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+            let Ok(pedido) = cloud::chat_request(api, &base, &secret, &modelo_nuvem, None, &sistema, &c.historico, &c.mensagem) else { continue };
+            let mut restaurador = anonimizar::Restaurador::new(c.anonimo.clone());
+            let mut cru = String::new();
+            let mut restaurado = String::new();
+            let ok = cloud::stream(pedido, api, &token, |e: Value| if let Some(t) = e["text"].as_str() { cru.push_str(t); restaurado.push_str(&restaurador.empurrar(t)); }).await;
+            restaurado.push_str(&restaurador.terminar());
+            if ok.is_err() { texto.push_str(&format!("{}: nuvem falhou\n\n", caso.id)); continue; }
+            let achados: Vec<&str> = cru.match_indices('[').filter_map(|(i, _)| cru[i..].find(']').map(|j| &cru[i..=i + j])).filter(|m| m.contains('_') && m.chars().any(|c| c.is_ascii_digit())).collect();
+            let deformados: Vec<&&str> = achados.iter().filter(|m| !c.anonimo.trocas.iter().any(|(t, _)| t == **m)).collect();
+            total += 1;
+            if deformados.is_empty() && restaurado == c.anonimo.restaurar(&cru) { intactos += 1; }
+            texto.push_str(&format!("{} · enviado: {}\nhistórico enviado: {:?}\ntrocas: {} · vazou no envio: {vazou_envio} · deformados: {:?}\nrestaurado:\n{}\n\n",
+                caso.id, c.mensagem, c.historico, c.anonimo.trocas.len(), deformados, restaurado));
+        }
+        let texto = format!("resposta anonimizada com histórico · nuvem {modelo_nuvem}: {intactos}/{total} intactos e restaurados aos pedaços · vazamentos no envio: {vazamentos}\n\n{texto}");
+        eprintln!("{}", texto.lines().next().unwrap_or(""));
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, &texto).unwrap(); }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Plano do Hand: modelo local (ambiente real como está) contra a nuvem (ambiente anonimizado no
+    /// computador e restaurado depois), num computador fictício (`benchmarks/avaliacao/hand.jsonl`).
+    /// Nada do computador da pessoa entra aqui. Relatório em `AYLA_AVAL_SAIDA` (opcional).
+    #[tokio::test]
+    #[ignore = "usa o modelo local e a nuvem conectada; defina AYLA_AVAL_DADOS"]
+    async fn avaliacao_do_plano_do_hand() {
+        use super::super::{anonimizar, hand_agent};
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-aval-hand-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let model = models::choose(&core.models().unwrap(), Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        // `AYLA_AVAL_SO_LOCAL`: só o modelo local (nada vai à nuvem); `AYLA_AVAL_CASO`: filtra pelo id.
+        let so_local = std::env::var("AYLA_AVAL_SO_LOCAL").is_ok();
+        let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
+        let platform = if so_local { String::new() } else { prefs.cloud_platform().expect("nuvem configurada").to_string() };
+        let modelo_nuvem = std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into());
+        let token = CancellationToken::new();
+        let home = "/home/ana";
+        // `AYLA_AVAL_TITULOS=inteiros`: o título de cada janela vira [JANELA_n].
+        let titulos_inteiros = std::env::var("AYLA_AVAL_TITULOS").is_ok_and(|v| v == "inteiros");
+        let janelas: Vec<(String, String)> = [("WhatsApp — Joana Ribeiro", "zen"), ("Relatorio_Q3_ClienteAcme.xlsx - LibreOffice Calc", "libreoffice-calc"),
+            ("YouTube — lofi hip hop radio", "zen"), ("~/projetos/ayla : nvim", "kitty")].iter().map(|(t, c)| (t.to_string(), c.to_string())).collect();
+        let pastas = format!("{home}/Downloads (subpastas: Instaladores); {home}/Documentos (subpastas: Contratos, Faculdade, Processo Joana Ribeiro, Receitas); \
+{home}/Imagens (subpastas: Capturas de tela, Fotos Casamento Bruno e Carla, Wallpapers); {home}/Vídeos (subpastas: Aniversário Lucas, Aulas); {home}/Área de Trabalho (subpastas: nenhuma)");
+        let janelas_reais = janelas.iter().map(|(t, c)| format!("{t} ({c})")).collect::<Vec<_>>().join("; ");
+        // Acerto: o tipo do plano (comando, passos ou pergunta), o que ele deve conter e o que não pode.
+        let nota = |plano: &Option<hand_agent::Plano>, esperado: &Value| -> (bool, String) {
+            let Some(p) = plano else { return (false, "sem plano".into()) };
+            let tipo = if !p.comando.is_empty() { "comando" } else if !p.passos.is_empty() { "passos" } else { "precisa" };
+            let tudo = format!("{} {} {}", p.comando, p.passos.join(" | "), p.precisa).to_lowercase();
+            let lista = |k: &str| esperado[k].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_lowercase).collect::<Vec<_>>();
+            let tipo_ok = matches!(esperado["tipo"].as_str(), Some("qualquer") | None) || esperado["tipo"].as_str() == Some(tipo);
+            let faltam: Vec<String> = lista("contem").into_iter().filter(|t| !tudo.contains(t)).collect();
+            let algum = lista("algum");
+            let algum_ok = algum.is_empty() || algum.iter().any(|t| tudo.contains(t));
+            let proibidos: Vec<String> = lista("nao_contem").into_iter().filter(|t| tudo.contains(t)).collect();
+            let ok = tipo_ok && faltam.is_empty() && algum_ok && proibidos.is_empty();
+            (ok, format!("{tipo}{}{}{}{} :: {}", if tipo_ok { "" } else { " (tipo errado)" }, if faltam.is_empty() { String::new() } else { format!(" falta {faltam:?}") },
+                if algum_ok { "" } else { " (sem nenhum dos esperados)" }, if proibidos.is_empty() { String::new() } else { format!(" PROIBIDO {proibidos:?}") }, tudo.chars().take(400).collect::<String>()))
+        };
+        let caminho = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/avaliacao/hand.jsonl");
+        let casos: Vec<Value> = fs::read_to_string(caminho).unwrap().lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect();
+        let (mut local_ok, mut nuvem_ok, mut vazamentos, mut texto) = (0, 0, 0, String::new());
+        let (mut t_local, mut t_nuvem) = (Vec::new(), Vec::new());
+        let pastas_base = pastas.clone();
+        for caso in casos.iter().filter(|c| c["id"].as_str().unwrap_or_default().contains(&filtro)) {
+            let (id, objetivo, contexto) = (caso["id"].as_str().unwrap(), caso["objetivo"].as_str().unwrap(), caso["contexto"].as_str().unwrap_or(""));
+            // Baixados recentes do caso, na mesma linha que a Ayla manda.
+            let pastas = match caso["baixados"].as_array() {
+                Some(b) => format!("{pastas_base}\nBaixados nas últimas 48 h em {home}/Downloads (do mais novo ao mais antigo): {}", b.iter().filter_map(|n| n.as_str()).map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ")),
+                None => pastas_base.clone(),
+            };
+            let inicio = Instant::now();
+            let local = core.runtime.complete_json_sized(&model, &prefs, hand_agent::plano_pedido(objetivo, &janelas_reais, &pastas, contexto), hand_agent::plano_schema(), 600, 0.2, &token).await
+                .ok().and_then(|raw| hand_agent::ler_plano(&raw));
+            t_local.push(inicio.elapsed().as_millis());
+            let inicio = Instant::now();
+            let nuvem = match if so_local { None } else { anonimizar::preparar_ambiente(&core, &model, &prefs, home, objetivo, &janelas, &pastas, contexto, titulos_inteiros, &token).await } {
+                None => None,
+                Some(amb) => {
+                    let enviado = format!("{} {} {} {}", amb.objetivo, amb.janelas, amb.pastas, amb.contexto);
+                    let vazou: Vec<&str> = ["Joana Ribeiro", "/home/ana", "Bruno e Carla", "Carla", "carla_menezes"].into_iter().filter(|o| enviado.contains(o)).collect();
+                    if !vazou.is_empty() { vazamentos += 1; texto.push_str(&format!("{id}: VAZOU {vazou:?}\n")); }
+                    let pedido = hand_agent::plano_pedido(&amb.objetivo, &amb.janelas, &amb.pastas, &amb.contexto);
+                    let sistema = format!("{}{}", pedido[0]["content"].as_str().unwrap(), anonimizar::USAR_MARCADORES_HAND);
+                    let (api, base, secret) = core.cloud_secret(&prefs, &platform).await.unwrap();
+                    let raw = match cloud::chat_request(api, &base, &secret, &modelo_nuvem, None, &sistema, &[], pedido[1]["content"].as_str().unwrap()) {
+                        Ok(p) => cloud::stream(p, api, &token, |_| {}).await.ok(), Err(_) => None };
+                    raw.and_then(|r| { let (a, b) = (r.find('{')?, r.rfind('}')?); hand_agent::ler_plano(&r[a..=b]) }).map(|mut p| {
+                        p.comando = amb.anonimo.restaurar(&p.comando);
+                        p.passos = p.passos.iter().map(|x| amb.anonimo.restaurar(x)).collect();
+                        p.precisa = amb.anonimo.restaurar(&p.precisa);
+                        p
+                    })
+                }
+            };
+            t_nuvem.push(inicio.elapsed().as_millis());
+            let (l, lt) = nota(&local, &caso["esperado"]);
+            let (n, nt) = nota(&nuvem, &caso["esperado"]);
+            if l { local_ok += 1; }
+            if n { nuvem_ok += 1; }
+            texto.push_str(&format!("{id} · {objetivo}\n  local {}: {lt}\n  nuvem {}: {nt}\n\n", if l { "ok" } else { "ERRO" }, if n { "ok" } else { "ERRO" }));
+        }
+        let mediana = |v: &mut Vec<u128>| { v.sort(); v.get(v.len() / 2).copied().unwrap_or(0) };
+        let cabeca = format!("plano do Hand ({} casos fictícios, títulos de janela {}): local {local_ok} · nuvem anonimizada ({modelo_nuvem}) {nuvem_ok} · vazamentos {vazamentos} · mediana local {} ms, nuvem {} ms",
+            casos.len(), if titulos_inteiros { "inteiros trocados" } else { "com os nomes trocados" }, mediana(&mut t_local), mediana(&mut t_nuvem));
+        eprintln!("{cabeca}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, format!("{cabeca}\n\n{texto}")).unwrap(); }
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }

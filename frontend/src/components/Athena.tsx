@@ -5,10 +5,11 @@ import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import Confirm from './Confirm';
 import { useContextMenu, type MenuItem } from './useContextMenu';
 import AthenaNote, { AttachmentView, type Note, type Tab } from './AthenaNote';
+import AthenaDiff from './AthenaDiff';
 import { CalendarIcon, ChevronRightIcon, FileIcon, FolderIcon, ImageIcon, VideoIcon, CloseIcon, ColumnsIcon, ExpandIcon, EyeIcon, GitIcon, ImportIcon, LockIcon, PencilIcon, UnlockIcon, PinIcon, PlusIcon, PushIcon, RefreshIcon, SidebarIcon, TrashIcon } from './Icons';
 import { errorText, native } from '../services/Desktop';
 import { preloadPdf } from '../services/PdfJs';
-import { IMAGE, VIDEO, folderOf, isAttachment, setMediaVersions, titleOf } from '../services/Wiki';
+import { IMAGE, VIDEO, folderOf, isAttachment, resolveNote, setMediaVersions, titleOf } from '../services/Wiki';
 import BrandMark from './BrandMark';
 import AthenaText from './AthenaText';
 import { ImportDialog } from './AthenaImport';
@@ -73,16 +74,10 @@ function build(root: Root): Folder {
   return top;
 }
 
-/** Link [[alvo]] → nota da mesma raiz: pelo caminho ou pelo nome (o caminho mais curto, como o Obsidian). */
-function resolve(root: Root, target: string): string | null {
-  const wanted = target.trim().replace(/\.md$/i, '').toLowerCase();
-  const matches = root.notes.filter(n => {
-    const path = n.path.replace(/\.md$/i, '').toLowerCase();
-    return path === wanted || path.endsWith(`/${wanted}`) || n.title.toLowerCase() === wanted;
-  });
-  matches.sort((a, b) => a.path.length - b.path.length);
-  return matches[0]?.path ?? null;
-}
+const resolve = (root: Root, target: string) => resolveNote(root.notes, target);
+/** Aba de alterações do Git de um arquivo (lado a lado): o caminho do arquivo depois do prefixo. */
+const DIFF = 'alteracoes:';
+const diffOf = (path: string) => path.startsWith(DIFF) ? path.slice(DIFF.length) : null;
 
 const sectionLabel: Record<Root['kind'], string> = { ayla: '', vault: 'Cofres', project: 'Projetos' };
 /** Avisa as Configurações que a lista de cofres mudou. */
@@ -409,7 +404,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
   const open = useCallback((root: string, path: string, options: { newTab?: boolean; edit?: boolean } = {}) => {
     setError('');
     // Livros abrem em abas como as notas, mas não mudam a raiz de notas em foco.
-    if (!isBookRoot(root) && !isExternal(root)) { setFocus(root); expand(root, path); }
+    if (!isBookRoot(root) && !isExternal(root)) { setFocus(root); if (diffOf(path) === null) expand(root, path); }
     // Livro abre na Biblioteca; nota, em Notas (trocando o lado à vista, se preciso).
     const target: View = isBookRoot(root) ? 'biblioteca' : 'notas';
     if (target !== viewRef.current) { viewRef.current = target; setView(target); }
@@ -420,7 +415,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
       let tabs = pane.tabs; let at: number;
       if (found >= 0) { at = found; if (options.edit) tabs = tabs.map((t, k) => k === found ? { ...t, editing: true } : t); }
       else {
-        const tab: Tab = { root, path, pinned: false, editing: !isAttachment(path) };
+        const tab: Tab = { root, path, pinned: false, editing: !isAttachment(path) && diffOf(path) === null };
         const current = pane.tabs[pane.active];
         if (!current || options.newTab || current.pinned) { at = current ? pane.active + 1 : 0; tabs = [...tabs.slice(0, at), tab, ...tabs.slice(at)]; }
         else { at = pane.active; tabs = tabs.map((t, k) => k === at ? tab : t); }
@@ -1166,7 +1161,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
     const tab = pane.tabs[pane.active] as Tab | undefined;
     const root = tab ? rootOf(tab.root) : null;
     const last = index === panes.length - 1;
-    const tabLock = tab && !isBookRoot(tab.root) ? lockOf(tab.root, tab.path) : undefined;
+    const tabLock = tab && !isBookRoot(tab.root) ? lockOf(tab.root, diffOf(tab.path) ?? tab.path) : undefined;
     const lockedTab = tabLock && !tabLock.unlocked ? tabLock : undefined;
     const zone = drag?.drop?.kind === 'pane' && drag.drop.pane === index ? drag.drop.side : null;
     return <section key={index} style={panes.length > 1 ? { flex: `${index === 0 ? splitAt : 1 - splitAt} 1 0` } : undefined} data-drop="pane" data-pane={index} className={panes.length > 1 && index === focused ? 'note-pane focused' : 'note-pane'} onMouseDownCapture={() => { if (index !== focused) { setWorkspace(ws => ({ ...ws, focused: index })); if (tab) setFocus(tab.root); } }} aria-label={panes.length > 1 ? (index ? 'Tela da direita' : 'Tela da esquerda') : 'Nota'}>
@@ -1178,12 +1173,12 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
           {pane.tabs.map((t, k) => <div key={`${t.root}|${t.path}`} role="tab" aria-selected={k === pane.active} className={['note-tab', k === pane.active ? 'active' : '', t.pinned ? 'pinned' : ''].join(' ')} title={`${rootOf(t.root)?.name ?? outside[t.root] ?? ''} / ${t.path}`} onPointerDown={startDrag({ kind: isAttachment(t.path) ? 'file' : 'note', root: t.root, path: t.path, label: titleOf(t.path), tab: { pane: index, at: k } })} onClick={() => activate(index, k)} onAuxClick={e => { if (e.button === 1 && !t.pinned) closeTab(index, k); }} onDoubleClick={() => setTab(index, k, { pinned: !t.pinned })}>
             {/* O pino fica sempre à esquerda do título: fixa (com o mouse em cima) e mostra a aba fixada. */}
             <button className="tab-button tab-pin-button" aria-label={t.pinned ? 'Desafixar' : 'Fixar'} aria-pressed={t.pinned} data-tip={t.pinned ? 'Desafixar' : 'Fixar'} onClick={e => { e.stopPropagation(); setTab(index, k, { pinned: !t.pinned }); }}><PinIcon size={12} /></button>
-            <span className="tab-title">{isBookRoot(t.root) ? bookTitle(t.path) : titleOf(t.path)}</span>
+            <span className="tab-title">{isBookRoot(t.root) ? bookTitle(t.path) : diffOf(t.path) !== null ? `± ${titleOf(diffOf(t.path)!)}` : titleOf(t.path)}</span>
             {!t.pinned && <button className="tab-button" aria-label="Fechar aba" data-tip="Fechar" onClick={e => { e.stopPropagation(); closeTab(index, k); }}><CloseIcon size={12} /></button>}
           </div>)}
         </div>
         <span className="athena-status" role="status">{statuses[index]}</span>
-        {tab && !isAttachment(tab.path) && !lockedTab && !isBookRoot(tab.root) && <div className="note-actions">
+        {tab && !isAttachment(tab.path) && diffOf(tab.path) === null && !lockedTab && !isBookRoot(tab.root) && <div className="note-actions">
           <div className="note-mode" role="group" aria-label="Modo da nota">
             <button className={tab.editing ? 'icon-button' : 'icon-button active'} aria-pressed={!tab.editing} aria-label="Ver" data-tip="Ver" onClick={() => setTab(index, pane.active, { editing: false })}><EyeIcon size={18} /></button>
             <button className={tab.editing ? 'icon-button active' : 'icon-button'} aria-pressed={tab.editing} aria-label="Editar" data-tip="Editar" onClick={() => setTab(index, pane.active, { editing: true })}><PencilIcon size={17} /></button>
@@ -1204,6 +1199,8 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
         ? <div className="note-scroll" aria-busy="true" />
         : tab && lockedTab
         ? <LockedView key={`${tab.root}|${lockedTab.path}`} folder={lockedTab.path} file={lockedTab.file} recovery={lockedTab.recovery} onUnlock={password => unlockItem(tab.root, lockedTab.path, password)} onForgot={() => setLockDialog({ mode: 'recover', root: tab.root, path: lockedTab.path, file: lockedTab.file })} />
+        : tab && diffOf(tab.path) !== null
+        ? <AthenaDiff key={`${tab.root}|${tab.path}`} root={tab.root} path={diffOf(tab.path)!} revision={revision} />
         : tab && /\.txt$/i.test(tab.path)
         ? <AthenaText key={`${tab.root}|${tab.path}`} tab={tab} revision={revision} onSaved={onSaved}
             onStatus={text => setStatuses(prev => prev[index] === text ? prev : prev.map((s, k) => k === index ? text : s))}
@@ -1263,14 +1260,10 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
         <h3>Alterações {status.changes ? <small>{status.changes}</small> : null}</h3>
         {status.files.length
           ? <ul>{status.files.map(f => {
-              const note = f.kind === 'apagado' ? undefined : tree?.roots.find(root =>
-                (root.id === gitRoot?.id && root.notes.some(n => n.path === f.path)) ||
-                (gitRoot?.id === 'ayla' && root.kind === 'project' && root.notes.some(n =>
-                  `${root.path.slice(gitRoot.path.length + 1)}/${n.path}` === f.path)));
-              const notePath = note?.kind === 'project' && gitRoot ? f.path.slice(note.path.length - gitRoot.path.length) : f.path;
+              // Clique: aba nova com as alterações lado a lado (último commit × agora).
               return <li key={f.path} className={`change ${f.kind}`} title={`${f.kind}: ${f.path}`}>
                 <span className="change-kind" aria-label={f.kind}>{changeLabel[f.kind]}</span>
-                {note ? <button className="link-button" onClick={() => open(note.id, notePath)}>{f.path}</button> : <span>{f.path}</span>}
+                {gitRoot ? <button className="link-button" onClick={() => open(gitRoot.id, `${DIFF}${f.path}`, { newTab: true })}>{f.path}</button> : <span>{f.path}</span>}
               </li>;
             })}</ul>
           : <p className="panel-muted">Nenhum arquivo alterado.</p>}

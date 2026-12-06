@@ -94,6 +94,12 @@ impl Opened {
         (plain_name(name) && dir.texts.contains(name)).then(|| dir.path.clone())
     }
 
+    /// Pasta de mídias liberada pelo "Abrir com Iris" (onde a Iris pode renomear, editar e ampliar).
+    pub fn media_dir(&self, root: &str) -> Option<PathBuf> {
+        let dirs = self.dirs.lock().ok()?;
+        dirs.get(root).filter(|d| d.media).map(|d| d.path.clone())
+    }
+
     /// Mídia liberada: arquivo direto na pasta, sem links para fora e de um tipo da Iris.
     pub fn media(&self, root: &str, name: &str) -> Option<PathBuf> {
         let dir = {

@@ -27,6 +27,7 @@ pub fn private_or_local(message: &str) -> bool {
     let any = |terms: &[&str]| terms.iter().any(|term| text.contains(term));
     policy::suspect_content(message) || organs::finance_question(message) || super::fichas::pedido(message)
         || athena::note_request(message) || reminders::is_request(message) || super::rotinas::pedido(message)
+        || super::estilo::pede_atualizar(message)
         || iris::comparison_question(message)
         || any(&[" que criei ", " eu criei ", " que escrevi ", " que conversamos ", " nas notas ",
             " no cofre ", " na pasta ", " no projeto ", " athena ", " iris ", " obsidian ",
@@ -41,12 +42,14 @@ pub fn private_or_local(message: &str) -> bool {
 
 /// Mensagem anterior com dado de fato da pessoa (sensível, finanças, contato, saúde…). Não conta a
 /// intenção do pedido (nota, ficha, lembrete, Athena): isso decide onde responder, não o que é privado.
-fn personal_turn(message: &str) -> bool {
+/// `anonimizada`: a troca vai anonimizada (Automático), então contato e endereço saem pelos
+/// marcadores; finanças, saúde e o que é confidencial continuam retidos.
+fn personal_turn(message: &str, anonimizada: bool) -> bool {
     let text = words(message);
     policy::certain_reason(message).is_some() || organs::finance_question(message)
-        || [" confidencial ", " paciente ", " endereco ", " mora na ", " moro ",
-            " telefone ", " chave de api ", " cpf ", " salario ", " diagnostico ", " prontuario "]
+        || [" confidencial ", " paciente ", " chave de api ", " salario ", " diagnostico ", " prontuario "]
             .iter().any(|term| text.contains(term))
+        || (!anonimizada && [" endereco ", " mora na ", " moro ", " telefone ", " cpf "].iter().any(|term| text.contains(term)))
 }
 
 /// A resposta leu dados guardados neste computador: notas ou arquivos (fontes sem link), ficha ou Hand.
@@ -61,7 +64,13 @@ fn private_extras(raw: Option<&str>) -> bool {
 /// compartilhado); um par respondido neste computador não pode ter arquivos, notas/arquivos lidos,
 /// ficha, Hand nem dado de fato da pessoa (pelo formato, como em notas; palavras de ficção não contam). Os pares retidos são contados
 /// para a Ayla perguntar antes de enviar sem eles.
-pub fn cloud_history(turns: &[super::store::HistoryTurn]) -> (Vec<(String, String)>, usize) {
+/// `anonimizada`: no Automático as trocas vão anonimizadas no computador (decisão de 03/12/2026).
+/// Uma resposta da nuvem a um pedido anonimizado (`cloud_anonimo`) tem os dados de volta: é
+/// conferida como as respostas deste computador.
+/// Origem de uma resposta da nuvem feita com o pedido anonimizado.
+pub const ORIGEM_ANONIMA: &str = "cloud_anonimo";
+
+pub fn cloud_history(turns: &[super::store::HistoryTurn], anonimizada: bool) -> (Vec<(String, String)>, usize) {
     let (mut sent, mut held) = (Vec::new(), 0);
     let mut index = 0;
     while index < turns.len() {
@@ -70,11 +79,11 @@ pub fn cloud_history(turns: &[super::store::HistoryTurn]) -> (Vec<(String, Strin
             &turns[index..index + 2]
         } else { &turns[index..index + 1] };
         index += pair.len();
-        let cloud = pair.iter().any(|t| t.role == "assistant" && t.origin.as_deref().is_some_and(|o| o.starts_with("cloud")));
+        let cloud = pair.iter().any(|t| t.role == "assistant" && t.origin.as_deref().is_some_and(|o| o.starts_with("cloud") && o != ORIGEM_ANONIMA));
         // O que já foi compartilhado com a nuvem continua podendo ir.
         // Resposta de uma extensão local: nunca acompanha um envio à nuvem.
         let privado = pair.iter().any(|t| t.origin.as_deref() == Some(super::services::extensoes::ORIGEM));
-        let public = !privado && (cloud || pair.iter().all(|t| !t.files && !private_extras(t.extras.as_deref()) && !personal_turn(&t.content)));
+        let public = !privado && (cloud || pair.iter().all(|t| !t.files && !private_extras(t.extras.as_deref()) && !personal_turn(&t.content, anonimizada)));
         if public { sent.extend(pair.iter().map(|t| (t.role.clone(), t.content.clone()))); } else { held += 1; }
     }
     (sent, held)
@@ -126,30 +135,87 @@ fn public_route(message: &str) -> AutoRoute {
     if suggests_web_search(message) { AutoRoute::Search } else { AutoRoute::Cloud }
 }
 
-/// Automático: o modelo local entende o pedido e classifica a privacidade pelo sentido. Dado
-/// inequívoco (trava) fica local; sem entendimento ou em dúvida, a pessoa escolhe (`Ask`).
+/// Automático: entende o pedido (na nuvem, anonimizado; ou no modelo local) e classifica a
+/// privacidade pelo sentido. Dado inequívoco (trava) e assunto sensível ficam locais; dado pessoal
+/// comum vai anonimizado; sem entendimento ou em dúvida, a pessoa escolhe (`Ask`).
 /// O entendimento fica guardado para a resposta usar na busca.
 pub async fn automatic_route(state: &super::services::Core, prefs: &super::preferences::Preferences,
-    message: &str, cancel: &tokio_util::sync::CancellationToken) -> AutoRoute {
+    message: &str, recent: &str, cancel: &tokio_util::sync::CancellationToken) -> AutoRoute {
     use super::understand::{guard, understand, Privacy};
     if guard(message) { return AutoRoute::Local; }
     let Ok(models) = state.models() else { return AutoRoute::Ask };
     let Ok(model) = super::models::choose(&models, super::models::Capability::Text, state.budget(prefs), prefs.context_tokens, None)
         else { return AutoRoute::Ask };
-    let Some(found) = understand(state, &model, prefs, json!(message), cancel).await else { return AutoRoute::Ask };
+    // Entendimento pela nuvem (decisão de 03/12/2026): o pedido e a conversa recente vão
+    // anonimizados no computador; assunto sensível ou pedido para ficar local não sai daqui.
+    // Sem nuvem, sem resposta dela ou com falha, o modelo local entende (reserva e modo offline).
+    let pela_nuvem = match entender_na_nuvem(state, prefs, &model, message, recent, cancel).await {
+        Nuvem::Entendeu(u) => Some(u),
+        Nuvem::Sensivel => {
+            // Fica local, mas a resposta ainda precisa saber o que fazer (sem perguntar de novo).
+            if let Some(u) = understand(state, &model, prefs, json!(message), recent, cancel).await {
+                if let Ok(mut kept) = state.understood.lock() { *kept = Some((message.to_string(), u)); }
+            }
+            return AutoRoute::Local;
+        }
+        Nuvem::Indisponivel => None,
+    };
+    let found = match pela_nuvem {
+        Some(u) => u,
+        None => { let Some(u) = understand(state, &model, prefs, json!(message), recent, cancel).await else { return AutoRoute::Ask }; u }
+    };
     // A agenda é dado da Athena: fica neste computador em qualquer modo. Pedidos ao computador
     // (Hand) também. Designs são montados pelo
     // modelo local e guardados na Iris.
-    let route = if found.offline || found.agenda || found.design || found.computador { AutoRoute::Local } else { match found.privacy {
+    // O conteúdo vem deste computador (ferramentas, como as abas do navegador): a nuvem escreve
+    // com os itens enviados, sem pesquisa na web (que descartava links que ela não conferiu).
+    // Links colados no pedido não forçam pesquisa: o entendimento marca pesquisa_publica quando
+    // é para ler a página, e não quando são dados para usar ("inclui esses 2 links").
+    // Fichas, agenda, finanças e arquivos dela também ficam (pela intenção entendida, não por palavras).
+    let local = matches!(found.intencao.as_str(), "ficha" | "agenda" | "financas" | "arquivos" | "computador");
+    let route = if local || found.offline || found.agenda || found.design || found.computador || found.ficha { AutoRoute::Local } else { match found.privacy {
+        Privacy::Search if found.ferramentas => AutoRoute::Cloud,
         Privacy::Search => AutoRoute::Search,
-        // Pedido público com link: só a pesquisa na web abre a página.
-        Privacy::Public if has_link(message) => AutoRoute::Search,
         Privacy::Public => AutoRoute::Cloud,
+        // Dado pessoal que a anonimização tirou (nomes, contatos, endereços): a resposta também vai
+        // anonimizada (decisão de 03/12/2026). O que pede as notas ou arquivos dela fica.
+        Privacy::Local if found.nuvem && !found.consult => AutoRoute::Cloud,
         Privacy::Local => AutoRoute::Local,
         Privacy::Doubt => AutoRoute::Ask,
     } };
     if let Ok(mut kept) = state.understood.lock() { *kept = Some((message.to_string(), found)); }
     route
+}
+
+pub enum Nuvem { Entendeu(super::understand::Understanding), Sensivel, Indisponivel }
+
+/// Pedido para não usar a internet ou a nuvem, ou marcado como privado: nem o entendimento sai.
+pub fn pede_local(message: &str) -> bool {
+    let text = words(message);
+    [" sem internet ", " sem usar internet ", " sem usar a internet ", " sem usar nuvem ", " sem usar a web ", " sem pesquisar ", " sem nuvem ", " sem usar a nuvem ",
+     " nao use a nuvem ", " nao usa a nuvem ", " nao manda pra nuvem ", " nao mande pra nuvem ", " offline ", " somente local ",
+     " so local ", " so no computador ", " confidencial ", " privado "]
+        .iter().any(|t| text.contains(t))
+}
+
+/// Entende o pedido na nuvem conectada, anonimizado no computador.
+pub async fn entender_na_nuvem(state: &super::services::Core, prefs: &super::preferences::Preferences, model: &super::models::Model,
+    message: &str, recent: &str, cancel: &tokio_util::sync::CancellationToken) -> Nuvem {
+    use super::policy::UsageMode;
+    if prefs.usage_mode == UsageMode::LocalOnly || prefs.cloud_platform().is_none() { return Nuvem::Indisponivel; }
+    if pede_local(message) { return Nuvem::Sensivel; }
+    let Some(preparado) = super::anonimizar::preparar(state, model, prefs, message, recent, cancel).await else { return Nuvem::Indisponivel };
+    if preparado.sensivel { return Nuvem::Sensivel; }
+    let Some((api, base, secret, modelo)) = state.nuvem_do_entendimento(prefs).await else { return Nuvem::Indisponivel };
+    match super::understand::understand_cloud(api, &base, &secret, &modelo, None, &preparado.mensagem, &preparado.recente, cancel).await {
+        Some(mut u) => {
+            // As palavras-chave servem para buscar nas notas, neste computador: com os dados de volta.
+            u.keywords = u.keywords.iter().map(|k| preparado.anonimo.restaurar(k)).collect();
+            u.nuvem = true;
+            Nuvem::Entendeu(u)
+        }
+        None => Nuvem::Indisponivel,
+    }
 }
 
 /// Escolha feita pela pessoa depois da pergunta. O que é sempre local continua local.
@@ -174,10 +240,6 @@ pub async fn automatic_check(state: tauri::State<'_, super::services::Core>, mes
     if super::services::extensoes::local(&message) {
         return Ok(json!({"route": "local", "search": false}));
     }
-    // Pedido ao Hand ("tira um print", "organiza meus Downloads"): feito neste computador, sem modelo.
-    if super::hand::pedido(&message).is_some() {
-        return Ok(json!({"route": "local", "search": false}));
-    }
     // Resposta à pergunta do Hand ("pela Ayla"): neste computador.
     if super::services::hand::segue_hand(&state, conversation.as_deref(), edit_of, regenerate, &message) {
         return Ok(json!({"route": "local", "search": false}));
@@ -188,12 +250,18 @@ pub async fn automatic_check(state: tauri::State<'_, super::services::Core>, mes
     }
     // O classificador usa o modelo local: espera a vez como as respostas.
     let _gate = state.take_gate(&token, || {}).await?;
-    let route = automatic_route(&state, &prefs, &message, &token).await;
-    let search = route == AutoRoute::Search || suggests_web_search(&message);
+    let route = automatic_route(&state, &prefs, &message, &super::services::conversa_recente(&state, conversation.as_deref(), edit_of, regenerate), &token).await;
     // O pedido usa notas da Athena: elas só vão junto se estiverem tranquilas e a pessoa aceitar.
     let plan = state.understood.lock().ok().and_then(|kept| kept.clone()).filter(|(m, _)| *m == message).map(|(_, plan)| plan);
+    // Com o entendimento, a pesquisa é a decisão dele; sem, as palavras do pedido sugerem.
+    let search = route == AutoRoute::Search || (plan.is_none() && suggests_web_search(&message));
     // Pedido ao computador (Hand): sem notas junto, neste computador.
     if plan.as_ref().is_some_and(|p| p.computador) { return Ok(json!({"route": "local", "search": false})); }
+    // Tarefas feitas antes da resposta (lembrete, rotina, estilo, busca de imagens, nota nova sem
+    // consultar as notas): sem cartão de escolha nem notas oferecidas; cada uma usa a nuvem por si.
+    if plan.as_ref().is_some_and(|p| matches!(p.intencao.as_str(), "lembrete" | "rotina" | "estilo" | "imagens") || (p.intencao == "nota" && !p.consult)) {
+        return Ok(json!({"route": "local", "search": false}));
+    }
     if let Some(plan) = plan {
         use super::note_offer::{offer, Offer};
         let skip = super::note_offer::sibling_paths(&state, conversation.as_deref(), edit_of, regenerate);
@@ -211,7 +279,7 @@ pub async fn automatic_check(state: tauri::State<'_, super::services::Core>, mes
             let held = state.store.lock().ok().and_then(|db| {
                 let (placement, _) = db.placement(conversation, edit_of, regenerate).ok()?;
                 db.history_turns(conversation, placement.parent, prefs.history_messages, prefs.history_chars).ok()
-            }).map(|turns| cloud_history(&turns).1).unwrap_or(0);
+            }).map(|turns| cloud_history(&turns, true).1).unwrap_or(0);
             if held > 0 { return Ok(json!({"route": "ask", "search": search, "held": held})); }
         }
     }
@@ -229,7 +297,7 @@ pub async fn cloud_notes_check(state: tauri::State<'_, super::services::Core>, m
     let Ok(model) = super::models::choose(&models, super::models::Capability::Text, state.budget(&prefs), prefs.context_tokens, None)
         else { return Ok(json!({"notes": []})) };
     let _gate = state.take_gate(&token, || {}).await?;
-    let Some(plan) = super::understand::understand(&state, &model, &prefs, json!(message), &token).await else { return Ok(json!({"notes": []})) };
+    let Some(plan) = super::understand::understand(&state, &model, &prefs, json!(message), &super::services::conversa_recente(&state, conversation.as_deref(), edit_of, regenerate), &token).await else { return Ok(json!({"notes": []})) };
     use super::note_offer::{offer, Offer};
     let skip = super::note_offer::sibling_paths(&state, conversation.as_deref(), edit_of, regenerate);
     Ok(match offer(&state, &prefs, &message, &plan, project.as_deref(), &skip, &token).await {
@@ -324,6 +392,14 @@ fn video_url(url: &reqwest::Url) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pedido_para_ficar_local_nem_vai_para_o_entendimento_na_nuvem() {
+        assert!(pede_local("sem usar internet, me explica recursão"));
+        assert!(pede_local("isso é confidencial: o projeto novo da empresa"));
+        assert!(!pede_local("monta uma mensagem pro grupo de natal"));
+        assert!(!pede_local("quero aula particular de violão"));
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -335,7 +411,7 @@ mod tests {
     fn resposta_privada_nunca_acompanha_a_nuvem() {
         let turns = vec![turn("user", "pedido privado", None), turn("assistant", "Encontrei 3 resultados", Some(crate::core::services::extensoes::ORIGEM)),
             turn("user", "qual a capital da França?", None), turn("assistant", "Paris", Some("cloud"))];
-        let (sent, held) = cloud_history(&turns);
+        let (sent, held) = cloud_history(&turns, false);
         assert_eq!((sent.len(), held), (2, 1));
         assert!(sent.iter().all(|(_, c)| !c.contains("privado") && !c.contains("Encontrei")));
     }
@@ -360,13 +436,20 @@ mod tests {
             turn("user", "a porta secreta tem uma senha mágica", None), turn("assistant", "A senha é o nome do rei", None),
             turn("user", "e o que eles veem?", None), turn("assistant", "Uma passagem secreta", Some("cloud_search")),
         ];
-        let (sent, held) = cloud_history(&turns);
+        let (sent, held) = cloud_history(&turns, false);
         assert_eq!(held, 4, "finanças, arquivo, nota lida e telefone ficam");
         assert_eq!(sent.iter().map(|(_, c)| c.as_str()).collect::<Vec<_>>(),
             ["me ajuda a criar um vilão para a campanha", "Ideias de vilão", "altera o gancho 10.1 pra mim, com um pescador", "Gancho 10.1 reescrito",
              "a porta secreta tem uma senha mágica", "A senha é o nome do rei", "e o que eles veem?", "Uma passagem secreta"]);
         // Resposta solta (cortada pelo limite) sem dado pessoal também vai.
-        assert_eq!(cloud_history(&[turn("assistant", "Ideias", Some("cloud"))]), (vec![("assistant".into(), "Ideias".into())], 0));
+        assert_eq!(cloud_history(&[turn("assistant", "Ideias", Some("cloud"))], false), (vec![("assistant".into(), "Ideias".into())], 0));
+        // Anonimizada (Automático): finanças, arquivo, nota lida e dado inequívoco (telefone pelo
+        // formato) continuam retidos; endereço dito em palavras vai, pelos marcadores.
+        assert_eq!(cloud_history(&turns, true).1, 4);
+        // Resposta da nuvem a um pedido anonimizado: tem os dados de volta, então é conferida.
+        let anonima = [turn("user", "meu endereco é Rua A 10", None), turn("assistant", "Rua A 10 anotada", Some(ORIGEM_ANONIMA))];
+        assert_eq!(cloud_history(&anonima, false).1, 1);
+        assert_eq!(cloud_history(&anonima, true).1, 0);
         assert!(search_came_empty(SEARCH_EMPTY) && search_came_empty(SEARCH_UNFINISHED) && !search_came_empty("HTTP 429"));
     }
 
@@ -406,7 +489,7 @@ mod tests {
             ("Pesquise nas minhas notas uma receita de frango", AutoRoute::Ask),
             ("Qual a melhor dieta para o meu caso?", AutoRoute::Ask),
         ] {
-            assert_eq!(automatic_route(&state,&prefs,prompt,&token).await,expected,"{prompt}");
+            assert_eq!(automatic_route(&state,&prefs,prompt,"",&token).await,expected,"{prompt}");
         }
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();

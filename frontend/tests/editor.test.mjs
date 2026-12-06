@@ -53,3 +53,19 @@ test('bordas: um lado só no Livre, os dois na proporção', () => {
   const capped = dragCrop(start, 's', 0, 0.25, 1);
   near(capped.height, 0.75); near(capped.width, 0.75); near(capped.x, 0.125);
 });
+
+test('pretos e brancos: cada um mexe só na sua ponta, sem inverter tons (igual ao Rust)', async () => {
+  const { toneTable } = await import('../src/services/Editor.ts');
+  assert.equal(toneTable(1.5, 1, 0, 0)[100], 150);
+  assert.equal(toneTable(1, 0, 0, 0)[0], 128);
+  assert.equal(toneTable(1, 1, 0, 0)[77], 77);
+  const pretos = toneTable(1, 1, 1, 0);
+  assert.ok(pretos[0] >= 70 && pretos[230] <= 231 && pretos[255] === 255);
+  const fecha = toneTable(1, 1, -1, 0);
+  assert.equal(fecha[30], 0); assert.ok(fecha[220] >= 219);
+  const brancos = toneTable(1, 1, 0, -1);
+  assert.ok(brancos[255] <= 185 && brancos[0] === 0 && brancos[25] >= 24);
+  for (const t of [pretos, fecha, brancos, toneTable(1, 1, 1, 1), toneTable(1, 1, -1, -1)]) {
+    assert.ok(t.every((v, i) => i === 0 || t[i - 1] <= v));
+  }
+});

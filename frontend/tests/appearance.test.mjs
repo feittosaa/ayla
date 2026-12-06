@@ -46,3 +46,16 @@ test('transparência só afeta o fundo da janela e as laterais; quinas seguem a 
   assert.ok(p['--ayla-panel'].startsWith('#'));
   assert.equal(p['--ayla-round'], '0');
 });
+
+test('cor oposta ao destaque: lado oposto do círculo e legível no fundo', async () => {
+  const { opposite, palette, contrast, DEFAULT_APPEARANCE } = await import('../src/services/Palette.ts');
+  assert.equal(opposite('#ff0000'), '#00ffff');
+  assert.equal(opposite('#4fb3d9'), '#d9754f');
+  assert.equal(opposite('#808080'), '#808080');
+  for (const mode of ['escuro', 'claro']) {
+    for (const accent of ['#4fb3d9', '#ff9f43', '#a77bf3']) {
+      const p = palette({ ...DEFAULT_APPEARANCE, accent }, mode);
+      assert.ok(contrast(p['--ayla-accent-opposite'], p['--ayla-bg']) >= 4.5, `${mode} ${accent}`);
+    }
+  }
+});

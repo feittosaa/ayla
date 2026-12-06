@@ -98,3 +98,18 @@ export function clock(seconds: number) {
   const rest = (s % 60).toFixed(1).padStart(4, '0');
   return h ? `${h}:${String(m).padStart(2, '0')}:${rest}` : `${m}:${rest}`;
 }
+
+/** Quanto pretos e brancos no máximo deslocam a ponta (fração da escala). */
+const PONTA = 0.3;
+/** Tabela de tons da edição de imagem, igual à do Rust (`tone_table` em `core/editor.rs`): brilho e
+ * contraste como os filtros CSS, depois pretos e brancos (curvas cúbicas que só mexem na sua ponta).
+ * A prévia usa a tabela num filtro SVG, então o que aparece é o que vai para o arquivo. */
+export function toneTable(brightness: number, contrast: number, blacks: number, whites: number): number[] {
+  const clamp = (v: number) => Math.min(1, Math.max(0, v));
+  return Array.from({ length: 256 }, (_, i) => {
+    let v = clamp(i / 255 * brightness);
+    v = clamp((v - 0.5) * contrast + 0.5);
+    v = clamp(v + PONTA * blacks * (1 - v) ** 3 + PONTA * whites * v ** 3);
+    return Math.round(v * 255);
+  });
+}

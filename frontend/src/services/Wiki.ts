@@ -31,6 +31,40 @@ export const attachmentUrl = (root: string, target: string, thumb = false) => {
   return `${windows() ? 'http://athena-file.localhost/' : 'athena-file://localhost/'}${encodeURIComponent(root)}/${encodeURIComponent(target)}${query ? `?${query}` : ''}`;
 };
 
+/** Link [[alvo]] → nota da mesma raiz: pelo caminho ou pelo nome (o caminho mais curto, como o Obsidian). */
+export function resolveNote(notes: { path: string; title: string }[], target: string): string | null {
+  const wanted = target.split('#')[0].trim().replace(/\.md$/i, '').toLowerCase();
+  if (!wanted) return null;
+  const matches = notes.filter(n => {
+    const path = n.path.replace(/\.md$/i, '').toLowerCase();
+    return path === wanted || path.endsWith(`/${wanted}`) || n.title.toLowerCase() === wanted;
+  });
+  matches.sort((a, b) => a.path.length - b.path.length);
+  return matches[0]?.path ?? null;
+}
+
+const plainText = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase();
+/** Link digitado que não leva a nenhuma nota, mas é o apelido (ou o título sem acentos) de uma
+ * única nota da raiz: o conteúdo certo entre os colchetes (`Kael Kûarasy|Kael`). `null` se o link
+ * já resolve, se ninguém corresponde ou se mais de uma nota corresponde (aí a pessoa escolhe). */
+export function aliasFix(notes: { path: string; title: string }[], aliases: Record<string, string[]> | undefined, inner: string): string | null {
+  const [typedTarget, label] = inner.split('|');
+  const hash = typedTarget.indexOf('#');
+  const target = (hash < 0 ? typedTarget : typedTarget.slice(0, hash)).trim();
+  const section = hash < 0 ? '' : typedTarget.slice(hash);
+  if (!target || isAttachment(target) || resolveNote(notes, target)) return null;
+  const wanted = plainText(target);
+  const byAlias = new Set(notes.filter(n => (aliases?.[n.path] ?? []).some(a => plainText(a) === wanted)).map(n => n.path));
+  const byTitle = new Set(notes.filter(n => plainText(n.title) === wanted).map(n => n.path));
+  const found = [...new Set([...byAlias, ...byTitle])];
+  if (found.length !== 1) return null;
+  const note = notes.find(n => n.path === found[0])!;
+  // O nome basta quando é único na raiz; senão, o caminho (sem .md), como o Obsidian faz.
+  const name = notes.filter(n => n.title.toLowerCase() === note.title.toLowerCase()).length === 1 ? note.title : note.path.replace(/\.md$/i, '');
+  const shown = label ?? (byAlias.has(note.path) ? target : undefined);
+  return `${name}${section}${shown !== undefined ? `|${shown}` : ''}`;
+}
+
 /** Sintaxe do Obsidian em Markdown comum: [[nota]], [[nota|apelido]], [[nota#seção]], ![[foto.png]]
  * e ![[foto.png|300]] (imagem, com largura), ![[livro.pdf]] (PDF na nota) e #tag. Código em bloco ou em linha fica como está. */
 export function wikiToMarkdown(text: string, embed?: (name: string) => string | undefined) {

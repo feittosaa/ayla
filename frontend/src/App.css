@@ -301,6 +301,8 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 .tree-add { padding: 2px 6px; }
 .app-shell .tree-add input { width: 100%; min-height: 30px; padding: 4px 8px; font-size: 13px; }
 .athena .markdown a.note-link { color: var(--ayla-accent); text-decoration: underline; cursor: pointer; }
+/* Link para uma nota que ainda não existe: a cor oposta ao destaque, para achar links errados. */
+.athena a.note-link.missing, .athena .markdown a.note-link.missing { color: var(--ayla-accent-opposite, var(--ayla-error)); }
 .athena-backlinks { margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--ayla-border-soft); display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
 .athena-backlinks h2 { width: 100%; margin: 0 0 4px; font-size: 13px; color: var(--ayla-text-faint); font-weight: 600; }
 .confirm-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
@@ -579,10 +581,10 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 /* Alças para ajustar a largura das barras laterais da Athena. */
 .resize-handle { position: relative; z-index: 6; flex: 0 0 7px; margin: 0 -3px; cursor: col-resize; touch-action: none; }
 .resize-handle::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: transparent; transition: background 120ms, box-shadow 120ms; }
-.resize-handle:hover::after, .resize-handle:focus-visible::after, .athena.resizing .resize-handle::after { background: var(--ayla-accent); box-shadow: 0 0 0 1px var(--ayla-accent); }
+.resize-handle:hover::after, .resize-handle:focus-visible::after, .athena.resizing .resize-handle::after, .iris.resizing .resize-handle::after { background: var(--ayla-accent); box-shadow: 0 0 0 1px var(--ayla-accent); }
 .resize-handle:focus-visible { outline: none; }
-.athena.resizing, .athena.resizing * { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }
-.athena.resizing iframe { pointer-events: none; }
+.athena.resizing, .athena.resizing *, .iris.resizing, .iris.resizing * { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }
+.athena.resizing iframe, .iris.resizing iframe, .iris.resizing video { pointer-events: none; }
 .athena-panel { flex-shrink: 0; }
 /* Iris: galeria de imagens, vídeos e PDFs, separada por tipo no topo. */
 .iris-main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -630,9 +632,9 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 .iris-dir-group { position: relative; }
 .iris-dir-group summary { cursor: pointer; list-style: none; width: 22px; line-height: 32px; text-align: center; }
 .iris-dir-group details[open] > summary { transform: rotate(90deg); }
-.app-shell .iris-dir { display: block; max-width: 100%; min-height: 32px; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: transparent; border: 0; }
+.app-shell .iris-dir { display: block; width: 100%; max-width: 100%; min-height: 32px; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: transparent; border: 0; }
 .app-shell .iris-dir[aria-pressed="true"] { color: var(--ayla-accent); background: var(--ayla-hover); }
-.iris-dir-group > .iris-dir { position: absolute; top: 0; left: 22px; max-width: calc(100% - 22px); }
+.iris-dir-group > .iris-dir { position: absolute; top: 0; left: 22px; width: calc(100% - 22px); max-width: calc(100% - 22px); }
 .iris-grid-area { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 24px 24px; position: relative; }
 .iris-marquee { position: absolute; z-index: 5; pointer-events: none; border: 1px solid var(--ayla-accent); background: color-mix(in srgb, var(--ayla-accent) 22%, transparent); border-radius: 3px; }
 .iris-grid-area .iris-card, .iris-grid-area .iris-thumb img { user-select: none; -webkit-user-drag: none; }
@@ -1023,6 +1025,14 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 .design-swatches.big { grid-template-columns: repeat(4, 1fr); }
 .app-shell .design-swatches button { height: 30px; min-height: 0; padding: 0; border: 1px solid var(--ayla-border); border-radius: calc(6px * var(--ayla-round, 1)); }
 .design-swatches.big button { height: 44px; }
+/* Cores recentes e conta-gotas. */
+.design-color-tools { display: flex; flex-direction: column; gap: 6px; }
+.app-shell .design-color-tools > .ghost-button { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 13px; }
+.app-shell .design-color-tools > .ghost-button.active { border-color: var(--ayla-accent); color: var(--ayla-accent); }
+.app-shell .design-swatches.recent button { height: 22px; }
+.design-dropper { position: absolute; inset: 0; z-index: 4; cursor: crosshair; }
+.design-dropper-preview { position: absolute; width: 34px; height: 34px; margin: -46px 0 0 10px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 2px 8px #0006; pointer-events: none; }
+.design-dropper-preview small { position: absolute; top: 38px; left: 50%; transform: translateX(-50%); padding: 1px 5px; border-radius: 4px; background: #000c; color: #fff; font-size: 11px; white-space: nowrap; }
 .design-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ayla-text-soft); }
 .app-shell .design-field input[type=color] { width: 100%; height: 32px; padding: 2px; }
 .app-shell .design-field input[type=number], .app-shell .design-field select { width: 100%; }
@@ -1187,3 +1197,23 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 .context-menu-separator { margin: 4px 6px; border: 0; border-top: 1px solid var(--ayla-border-soft); }
 .context-menu-confirm { display: flex; flex-direction: column; gap: 8px; padding: 6px 8px; font-size: 13px; }
 .context-menu-confirm p { margin: 0; color: var(--ayla-text); overflow-wrap: anywhere; }
+
+/* Alterações de um arquivo (painel do Git da Athena): último commit à esquerda, agora à direita. */
+.athena-diff { padding: 20px 24px 40px; }
+.athena-diff .diff-head h2 { margin: 0 0 2px; font-size: 16px; word-break: break-all; }
+.athena-diff .diff-head p { margin: 0 0 14px; color: var(--ayla-text-soft); font-size: 13px; }
+.diff-del { color: #e07a6c; font-weight: 600; } .diff-add { color: #6cc28a; font-weight: 600; }
+.diff-grid { font-family: var(--ayla-font-mono); font-size: 12.5px; line-height: 1.55; border: 1px solid var(--ayla-border); border-radius: calc(8px * var(--ayla-round, 1)); overflow: hidden; }
+.diff-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr); }
+.diff-titles { grid-template-columns: 1fr 1fr; background: var(--ayla-panel); border-bottom: 1px solid var(--ayla-border); font-family: var(--ayla-font-main, inherit); font-size: 12px; color: var(--ayla-text-soft); }
+.diff-titles span { padding: 6px 12px; } .diff-titles span + span { border-left: 1px solid var(--ayla-border); }
+.diff-n { padding: 0 8px; text-align: right; color: var(--ayla-text-faint); user-select: none; }
+.diff-text { padding: 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-row > .diff-n:nth-child(3) { border-left: 1px solid var(--ayla-border); }
+.diff-text.empty { background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--ayla-border) 45%, transparent) 6px 7px); }
+.diff-row.removed > :is(:nth-child(1), :nth-child(2)), .diff-row.changed > :is(:nth-child(1), :nth-child(2)) { background: color-mix(in srgb, #e07a6c 16%, transparent); }
+.diff-row.added > :is(:nth-child(3), :nth-child(4)), .diff-row.changed > :is(:nth-child(3), :nth-child(4)) { background: color-mix(in srgb, #6cc28a 16%, transparent); }
+.diff-row.changed > :nth-child(2) mark { background: color-mix(in srgb, #e07a6c 40%, transparent); color: inherit; border-radius: 2px; }
+.diff-row.changed > :nth-child(4) mark { background: color-mix(in srgb, #6cc28a 40%, transparent); color: inherit; border-radius: 2px; }
+.diff-gap { display: block; width: 100%; padding: 3px 12px; border: 0; border-block: 1px solid var(--ayla-border-soft); background: var(--ayla-panel); color: var(--ayla-text-soft); font-size: 12px; text-align: center; cursor: pointer; }
+.diff-gap:hover { background: var(--ayla-hover); color: var(--ayla-text); }

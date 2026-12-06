@@ -3,10 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } 
 import { emit, listen } from '@tauri-apps/api/event';
 import MediaView from './MediaView';
 import { preloadPdf } from '../services/PdfJs';
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, CursorTextIcon, ExpandIcon, FileIcon, FolderIcon, ImageIcon, PencilIcon, PlusIcon, RefreshIcon, SidebarIcon, TrashIcon, VideoIcon } from './Icons';
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, CopyIcon, CursorTextIcon, ExpandIcon, FileIcon, FolderIcon, ImageIcon, PencilIcon, PlusIcon, RefreshIcon, SidebarIcon, TrashIcon, VideoIcon } from './Icons';
 import { useContextMenu } from './useContextMenu';
 import { errorText, native } from '../services/Desktop';
-import { localPath, mediaUrl, openInSystem, revealInFolder, type MediaRef } from '../services/Media';
+import { copyImage, copyPath, localPath, mediaUrl, openInSystem, revealInFolder, type MediaRef } from '../services/Media';
 import { setMediaVersions } from '../services/Wiki';
 import BrandMark from './BrandMark';
 import IrisUpscale, { type UpscaleResult } from './IrisUpscale';
@@ -14,7 +14,7 @@ import IrisEditor, { type EditResult } from './IrisEditor';
 import IrisDesigns from './IrisDesigns';
 import IrisFicha from './IrisFicha';
 import IrisBatch, { type PickedFolder } from './IrisBatch';
-import { OPEN_DESIGN_EVENT, hasPendingDesign } from '../services/Design';
+import { OPEN_DESIGN_EVENT, hasPendingDesign, openDocumentInDesign } from '../services/Design';
 
 type Kind = 'image' | 'video' | 'pdf';
 type Source = 'athena' | 'chat' | 'gerada' | 'arquivos' | 'computer';
@@ -64,6 +64,10 @@ function compareItems(a: Item, b: Item, order: Order) {
 }
 const TAB = 'ayla-iris-tipo';
 const SIDE = 'ayla-iris-lateral';
+/** Largura da barra lateral, salva neste computador (mesmos limites da Athena). */
+const SIDE_WIDTH = 'ayla-iris-largura';
+const sideWidth = { initial: 288, min: 200, max: 560 };
+const clampSide = (value: number) => Math.round(Math.min(sideWidth.max, Math.max(sideWidth.min, Number.isFinite(value) ? value : sideWidth.initial)));
 const PAGE = 60;
 
 /** O item como mídia do serviço comum (o mesmo da Athena). */
@@ -75,6 +79,11 @@ const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString('pt
 
 /** Ampliar: quadrado com setas para fora. */
 const UpscaleIcon = () => <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" /><path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6" /></svg>;
+
+/** Editor de design: pincel. */
+const DesignIcon = () => <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m18.4 3.6 2 2a1.4 1.4 0 0 1 0 2L11 17l-4-4 9.4-9.4a1.4 1.4 0 0 1 2 0Z" /><path d="M7 13c-2.2 0-4 1.8-4 4 0 1.6-.6 2.6-1 3 3.5.4 8-.5 8-4" /></svg>;
+/** Arquivos que abrem no editor de design (o modo "Editar um arquivo"). */
+const designable = (item: Item) => (item.kind === 'image' || item.kind === 'pdf') && /\.(pdf|png|jpe?g|jfif|webp)$/i.test(item.name);
 
 /** Ficha de RPG: folha com linhas e um dado. */
 const FichaIcon = () => <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4" /><path d="M14 3v5h5M9 9h2M9 13h4" /><rect x="14" y="13" width="7" height="7" rx="1.5" /><path d="M16.5 15.5h.01M18.5 17.5h.01" /></svg>;
@@ -194,6 +203,19 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   const [trashError, setTrashError] = useState('');
   const [loading, setLoading] = useState(false);
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDE) !== '0');
+  const [width, setWidth] = useState(() => clampSide(Number(localStorage.getItem(SIDE_WIDTH)) || sideWidth.initial));
+  const [resizing, setResizing] = useState(false);
+  useEffect(() => { localStorage.setItem(SIDE_WIDTH, String(width)); }, [width]);
+  /** Alça da barra lateral: arrastar ajusta a largura; setas também; duplo clique volta ao padrão. */
+  const startResize = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const origin = e.clientX; const base = width;
+    setResizing(true);
+    const move = (ev: MouseEvent) => setWidth(clampSide(base + ev.clientX - origin));
+    const up = () => { setResizing(false); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  };
   // Seleção para as ações em lote (upscale, mover, lixeira): cartões pela chave, pastas por raiz|caminho.
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -423,7 +445,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     return out;
   }, [visible, shown, order]);
 
-  // "Abrir com Iris": a mídia e as vizinhas da mesma pasta, só para ver (nada é conectado).
+  // "Abrir com Iris": a mídia e as vizinhas da mesma pasta, com as mesmas ações do visualizador (a pasta não é conectada).
   const [outside, setOutside] = useState<Item[] | null>(null);
   const handledProject = useRef(0);
   useEffect(() => {
@@ -452,6 +474,15 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     }, e => setError(errorText(e)));
   }, [external]);
   const list = outside ?? visible;
+  // Aberta pelo gerenciador de arquivos: relê a pasta dela (a Iris não a conecta) e abre `key`.
+  async function refreshOutside(root: string | undefined, key: string | null) {
+    if (!root) return;
+    const result = await native<{ items: Item[] }>('iris_external_list', { root });
+    const items = [...result.items].sort((a, b) => names.compare(a.name, b.name));
+    if (!items.length) { closeViewer(); return; }
+    setOutside(items);
+    setOpen(key && items.some(i => i.key === key) ? key : items[0].key);
+  }
   const index = open ? list.findIndex(item => item.key === open) : -1;
   const current = index >= 0 ? list[index] : null;
   // Ampliar a imagem aberta; ao terminar, a cópia aparece na lista e abre no visualizador.
@@ -460,8 +491,9 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   async function afterUpscale(result: UpscaleResult) {
     setUpscaling(false);
     setUpscaled(`Salva como ${result.name}.`);
+    if (outside) { await refreshOutside(result.root, `${result.root}|${result.path}`); return; }
     await load();
-    if (!outside) setOpen(result.file ? `arquivo:${result.file}` : `${result.root}|${result.path}`);
+    setOpen(result.file ? `arquivo:${result.file}` : `${result.root}|${result.path}`);
   }
   // Editor: a cópia abre no visualizador; ao substituir, fica no mesmo item (já atualizado).
   const [editing, setEditing] = useState(false);
@@ -479,6 +511,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
       const current = item.name.replace(/\.[^.]+$/, '');
       if (!name.trim() || name.trim() === current) return;
       const result = await native<{ path?: string; root?: string; file?: string; name?: string; relinked?: number }>('iris_rename', { ...mediaOf(item), name: name.trim() });
+      if (outside) { await refreshOutside(result.root, `${result.root}|${result.path}`); return; }
       await load();
       setOpen(result.file ? item.key : `${result.root}|${result.path}`);
       // Renomear não abre aviso: o nome novo já aparece no lugar (só o erro avisa).
@@ -487,10 +520,25 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   async function afterEdit(result: EditResult) {
     setEditing(false);
     setUpscaled(result.replaced ? `Original substituído: ${result.name}.` : `Salva como ${result.name}.`);
+    if (outside) { await refreshOutside(result.root ?? current?.root ?? undefined, result.replaced ? current?.key ?? null : `${result.root}|${result.path}`); return; }
     await load();
     // A Athena (aqui ou na janela separada) relê os anexos e mostra a imagem nova nas notas.
     if (result.replaced && result.root) void emit('notes-updated', { root: result.root });
-    if (!outside && !result.replaced) setOpen(result.file ? `arquivo:${result.file}` : `${result.root}|${result.path}`);
+    if (!result.replaced) setOpen(result.file ? `arquivo:${result.file}` : `${result.root}|${result.path}`);
+  }
+  // Abrir no editor de design: o visualizador fecha e, ao fechar o editor, volta para o arquivo.
+  const backTo = useRef<{ key: string; outside?: string } | null>(null);
+  function openInDesign(item: Item) {
+    backTo.current = { key: item.key, outside: outside ? item.root ?? undefined : undefined };
+    closeViewer();
+    openDocumentInDesign({ file: item.file ?? null, root: item.file ? null : item.root ?? null, path: item.file ? null : item.path ?? null });
+  }
+  async function backFromDesign(problem?: string) {
+    const back = backTo.current; backTo.current = null;
+    setDesigning(false);
+    if (back?.outside) { try { await refreshOutside(back.outside, back.key); } catch (e) { setError(errorText(e)); } }
+    else { await load(); if (back) setOpen(back.key); }
+    if (problem) setError(problem);
   }
   function closeViewer() {
     setEditing(false); setSheet(false);
@@ -506,6 +554,13 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     setTrashError('');
     try {
       await native('iris_trash_image', mediaOf(item));
+      // Aberta pelo gerenciador de arquivos: segue para a vizinha da mesma pasta, sem recarregar a Iris.
+      if (outside) {
+        const rest = outside.filter(i => i.key !== item.key);
+        const at = outside.findIndex(i => i.key === item.key);
+        if (rest.length) { setConfirmTrash(false); setOutside(rest); setOpen(rest[Math.min(at, rest.length - 1)].key); return; }
+        closeViewer(); return;
+      }
       closeViewer();
       await load();
     } catch (e) {
@@ -548,6 +603,11 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     if (item.file || !item.root || !item.path) return;
     void revealInFolder({ root: item.root, path: item.path }).catch(e => setError(errorText(e)));
   }
+  // Copiar a imagem (como PNG) ou o caminho do arquivo no computador.
+  const copyItems = (item: Item) => [
+    ...(item.kind === 'image' ? [{ label: 'Copiar imagem', icon: <CopyIcon size={15} />, onSelect: () => void copyImage(mediaOf(item)).catch(e => setError(`Não deu para copiar a imagem: ${errorText(e)}`)) }] : []),
+    { label: 'Copiar caminho', icon: <FileIcon size={15} />, onSelect: () => void copyPath(mediaOf(item)).catch(e => setError(`Não deu para copiar o caminho: ${errorText(e)}`)) },
+  ];
   // Clique direito num arquivo da grade: as mesmas ações do visualizador.
   const editable = (item: Item) => item.kind === 'video' || (item.kind === 'image' && !/\.gif$/i.test(item.name));
   const cardMenu = (item: Item) => menu.open(() => [
@@ -556,13 +616,18 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     { label: 'Abrir no visualizador do sistema', onSelect: () => system(item) },
     ...(!item.file && item.root && item.path ? [{ label: 'Mostrar no explorador de arquivos', icon: <FolderIcon size={15} />, onSelect: () => reveal(item) }] : []),
     'separator',
+    ...copyItems(item),
+    'separator',
     { label: 'Renomear', icon: <CursorTextIcon size={15} />, onSelect: () => { setOpen(item.key); setRenaming(item.name.replace(/\.[^.]+$/, '')); } },
     ...(editable(item) ? [{ label: 'Editar', icon: <PencilIcon size={15} />, onSelect: () => { setOpen(item.key); setUpscaled(''); setUpscaling(false); setEditing(true); } }] : []),
+    ...(designable(item) ? [{ label: 'Abrir no editor de design', icon: <DesignIcon />, onSelect: () => openInDesign(item) }] : []),
     ...(item.kind === 'image' ? ['separator' as const, { label: 'Excluir imagem…', icon: <TrashIcon size={15} />, danger: true, confirm: `Mover “${item.name}” para a lixeira do sistema?`, confirmLabel: 'Mover para a lixeira',
       onSelect: () => void native('iris_trash_image', mediaOf(item)).then(load).catch(e => setError(errorText(e))) }] : []),
   ], `Opções de ${item.name}`);
   // Clique direito na imagem aberta: pôr como papel de parede (o mesmo serviço do cartão do Hand).
   const viewerMenu = (item: Item) => menu.open(() => [
+    ...copyItems(item),
+    'separator',
     { label: 'Definir como papel de parede', icon: <ImageIcon size={15} />, onSelect: () => void setWallpaper(item) },
   ], `Opções de ${item.name}`);
   async function setWallpaper(item: Item) {
@@ -587,8 +652,8 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   </>;
   // Mesmo esqueleto da Athena: barra lateral (marca, busca, origem) e, à direita, a barra
   // superior com os tipos de arquivo no lugar das abas.
-  return <div className="chat-layout iris">
-    {sidebar && <aside className="sidebar organ-sidebar iris-sidebar" aria-label="Filtros da Iris">
+  return <div className={resizing ? 'chat-layout iris resizing' : 'chat-layout iris'}>
+    {sidebar && <aside className="sidebar organ-sidebar iris-sidebar" aria-label="Filtros da Iris" style={{ flexBasis: width, width }}>
       <div className="brand"><BrandMark name="iris" size={22} /><span className="brand-name">Iris</span><button className="icon-button organ-hide" data-tip="Esconder a barra lateral" aria-label="Esconder a barra lateral" onClick={() => setSidebar(false)}><SidebarIcon size={18} /></button></div>
       <input className="organ-search" type="search" value={query} placeholder="Buscar pelo nome ou lugar" aria-label="Buscar arquivos" onChange={e => { setQuery(e.target.value); setShown(PAGE); }} />
       <div className="iris-sources" role="group" aria-label="Origem">
@@ -655,6 +720,10 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
         </section>
       </div>
     </aside>}
+    {sidebar && <div className="resize-handle" role="separator" aria-orientation="vertical" aria-label="Ajustar a largura da barra lateral" title="Ajustar a largura da barra lateral (duplo clique: tamanho padrão)" tabIndex={0}
+      aria-valuemin={sideWidth.min} aria-valuemax={sideWidth.max} aria-valuenow={width}
+      onPointerDown={startResize} onDoubleClick={() => setWidth(sideWidth.initial)}
+      onKeyDown={e => { const step = e.key === 'ArrowRight' ? 16 : e.key === 'ArrowLeft' ? -16 : 0; if (step) { e.preventDefault(); setWidth(prev => clampSide(prev + step)); } }} />}
     <section className="iris-main">
       <header className="note-tabs organ-bar">
         {!sidebar && <button className="icon-button" data-tip="Mostrar a barra lateral" aria-label="Mostrar a barra lateral" onClick={() => setSidebar(true)}><SidebarIcon size={18} /></button>}
@@ -665,7 +734,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
         {!designing && <button className="icon-button tip-end" data-tip="Atualizar" aria-label="Atualizar a lista" disabled={loading} onClick={load}><RefreshIcon size={17} /></button>}
       </header>
       {error && <p role="alert" className="app-error">{error} <button className="link-button" onClick={() => setError('')}>Fechar</button></p>}
-    {designing && <main className="iris-grid-area"><IrisDesigns active={active && designing} onCount={setDesignCount} onExported={() => void load()} /></main>}
+    {designing && <main className="iris-grid-area"><IrisDesigns active={active && designing} onCount={setDesignCount} onExported={() => void load()} onBack={problem => void backFromDesign(problem)} /></main>}
     <main className="iris-grid-area" ref={grid} hidden={designing} onPointerDown={startDrag} onClickCapture={event => { if (dragged.current) { event.preventDefault(); event.stopPropagation(); } }}>
       <div className="iris-controls">
       <button className={picking ? 'ghost-button iris-pick-toggle active' : 'ghost-button iris-pick-toggle'} aria-pressed={picking}
@@ -709,7 +778,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
             </form>
           : <b>{current.name}</b>}<small>{itemLocation(current)} · {day(current.date)} · {size(current.bytes)}</small></span>
         <span className="iris-viewer-count">{index + 1} de {list.length}</span>
-        {!outside && <button className="icon-button" data-tip="Renomear" aria-label="Renomear" onClick={() => setRenaming(current.name.replace(/\.[^.]+$/, ''))}><CursorTextIcon size={17} /></button>}
+        <button className="icon-button" data-tip="Renomear" aria-label="Renomear" onClick={() => setRenaming(current.name.replace(/\.[^.]+$/, ''))}><CursorTextIcon size={17} /></button>
         {onOpenInAyla && <button className="icon-button" data-tip="Abrir na Ayla" aria-label="Abrir na Ayla (conversa nova com este arquivo)" onClick={() => void openInAyla(current)}><BrandMark name="ayla" size={18} /></button>}
         <button className="icon-button" data-tip="Abrir no visualizador do sistema" aria-label="Abrir no visualizador do sistema" onClick={() => system(current)}><ExpandIcon size={17} /></button>
         {!current.file && current.root && current.path && <button className="icon-button" data-tip="Mostrar no explorador de arquivos" aria-label="Mostrar no explorador de arquivos" onClick={() => reveal(current)}><FolderIcon size={17} /></button>}
@@ -717,9 +786,11 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
           onClick={() => { setUpscaled(''); setUpscaling(v => !v); }}><UpscaleIcon /></button>}
         {(current.kind === 'video' || (current.kind === 'image' && !/\.gif$/i.test(current.name))) && <button className="icon-button" data-tip="Editar" aria-label="Editar"
           onClick={() => { setUpscaled(''); setUpscaling(false); setEditing(true); }}><PencilIcon size={17} /></button>}
-        {current.kind === 'pdf' && current.source === 'athena' && !outside && current.root && current.path && <button className="icon-button" data-tip="Ficha de RPG" aria-label="Ficha de RPG"
+        {designable(current) && <button className="icon-button" data-tip="Abrir no editor de design" aria-label="Abrir no editor de design (pincéis, texto, formas)"
+          onClick={() => openInDesign(current)}><DesignIcon /></button>}
+        {current.kind === 'pdf' && current.source === 'athena' && current.root && current.path && <button className="icon-button" data-tip="Ficha de RPG" aria-label="Ficha de RPG"
           onClick={() => { setUpscaled(''); setUpscaling(false); setSheet(true); }}><FichaIcon /></button>}
-        {current.kind === 'image' && !outside && <button className="icon-button tip-end" data-tip="Excluir imagem" aria-label="Excluir imagem"
+        {current.kind === 'image' && <button className="icon-button tip-end" data-tip="Excluir imagem" aria-label="Excluir imagem"
           disabled={confirmTrash} onClick={() => setConfirmTrash(true)}><TrashIcon size={17} /></button>}
         <button className="icon-button tip-end" data-tip="Fechar (Esc)" aria-label="Fechar" disabled={trashing} onClick={closeViewer}><CloseIcon size={18} /></button>
       </header>
