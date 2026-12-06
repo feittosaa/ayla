@@ -122,8 +122,8 @@ pub const INTENCOES: &[&str] = &["conversa", "imagens", "nota", "lembrete", "rot
 
 /// O que fazer com o pedido (na nuvem e no modelo local, que fica de reserva e no modo offline).
 const INTENCAO: &str = "intencao: o que a assistente deve fazer, um só valor: \
-conversa (responder, explicar, opinar, pesquisar na internet, escrever ou ajustar um texto, inclusive mensagens que a pessoa vai enviar, e perguntas sobre as notas dela); \
-imagens (buscar imagens prontas na internet: fotos, referências, wallpapers ou papéis de parede para baixar; fotos e vídeos que ela já guardou são arquivos); \
+conversa (responder, explicar, opinar, pesquisar e encontrar qualquer coisa na internet, escrever ou ajustar um texto, inclusive mensagens que a pessoa vai enviar, e perguntas sobre as notas dela); \
+imagens (buscar imagens estáticas prontas em bancos de fotos e de wallpapers: fotos, referências, ilustrações, wallpapers ou papéis de parede parados para baixar; o que esses bancos não têm, como wallpapers animados, live ou em vídeo, GIFs, vídeos, modelos 3D, programas, ou a foto de um produto, pessoa ou página específica, é conversa com pesquisa_publica, inclusive quando continua uma busca de imagens; fotos e vídeos que ela já guardou são arquivos); \
 nota (só quando pede para CRIAR, SALVAR ou EDITAR uma nota ou anotação dela, inclusive \"salva isso\" e escrever o próximo capítulo, gancho ou sessão de algo que ela guarda nas notas; perguntar, consultar, resumir, comparar ou aprofundar o que está nas notas é conversa; pedir para lembrar um fato sobre ela é memoria); \
 lembrete (criar, mudar ou cancelar um aviso ou compromisso de uma vez só: \"me lembra amanhã às 9\", \"marca reunião quinta\", \"cancela esse\"); \
 rotina (criar, mudar, ligar ou desligar algo que se repete ou vigia sozinho: a cada hora, todo dia, ao ligar o computador, avisar quando um preço cair); \

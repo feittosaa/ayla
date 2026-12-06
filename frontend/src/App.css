@@ -301,6 +301,8 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 .tree-add { padding: 2px 6px; }
 .app-shell .tree-add input { width: 100%; min-height: 30px; padding: 4px 8px; font-size: 13px; }
 .athena .markdown a.note-link { color: var(--ayla-accent); text-decoration: underline; cursor: pointer; }
+/* Link para uma nota que ainda não existe: a cor oposta ao destaque, para achar links errados. */
+.athena a.note-link.missing, .athena .markdown a.note-link.missing { color: var(--ayla-accent-opposite, var(--ayla-error)); }
 .athena-backlinks { margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--ayla-border-soft); display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
 .athena-backlinks h2 { width: 100%; margin: 0 0 4px; font-size: 13px; color: var(--ayla-text-faint); font-weight: 600; }
 .confirm-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
@@ -1195,3 +1197,23 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 .context-menu-separator { margin: 4px 6px; border: 0; border-top: 1px solid var(--ayla-border-soft); }
 .context-menu-confirm { display: flex; flex-direction: column; gap: 8px; padding: 6px 8px; font-size: 13px; }
 .context-menu-confirm p { margin: 0; color: var(--ayla-text); overflow-wrap: anywhere; }
+
+/* Alterações de um arquivo (painel do Git da Athena): último commit à esquerda, agora à direita. */
+.athena-diff { padding: 20px 24px 40px; }
+.athena-diff .diff-head h2 { margin: 0 0 2px; font-size: 16px; word-break: break-all; }
+.athena-diff .diff-head p { margin: 0 0 14px; color: var(--ayla-text-soft); font-size: 13px; }
+.diff-del { color: #e07a6c; font-weight: 600; } .diff-add { color: #6cc28a; font-weight: 600; }
+.diff-grid { font-family: var(--ayla-font-mono); font-size: 12.5px; line-height: 1.55; border: 1px solid var(--ayla-border); border-radius: calc(8px * var(--ayla-round, 1)); overflow: hidden; }
+.diff-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr); }
+.diff-titles { grid-template-columns: 1fr 1fr; background: var(--ayla-panel); border-bottom: 1px solid var(--ayla-border); font-family: var(--ayla-font-main, inherit); font-size: 12px; color: var(--ayla-text-soft); }
+.diff-titles span { padding: 6px 12px; } .diff-titles span + span { border-left: 1px solid var(--ayla-border); }
+.diff-n { padding: 0 8px; text-align: right; color: var(--ayla-text-faint); user-select: none; }
+.diff-text { padding: 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-row > .diff-n:nth-child(3) { border-left: 1px solid var(--ayla-border); }
+.diff-text.empty { background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--ayla-border) 45%, transparent) 6px 7px); }
+.diff-row.removed > :is(:nth-child(1), :nth-child(2)), .diff-row.changed > :is(:nth-child(1), :nth-child(2)) { background: color-mix(in srgb, #e07a6c 16%, transparent); }
+.diff-row.added > :is(:nth-child(3), :nth-child(4)), .diff-row.changed > :is(:nth-child(3), :nth-child(4)) { background: color-mix(in srgb, #6cc28a 16%, transparent); }
+.diff-row.changed > :nth-child(2) mark { background: color-mix(in srgb, #e07a6c 40%, transparent); color: inherit; border-radius: 2px; }
+.diff-row.changed > :nth-child(4) mark { background: color-mix(in srgb, #6cc28a 40%, transparent); color: inherit; border-radius: 2px; }
+.diff-gap { display: block; width: 100%; padding: 3px 12px; border: 0; border-block: 1px solid var(--ayla-border-soft); background: var(--ayla-panel); color: var(--ayla-text-soft); font-size: 12px; text-align: center; cursor: pointer; }
+.diff-gap:hover { background: var(--ayla-hover); color: var(--ayla-text); }

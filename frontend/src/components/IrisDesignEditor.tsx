@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { ActiveSelection, Canvas, Circle, FabricImage, FabricObject, Gradient, Line, PencilBrush, Point, Polygon, Rect, SprayBrush, StaticCanvas, Textbox, Triangle, cache, util } from 'fabric';
 import { EraserBrush } from '@erase2d/fabric';
+import { PixelBrush } from '../services/PixelBrush';
 import { errorText, native } from '../services/Desktop';
 import { mediaUrl, type MediaRef } from '../services/Media';
 import { History, designData, designName, designPages, isPresentation, exportScale, fontName, fontValue, gradientCoords, pdfPage, previewScale, systemFonts, type Fill, type PackFont, type Template } from '../services/Design';
@@ -18,8 +19,9 @@ type LibraryImage = { key: string; name: string; place: string; file?: string; r
 type Panel = 'texto' | 'formas' | 'imagens' | 'icones' | 'desenhar' | 'fundo';
 type ImageSource = 'iris' | 'computador' | 'online';
 type OnlineImage = { provider: string; id: string; thumb: string; author: string; license_name: string; page: string; width: number; height: number };
-type Brush = 'caneta' | 'marcador' | 'marca-texto' | 'spray' | 'borracha';
-const brushes: [Brush, string][] = [['caneta', 'Caneta'], ['marcador', 'Marcador'], ['marca-texto', 'Marca-texto'], ['spray', 'Spray'], ['borracha', 'Borracha']];
+type Brush = 'caneta' | 'marcador' | 'marca-texto' | 'spray' | 'pixel' | 'borracha' | 'borracha-pixel';
+const brushes: [Brush, string][] = [['caneta', 'Caneta'], ['marcador', 'Marcador'], ['marca-texto', 'Marca-texto'], ['spray', 'Spray'], ['pixel', 'Pixel'], ['borracha', 'Borracha'], ['borracha-pixel', 'Borracha de pixel']];
+const pixelBrush = (b: Brush) => b === 'pixel' || b === 'borracha-pixel';
 /** Larguras dos painéis laterais, arrastando a borda (guardadas entre aberturas). */
 const SIDES_KEY = 'ayla-design-paineis';
 const sideLimits = { min: 200, max: 520 };
@@ -31,8 +33,13 @@ function storedSides() {
 
 const swatches = ['#ffffff', '#f4efe6', '#111111', '#264653', '#2a9d8f', '#e9c46a', '#f4a261', '#e76f51', '#ff3d77', '#7c5cff', '#4cc9f0', '#80ed99'];
 const RECENT_KEY = 'ayla-design-cores-recentes';
+/** Zoom máximo (3200%). O canvas desenha só a parte visível da página, então o zoom não esbarra
+ * no limite de tamanho de canvas do navegador nem gasta memória com o que está fora da tela. */
+const MAX_ZOOM = 32;
+/** Folga desenhada em volta da parte visível, para rolar um pouco sem redesenhar. */
+const OVERSCAN = 320;
 const RECENT_MAX = 12;
-/** Conta-gotas. */
+/** Pegar cor (color picker). */
 const DropperIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m14 7 3 3M5 16l9-9 1.6-1.6a2.1 2.1 0 0 1 3 3L17 10l-9 9H5v-3Z" /></svg>;
 const gradients: Fill[] = [
   { angle: 135, colors: ['#ff7a59', '#ff3d77'] }, { angle: 160, colors: ['#1b1446', '#5b2a86'] }, { angle: 120, colors: ['#0f2027', '#2c5364'] },
@@ -138,7 +145,7 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
   const [brushSizes, setBrushSizes] = useState<Record<Brush, number>>(() => {
     const u = Math.min(opening.width, opening.height);
     const px = (k: number, min: number) => Math.max(min, Math.round(u * k));
-    return { caneta: px(0.006, 2), marcador: px(0.016, 4), 'marca-texto': px(0.03, 8), spray: px(0.03, 8), borracha: px(0.03, 8) };
+    return { caneta: px(0.006, 2), marcador: px(0.016, 4), 'marca-texto': px(0.03, 8), spray: px(0.03, 8), pixel: 1, borracha: px(0.03, 8), 'borracha-pixel': 1 };
   });
   const brushSize = brushSizes[brush];
   const [drawing, setDrawing] = useState(true);
@@ -201,7 +208,7 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
     }), 500);
   }, []);
   useEffect(() => () => window.clearTimeout(rememberTimer.current), []);
-  // Conta-gotas: clicar na página pega a cor daquele ponto (elementos e o arquivo de fundo).
+  // Pegar cor: clicar na página pega a cor daquele ponto (elementos e o arquivo de fundo).
   const [dropper, setDropper] = useState<{ use: (color: string) => void } | null>(null);
   const [hovered, setHovered] = useState<{ color: string; x: number; y: number } | null>(null);
   const backdropImage = useRef<{ url: string; image: HTMLImageElement } | null>(null);
@@ -223,7 +230,8 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
     const rect = box.getBoundingClientRect();
     const x = (clientX - rect.left) / rect.width; const y = (clientY - rect.top) / rect.height;
     if (x < 0 || y < 0 || x >= 1 || y >= 1) return null;
-    const top = lower.getContext('2d')?.getImageData(Math.floor(x * lower.width), Math.floor(y * lower.height), 1, 1).data;
+    const own = lower.getBoundingClientRect();
+    const top = lower.getContext('2d')?.getImageData(Math.floor((clientX - own.left) / own.width * lower.width), Math.floor((clientY - own.top) / own.height * lower.height), 1, 1).data;
     if (!top) return null;
     let base = [255, 255, 255];
     const back = backdropImage.current;
@@ -238,10 +246,10 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
     const a = top[3] / 255;
     return `#${[0, 1, 2].map(i => Math.round(top[i] * a + base[i] * (1 - a)).toString(16).padStart(2, '0')).join('')}`;
   }, [docMode, backdrop]);
-  /** Cores recentes e o conta-gotas, embaixo de cada campo de cor. */
+  /** Cores recentes e o "Pegar cor", embaixo de cada campo de cor. */
   const colorTools = (use: (color: string) => void, what: string) => <div className="design-color-tools">
-    <button type="button" className={dropper ? 'ghost-button active' : 'ghost-button'} aria-pressed={Boolean(dropper)} title="Conta-gotas: clique num ponto da página para usar a cor dele (Esc cancela)"
-      onClick={() => setDropper(d => d ? null : { use })}><DropperIcon /> {dropper ? 'Clique na página…' : 'Conta-gotas'}</button>
+    <button type="button" className={dropper ? 'ghost-button active' : 'ghost-button'} aria-pressed={Boolean(dropper)} title="Pegar cor: clique num ponto da página para usar a cor dele (Esc cancela)"
+      onClick={() => setDropper(d => d ? null : { use })}><DropperIcon /> {dropper ? 'Clique na página…' : 'Pegar cor'}</button>
     {recentColors.length > 0 && <div className="design-swatches recent" aria-label="Cores usadas por último">{recentColors.map(c => <button key={c} style={{ background: c }} title={c} aria-label={`${what} ${c} (recente)`} onClick={() => { use(c); remember(c); }} />)}</div>}
   </div>;
   const brushColorPick = (c: string) => { setBrushColor(c); remember(c); };
@@ -519,7 +527,7 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
     event.preventDefault(); event.stopPropagation();
     const handle = event.currentTarget;
     try { handle.setPointerCapture(event.pointerId); } catch { /* ponteiro já solto */ }
-    const centerOf = () => { const r = c.upperCanvasEl.getBoundingClientRect(); const p = o.getCenterPoint(); const z = c.getZoom(); return { x: r.left + p.x * z, y: r.top + p.y * z }; };
+    const centerOf = () => { const r = (pageBox.current ?? c.upperCanvasEl).getBoundingClientRect(); const p = o.getCenterPoint(); const z = c.getZoom(); return { x: r.left + p.x * z, y: r.top + p.y * z }; };
     const center = centerOf();
     const pointer = (e: { clientX: number; clientY: number }) => Math.atan2(e.clientY - center.y, e.clientX - center.x) * 180 / Math.PI;
     const start = pointer(event); const from = o.angle;
@@ -627,6 +635,39 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
     return () => { alive = false; };
   }, [pack.installed]);
 
+  // Janela do canvas: o elemento da página tem o tamanho todo (para rolar), mas o canvas do Fabric
+  // cobre só a parte visível (mais a folga) e o deslocamento vai na transformação da vista. Com a
+  // página inteira na tela, a janela é a página toda, como antes.
+  const win = useRef<{ x: number; y: number; w: number; h: number; s: number } | null>(null);
+  const placeWindow = useCallback((force = false) => {
+    const canvas = canvasRef.current; const area = host.current; const slot = slotRefs.current[pageIndexRef.current] ?? pageBox.current;
+    if (!canvas || !area || !slot) return;
+    const s = scaleRef.current; const page = sizeRef.current;
+    const W = Math.round(page.width * s); const H = Math.round(page.height * s);
+    const a = area.getBoundingClientRect(); const b = slot.getBoundingClientRect();
+    const view = { x0: Math.max(0, a.left - b.left), y0: Math.max(0, a.top - b.top), x1: Math.min(W, a.right - b.left), y1: Math.min(H, a.bottom - b.top) };
+    const old = win.current;
+    const inside = old && old.s === s && view.x0 >= old.x && view.y0 >= old.y && view.x1 <= old.x + old.w && view.y1 <= old.y + old.h;
+    if (inside && !force) return;
+    let x = Math.floor(Math.max(0, view.x0 - OVERSCAN)); let y = Math.floor(Math.max(0, view.y0 - OVERSCAN));
+    let w = Math.ceil(Math.min(W, view.x1 + OVERSCAN)) - x; let h = Math.ceil(Math.min(H, view.y1 + OVERSCAN)) - y;
+    if (w <= 0 || h <= 0) { x = 0; y = 0; w = Math.min(W, 1); h = Math.min(H, 1); }
+    win.current = { x, y, w, h, s };
+    if (canvas.width !== w || canvas.height !== h) canvas.setDimensions({ width: w, height: h });
+    canvas.setViewportTransform([s, 0, 0, s, -x, -y]);
+    const wrapper = canvas.wrapperEl;
+    wrapper.style.position = 'absolute'; wrapper.style.left = `${x}px`; wrapper.style.top = `${y}px`;
+    // Redimensionar apaga o bitmap do canvas: desenha já (o pedido por quadro pode não vir a tempo).
+    canvas.renderAll();
+  }, []);
+  useLayoutEffect(() => { if (scale) placeWindow(true); }, [scale, width, height, pageIndex, placeWindow]);
+  const windowFrame = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(windowFrame.current), []);
+  /** Foto da página inteira (a janela do canvas pode mostrar só uma parte). */
+  const wholePage = useCallback((options: { format: 'png' | 'jpeg'; multiplier: number; quality?: number }) => {
+    const c = canvasRef.current!; const v = c.viewportTransform; const page = sizeRef.current; const z = c.getZoom();
+    return c.toDataURL({ ...options, enableRetinaScaling: false, left: v[4], top: v[5], width: page.width * z, height: page.height * z });
+  }, []);
   // Área da página e zoom (ajustar à tela ou fixo), com Ctrl + roda.
   useEffect(() => {
     const area = host.current;
@@ -635,7 +676,7 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
     measure(area.clientWidth, area.clientHeight);
     // Sempre a mesma medida (com o preenchimento, como o `clientWidth`): o `contentRect` não conta o
     // preenchimento, e alternar entre as duas mudava o zoom sem parar (a página piscava e pulava).
-    const observer = new ResizeObserver(() => measure(area.clientWidth, area.clientHeight));
+    const observer = new ResizeObserver(() => { measure(area.clientWidth, area.clientHeight); placeWindow(); });
     observer.observe(area);
     // Uma mudança de zoom por quadro: o touchpad manda dezenas de eventos, e cada um redesenhava
     // o canvas inteiro (travadas). O passo segue a intensidade do gesto.
@@ -651,20 +692,12 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
         frame = 0;
         const k = factor; factor = 1;
         anchorZoom(at.x, at.y);
-        setZoom(z => Math.min(4, Math.max(0.05, (z === 'fit' ? fitRef.current : z) * k)));
+        setZoom(z => Math.min(MAX_ZOOM, Math.max(0.05, (z === 'fit' ? fitRef.current : z) * k)));
       });
     };
     area.addEventListener('wheel', wheel, { passive: false });
     return () => { observer.disconnect(); area.removeEventListener('wheel', wheel); cancelAnimationFrame(frame); };
-  }, [anchorZoom]);
-  useLayoutEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !scale) return;
-    canvas.setDimensions({ width: Math.round(width * scale), height: Math.round(height * scale) });
-    canvas.setZoom(scale);
-    // Redimensionar apaga o bitmap do canvas: desenha já (o pedido por quadro pode não vir a tempo).
-    canvas.renderAll();
-  }, [scale, width, height]);
+  }, [anchorZoom, placeWindow]);
 
   useEffect(() => { localStorage.setItem(SIDES_KEY, JSON.stringify(sides)); }, [sides]);
 
@@ -676,6 +709,14 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
     canvas.isDrawingMode = on;
     if (!on) return;
     canvas.discardActiveObject(); canvas.requestRenderAll();
+    if (pixelBrush(brush)) {
+      const tool = new PixelBrush(canvas);
+      tool.size = Math.max(1, Math.round(brushSize)); tool.color = brushColor; tool.erase = brush === 'borracha-pixel';
+      tool.page = { width: sizeRef.current.width, height: sizeRef.current.height };
+      tool.onDone = changed => { if (changed) { commit(); refresh(); } };
+      canvas.freeDrawingBrush = tool;
+      return;
+    }
     if (brush === 'borracha') {
       const eraser = new EraserBrush(canvas);
       eraser.width = brushSize;
@@ -1043,8 +1084,8 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
     const data = dataNow();
     if (data === savedRef.current && nameRef.current === savedNameRef.current) return;
     let preview = lastPreview.current;
-    if (!preview && !docMode) { try { preview = canvasRef.current.toDataURL({ format: 'png', multiplier: previewScale(width, height) / scale, enableRetinaScaling: false }).split(',')[1]; } catch { preview = null; } }
-    if (!preview) { try { preview = canvasRef.current.toDataURL({ format: 'png', multiplier: 0.2, enableRetinaScaling: false }).split(',')[1]; } catch { return; } }
+    if (!preview && !docMode) { try { preview = wholePage({ format: 'png', multiplier: previewScale(width, height) / scale }).split(',')[1]; } catch { preview = null; } }
+    if (!preview) { try { preview = wholePage({ format: 'png', multiplier: 0.2 }).split(',')[1]; } catch { return; } }
     const first = pagesRef.current[0];
     const id = idRef.current;
     savedRef.current = data; savedNameRef.current = nameRef.current;
@@ -1096,6 +1137,8 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
   }, [pageIndex, pageCount]);
   /** Ao parar de rolar, a página no meio da tela passa a ser a editável. */
   function onStageScroll() {
+    cancelAnimationFrame(windowFrame.current);
+    windowFrame.current = requestAnimationFrame(() => placeWindow());
     window.clearTimeout(scrollTimer.current);
     scrollTimer.current = window.setTimeout(() => {
       const area = host.current;
@@ -1207,7 +1250,7 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
       <span className="design-zoom">
         <Tool label="Diminuir zoom" onClick={() => zoomTo(Math.max(0.05, scale / 1.25))}><span aria-hidden="true">−</span></Tool>
         <button className="ghost-button" title="Ajustar à tela" onClick={() => zoomTo('fit')}>{Math.round(scale * 100)}%</button>
-        <Tool label="Aumentar zoom" onClick={() => zoomTo(Math.min(4, scale * 1.25))}><span aria-hidden="true">+</span></Tool>
+        <Tool label="Aumentar zoom" onClick={() => zoomTo(Math.min(MAX_ZOOM, scale * 1.25))}><span aria-hidden="true">+</span></Tool>
       </span>
       {busy && <span className="design-status" role="status">{busy}</span>}
       {!busy && ready && <span className="design-status" role="status">{autosaving ? 'Salvando…' : note || (dirty ? 'Salvando…' : docMode && current !== written ? 'Salvo nos designs; falta gravar no arquivo' : id ? 'Salvo' : '')}</span>}
@@ -1319,13 +1362,15 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
             </button>)}
           </div>
           <button className={drawing ? 'ghost-button' : 'ghost-button active'} aria-pressed={!drawing} onClick={() => setDrawing(d => !d)}>{drawing ? 'Parar de desenhar (selecionar)' : 'Voltar a desenhar'}</button>
-          {brush !== 'borracha' && <>
+          {brush !== 'borracha' && brush !== 'borracha-pixel' && <>
             <label className="design-field">Cor <input type="color" value={brushColor} onChange={e => brushColorPick(e.target.value)} /></label>
             <div className="design-swatches">{swatches.map(c => <button key={c} style={{ background: c }} aria-label={`Pincel ${c}`} onClick={() => brushColorPick(c)} />)}</div>
             {colorTools(brushColorPick, 'Pincel')}
           </>}
-          <label className="design-field">Espessura: {brushSize} px <input type="range" min={1} max={Math.max(60, Math.round(unit * 0.12))} value={brushSize} onChange={e => { const v = Number(e.target.value); setBrushSizes(old => ({ ...old, [brush]: v })); }} /></label>
-          <p className="design-hint">{brush === 'borracha' ? 'Arraste sobre traços, formas ou imagens para apagar partes deles. Ctrl+Z desfaz.' : 'Arraste na página para desenhar. Cada traço vira um elemento: dá para mover, mudar a transparência ou apagar.'}</p>
+          <label className="design-field">{pixelBrush(brush) ? 'Tamanho' : 'Espessura'}: {brushSize} px <input type="range" min={1} max={pixelBrush(brush) ? 64 : Math.max(60, Math.round(unit * 0.12))} step={1} value={brushSize} onChange={e => { const v = Number(e.target.value); setBrushSizes(old => ({ ...old, [brush]: v })); }} /></label>
+          <p className="design-hint">{brush === 'pixel' ? 'Pinta quadrados alinhados aos pixels da página, sem suavizar (bom com zoom alto). Cada traço vira um elemento.'
+            : brush === 'borracha-pixel' ? 'Apaga pixels só dos traços do pincel Pixel (que não foram girados nem redimensionados). Ctrl+Z desfaz.'
+            : brush === 'borracha' ? 'Arraste sobre traços, formas ou imagens para apagar partes deles. Ctrl+Z desfaz.' : 'Arraste na página para desenhar. Cada traço vira um elemento: dá para mover, mudar a transparência ou apagar.'}</p>
         </div>}
         {panel === 'fundo' && <div className="design-stack">
           <label className="design-field">Cor do fundo <input type="color" value={backgroundColor} onChange={e => { setBackground(e.target.value); remember(e.target.value); }} /></label>
@@ -1360,7 +1405,7 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 1-2.3-5.7M20 4v5h-5" /></svg>
             {spinning !== null && <span className="design-spinner-angle">{spinning}°</span>}
           </button>
-          <div ref={pageBox} className={docMode ? 'design-page doc' : 'design-page'} style={{ width: Math.round(width * scale), height: Math.round(height * scale), backgroundImage: backdrop ? `url(${backdrop})` : undefined }}><canvas ref={element} />
+          <div ref={pageBox} className={docMode ? 'design-page doc' : 'design-page'} style={{ width: Math.round(width * scale), height: Math.round(height * scale), backgroundImage: backdrop ? `url(${backdrop})` : undefined, imageRendering: scale >= 4 ? 'pixelated' : undefined }}><canvas ref={element} />
             {dropper && <div className="design-dropper" role="button" aria-label="Pegar a cor deste ponto (Esc cancela)"
               onPointerMove={e => { const color = sampleAt(e.clientX, e.clientY); const r = e.currentTarget.getBoundingClientRect(); setHovered(color ? { color, x: e.clientX - r.left, y: e.clientY - r.top } : null); }}
               onPointerLeave={() => setHovered(null)}
@@ -1507,6 +1552,10 @@ export default function IrisDesignEditor({ opening, pack, onSaved, onExported, o
 }
 
 function BrushGlyph({ kind }: { kind: Brush }) {
+  if (kind === 'pixel' || kind === 'borracha-pixel') return <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true" shapeRendering="crispEdges">
+    {[[4, 16], [7, 13], [10, 13], [10, 10], [13, 7], [16, 7], [16, 4]].map(([x, y]) => <rect key={`${x}-${y}`} x={x} y={y} width="3" height="3" fill="currentColor" opacity={kind === 'borracha-pixel' ? 0.35 : 1} />)}
+    {kind === 'borracha-pixel' && <path d="M5 19 19 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />}
+  </svg>;
   const d = { caneta: 'M4 20c3-1 5-5 8-9s5-6 8-7', marcador: 'M4 18c4-2 6-8 10-10s5-2 6-2', 'marca-texto': 'M3 15h18', spray: '', borracha: 'M7 20h10M5 15l8-9 6 6-8 9H8z' }[kind];
   return <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
     strokeWidth={{ caneta: 1.6, marcador: 3.2, 'marca-texto': 7, spray: 1, borracha: 1.8 }[kind]} opacity={kind === 'marca-texto' ? 0.5 : 1}>

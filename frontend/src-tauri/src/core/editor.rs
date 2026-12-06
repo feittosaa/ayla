@@ -67,6 +67,11 @@ pub struct ImageEdit {
     pub contrast: f64,
     #[serde(default = "one")]
     pub saturation: f64,
+    /// Pretos e brancos: de -1 a 1 (0 = sem mudança). Mexem só na ponta escura ou só na clara.
+    #[serde(default)]
+    pub blacks: f64,
+    #[serde(default)]
+    pub whites: f64,
 }
 
 impl ImageEdit {
@@ -80,6 +85,9 @@ impl ImageEdit {
         if [self.brightness, self.contrast, self.saturation].iter().any(|v| !v.is_finite() || !(0.0..=2.0).contains(v)) {
             return Err("Ajuste inválido".into());
         }
+        if [self.blacks, self.whites].iter().any(|v| !v.is_finite() || !(-1.0..=1.0).contains(v)) {
+            return Err("Ajuste inválido".into());
+        }
         match (self.width, self.height) {
             (None, None) => Ok(()),
             (Some(w), Some(h)) if (1..=MAX_SIDE).contains(&w) && (1..=MAX_SIDE).contains(&h) => Ok(()),
@@ -89,12 +97,20 @@ impl ImageEdit {
     }
 }
 
-/// Tabela de brilho e contraste (CSS `brightness()` e depois `contrast()`, cada passo limitado a 0–255).
-pub fn tone_table(brightness: f64, contrast: f64) -> [u8; 256] {
+/// Quanto pretos e brancos no máximo deslocam a ponta (fração da escala).
+const PONTA: f64 = 0.3;
+
+/// Tabela de tons: brilho e contraste (como os filtros CSS `brightness()` e `contrast()`, cada passo
+/// limitado a 0–1) e depois pretos e brancos, curvas que se apagam rápido (cúbicas) longe da sua
+/// ponta: pretos mexem nos escuros quase sem tocar nos claros, e brancos o contrário. Positivo
+/// clareia, negativo escurece (pretos negativos fecham as sombras; brancos positivos estouram).
+/// A prévia da Iris usa a mesma tabela (`toneTable` em `services/Editor.ts`).
+pub fn tone_table(brightness: f64, contrast: f64, blacks: f64, whites: f64) -> [u8; 256] {
     let mut table = [0u8; 256];
     for (i, slot) in table.iter_mut().enumerate() {
         let v = (i as f64 / 255.0 * brightness).clamp(0.0, 1.0);
         let v = ((v - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
+        let v = (v + PONTA * blacks * (1.0 - v).powi(3) + PONTA * whites * v.powi(3)).clamp(0.0, 1.0);
         *slot = (v * 255.0).round() as u8;
     }
     table
@@ -113,8 +129,8 @@ pub fn saturate(rgb: [u8; 3], s: f64) -> [u8; 3] {
 
 /// Aplica brilho, contraste e saturação em pixels RGB ou RGBA (alfa intacto).
 pub fn adjust(pixels: &mut [u8], width: usize, height: usize, stride: usize, channels: usize, edit: &ImageEdit) {
-    let table = tone_table(edit.brightness, edit.contrast);
-    let tone = edit.brightness != 1.0 || edit.contrast != 1.0;
+    let table = tone_table(edit.brightness, edit.contrast, edit.blacks, edit.whites);
+    let tone = edit.brightness != 1.0 || edit.contrast != 1.0 || edit.blacks != 0.0 || edit.whites != 0.0;
     let color = edit.saturation != 1.0;
     for y in 0..height {
         let row = &mut pixels[y * stride..];
@@ -162,7 +178,7 @@ pub fn edit_image(source: &Path, target: &Path, edit: &ImageEdit) -> Result<(u32
             image = image.scale_simple(w as i32, h as i32, gdk_pixbuf::InterpType::Hyper).ok_or("Não foi possível redimensionar a imagem")?;
         }
     }
-    if edit.brightness != 1.0 || edit.contrast != 1.0 || edit.saturation != 1.0 {
+    if edit.brightness != 1.0 || edit.contrast != 1.0 || edit.saturation != 1.0 || edit.blacks != 0.0 || edit.whites != 0.0 {
         let (width, height, stride, channels) = (image.width() as usize, image.height() as usize, image.rowstride() as usize, image.n_channels() as usize);
         let mut pixels = image.read_pixel_bytes().to_vec();
         adjust(&mut pixels, width, height, stride, channels, edit);
@@ -327,7 +343,7 @@ mod tests {
     use super::*;
 
     fn plain() -> ImageEdit {
-        ImageEdit { rotate: 0, flip_h: false, flip_v: false, crop: None, width: None, height: None, brightness: 1.0, contrast: 1.0, saturation: 1.0 }
+        ImageEdit { rotate: 0, flip_h: false, flip_v: false, crop: None, width: None, height: None, brightness: 1.0, contrast: 1.0, saturation: 1.0, blacks: 0.0, whites: 0.0 }
     }
 
     #[test]
@@ -342,9 +358,21 @@ mod tests {
         assert!(ImageEdit { width: Some(10), ..plain() }.check().is_err(), "largura sem altura");
         assert!(ImageEdit { width: Some(20_000), height: Some(10), ..plain() }.check().is_err());
         // Iguais aos filtros CSS: brilho 1,5 + contraste 1 dobra 100 → 150; contraste 0 deixa tudo cinza.
-        assert_eq!(tone_table(1.5, 1.0)[100], 150);
-        assert_eq!(tone_table(1.0, 0.0)[0], 128);
-        assert_eq!(tone_table(1.0, 1.0)[77], 77);
+        assert_eq!(tone_table(1.5, 1.0, 0.0, 0.0)[100], 150);
+        assert_eq!(tone_table(1.0, 0.0, 0.0, 0.0)[0], 128);
+        assert_eq!(tone_table(1.0, 1.0, 0.0, 0.0)[77], 77);
+        // Pretos mexem na ponta escura quase sem tocar nos claros; brancos, o contrário.
+        let pretos = tone_table(1.0, 1.0, 1.0, 0.0);
+        assert!(pretos[0] >= 70 && pretos[230] <= 231 && pretos[255] == 255, "pretos clareiam só os escuros");
+        let fecha = tone_table(1.0, 1.0, -1.0, 0.0);
+        assert_eq!(fecha[30], 0, "pretos negativos fecham as sombras");
+        assert!(fecha[220] >= 219);
+        let brancos = tone_table(1.0, 1.0, 0.0, -1.0);
+        assert!(brancos[255] <= 185 && brancos[0] == 0 && brancos[25] >= 24, "brancos escurecem só os claros");
+        for t in [pretos, fecha, brancos, tone_table(1.0, 1.0, 1.0, 1.0), tone_table(1.0, 1.0, -1.0, -1.0)] {
+            assert!(t.windows(2).all(|w| w[0] <= w[1]), "a curva nunca inverte os tons");
+        }
+        assert!(ImageEdit { blacks: 1.5, ..plain() }.check().is_err());
         assert_eq!(saturate([200, 40, 90], 1.0), [200, 40, 90]);
         let gray = saturate([200, 40, 90], 0.0);
         assert!(gray[0] == gray[1] && gray[1] == gray[2], "saturação 0 é cinza");

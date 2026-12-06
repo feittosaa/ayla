@@ -5,7 +5,7 @@ import MediaView from './MediaView';
 import { errorText, native } from '../services/Desktop';
 import { base64 } from '../services/Audio';
 import { findAll } from '../services/Find';
-import { attachmentUrl, changeBanner, embedResolver, folderOf, frontmatter, isAttachment, removeBanner, setAliases, titleOf, type Banner as BannerSettings } from '../services/Wiki';
+import { aliasFix, attachmentUrl, changeBanner, embedResolver, folderOf, frontmatter, isAttachment, removeBanner, resolveNote, setAliases, titleOf, type Banner as BannerSettings } from '../services/Wiki';
 
 const AthenaEditor = lazy(() => import('./AthenaEditor'));
 /** Link sendo digitado antes do cursor ("[[Bo|"): o que já foi escrito e onde começa. */
@@ -474,9 +474,9 @@ export default function AthenaNote(props: Props) {
     return true;
   }
 
-  function follow(target: string) {
+  function follow(target: string, background = false) {
     if (/^(https?:\/\/|\/\/)/i.test(target)) {
-      void native('open_web', { url: target.startsWith('//') ? `https:${target}` : target }).catch(error => props.onError(errorText(error)));
+      void native('open_web', { url: target.startsWith('//') ? `https:${target}` : target, background }).catch(error => props.onError(errorText(error)));
       return;
     }
     if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return;
@@ -587,6 +587,25 @@ export default function AthenaNote(props: Props) {
     return out.sort((a, b) => a.rank - b.rank).slice(0, 8);
   }, [suggest, notes, files, tab.path, props.aliases]);
   const embed = useMemo(() => embedResolver(files), [files]);
+  const missing = useCallback((target: string) => !resolveNote(notes, target), [notes]);
+  // Link terminado sem escolher na lista ("[[Kael]]" digitado inteiro, ou o cursor saiu dele): se
+  // o nome é o apelido (ou o título sem acentos) de uma única nota, o link passa a levar a ela
+  // e mantém o texto digitado (`[[Kael Kûarasy|Kael]]`). Ambíguo ou sem nota: fica como está (e
+  // aparece com a cor de nota ainda não criada).
+  const typing = useRef<number | null>(null);
+  useEffect(() => {
+    const start = typing.current;
+    typing.current = suggest?.start ?? null;
+    const view = editor.current;
+    if (start === null || suggest?.start === start || !view) return;
+    const doc = view.state.doc.toString();
+    if (doc.slice(start - 2, start) !== '[[' || doc[start - 3] === '!') return;
+    const close = doc.indexOf(']]', start);
+    const inner = close < 0 ? '' : doc.slice(start, close);
+    if (!inner || inner.includes('\n') || inner.includes('[')) return;
+    const fixed = aliasFix(notes, props.aliases, inner);
+    if (fixed !== null) view.dispatch({ changes: { from: start, to: close, insert: fixed } });
+  }, [suggest, notes, props.aliases]);
   const fileMedia = useCallback((target: string) => ({ root: tab.root, path: target }), [tab.root]);
 
   const title = titleOf(tab.path);
@@ -631,7 +650,7 @@ export default function AthenaNote(props: Props) {
             <Suspense fallback={<div className="athena-visual-editor" aria-busy="true" />}>
               <AthenaEditor editor={editor} root={tab.root} value={note.body} readOnly={pasting}
               autoFocus={renaming === null && !note.body.trim()} onChange={typed} onPaste={pasteImage}
-              onBlur={() => { setTimeout(() => setSuggest(null), 150); void flush(); }} onEscape={() => setSuggest(null)} onSuggestKey={suggestKey} onLink={follow} onCaret={caretMoved} onReady={() => { if (restoring.current) restoring.current.caretSet = false; }} embed={embed} media={files} find={editorFind} />
+              onBlur={() => { setTimeout(() => setSuggest(null), 150); void flush(); }} onEscape={() => setSuggest(null)} onSuggestKey={suggestKey} onLink={follow} onCaret={caretMoved} onReady={() => { if (restoring.current) restoring.current.caretSet = false; }} embed={embed} missing={missing} media={files} find={editorFind} />
             </Suspense>
           </div>
         : <>
@@ -642,7 +661,7 @@ export default function AthenaNote(props: Props) {
                   : <span key={v} className="property-chip">{v}</span>)
                 : <span className="property-empty">vazio</span>}</dd></div>)}
             </dl>}
-            {note.body.trim() ? <Markdown text={note.body} onNoteLink={props.onFollow} media={fileMedia} onAttachment={props.onAttachment} onWebError={props.onError} embed={embed} /> : <p className="athena-empty">Nota vazia. Clique no lápis para escrever.</p>}
+            {note.body.trim() ? <Markdown text={note.body} onNoteLink={props.onFollow} missing={missing} media={fileMedia} onAttachment={props.onAttachment} onWebError={props.onError} embed={embed} /> : <p className="athena-empty">Nota vazia. Clique no lápis para escrever.</p>}
             {backlinks.length > 0 && <section className="athena-backlinks"><h2>Mencionada em</h2>{backlinks.map(b => <button key={b.path} className="link-button" onClick={() => props.onOpen(b.path)}>{b.title}</button>)}</section>}
           </>}
     </article>

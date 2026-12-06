@@ -225,3 +225,7 @@
 {"id":"ger-saudacao","mensagem":"oi ayla, tudo bem?","esperado":{"intencao":"conversa","privacidade":"publico","consultar":false}}
 {"id":"ger-plano-estudo","mensagem":"monta um plano de estudo de 3 meses pra aprender rust","esperado":{"intencao":"conversa","privacidade":"publico","por_mim":false}}
 {"id":"ger-codigo-escrever","mensagem":"escreve uma funcao em python que inverte uma string","esperado":{"intencao":"conversa","privacidade":"publico","computador":false}}
+{"id": "img-wallpaper-live", "mensagem": "procura uns 10 wallpapers de anime girl live pra mim", "esperado": {"intencao": "conversa", "privacidade": "pesquisa_publica", "design": false, "computador": false}}
+{"id": "img-wallpaper-video-continua", "mensagem": "quero wallpapers animados, em video", "historico": [["user", "procura uns 10 wallpapers de anime girl pra mim"], ["assistant", "Encontrei 10 wallpapers de anime girl."]], "esperado": {"intencao": "conversa", "privacidade": "pesquisa_publica", "computador": false}}
+{"id": "img-gif", "mensagem": "me acha um gif de gato dançando pra mandar no grupo", "esperado": {"intencao": "conversa", "privacidade": "pesquisa_publica"}}
+{"id": "img-foto-produto", "mensagem": "acha a foto oficial do teclado keychron q1 max", "esperado": {"intencao": "conversa", "privacidade": "pesquisa_publica"}}

@@ -586,7 +586,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
                     const label = <><FileIcon size={14} />{source.name}{source.date ? ` · ${source.date}` : ''}{source.pages.length ? ` · p. ${source.pages.join(', ')}` : ''}</>;
                     if (source.note && onOpenNote) return <button key={source.id} type="button" className="file-chip link-chip" title="Abrir na Athena" onClick={() => onOpenNote(source.note!)}>{label}</button>;
                     return source.url
-                      ? <button key={source.id} type="button" className="file-chip link-chip" title={source.url} onClick={() => void native('open_web', { url: source.url }).catch(e => setError(errorText(e)))}>{label}</button>
+                      ? <button key={source.id} type="button" className="file-chip link-chip" title={source.url} onClick={() => void native('open_web', { url: source.url }).catch(e => setError(errorText(e)))} onAuxClick={e => { if (e.button === 1) { e.preventDefault(); void native('open_web', { url: source.url, background: true }).catch(err => setError(errorText(err))); } }}>{label}</button>
                       : <span key={source.id} className="file-chip">{label}</span>;
                   })}</p> : null}
                   {m.notice && m.complete && <p className="message-notice">{m.notice}</p>}

@@ -352,6 +352,18 @@ pub fn pede_mover_esses(text: &str) -> Option<String> {
     (!destino.trim().is_empty()).then(|| destino.trim().to_string())
 }
 
+/// "move os arquivos pra minha pasta de wallpapers animados e tira do zip os que estiverem":
+/// mover para uma pasta dita pelo nome (o nome) e se é para tirar dos .zip. Só vale quando a
+/// conversa já sabe quais são os arquivos (o cartão anterior ou o que acabou de ser baixado).
+pub fn pede_mover_para_pasta(text: &str) -> Option<(String, bool)> {
+    let w = words(text);
+    let has = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
+    let verbo = ["move", "mova", "mover", "passa", "passe", "poe", "ponha", "coloca", "coloque", "colocar", "leva", "leve", "levar", "manda", "mande", "joga", "joga", "guarda", "guarde", "transfere", "transfira", "bota", "bote"];
+    if !(has(&verbo) && has(&["pasta"])) { return None; }
+    let extrair = has(&["zip", "zips", "descompacta", "descompacte", "descompactar", "extrai", "extraia", "extrair", "unzip", "deszipa", "dezipa"]);
+    Some((pasta_citada(text)?, extrair))
+}
+
 /// Plano para levar arquivos da Iris (id, nome) para `pasta`, sem sobrescrever nada.
 pub fn plan_from_iris(arquivos: &[(String, String)], pasta: &Path) -> Vec<Passo> {
     let mut taken = HashSet::new();
@@ -391,6 +403,9 @@ pub fn pasta_destino(nome: &str, pastas: &[PathBuf]) -> Option<PathBuf> {
     }
     let mut level: Vec<PathBuf> = pastas.to_vec();
     let mut visited = 0usize;
+    // Todas as subpastas vistas, com o caminho a partir da pasta liberada (para a busca por partes).
+    let mut todas: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    let mut partes: std::collections::HashMap<PathBuf, Vec<String>> = pastas.iter().map(|p| (p.clone(), Vec::new())).collect();
     for _ in 0..3 {
         let mut next = Vec::new();
         let mut found: Vec<PathBuf> = Vec::new();
@@ -403,6 +418,10 @@ pub fn pasta_destino(nome: &str, pastas: &[PathBuf]) -> Option<PathBuf> {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if name.starts_with('.') || SKIP.contains(&name.as_str()) { continue; }
                 if names.contains(&fold(&name)) { found.push(entry.path()); }
+                let mut caminho = partes.get(dir).cloned().unwrap_or_default();
+                caminho.push(fold(&name));
+                partes.insert(entry.path(), caminho.clone());
+                todas.push((entry.path(), caminho));
                 next.push(entry.path());
             }
         }
@@ -410,7 +429,26 @@ pub fn pasta_destino(nome: &str, pastas: &[PathBuf]) -> Option<PathBuf> {
         if let Some(first) = found.into_iter().next() { return Some(first); }
         level = next;
     }
-    None
+    pasta_por_partes(&wanted, &todas)
+}
+
+/// "wallpapers animados" → `Wallpapers/Animated`: cada palavra do nome dito aparece numa parte do
+/// caminho, aceitando a mesma raiz em português e inglês (animados/animated, imagens/images,
+/// documentos/documents) e singular ou plural. A última parte precisa ser uma das palavras (é a
+/// pasta pedida, não uma de dentro dela). Mais de uma possível: a mais rasa e de nome mais curto.
+fn pasta_por_partes(wanted: &str, todas: &[(PathBuf, Vec<String>)]) -> Option<PathBuf> {
+    let palavras: Vec<&str> = wanted.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !["de", "da", "do", "das", "dos", "e", "com", "meus", "minhas", "pasta"].contains(w)).collect();
+    if palavras.is_empty() { return None; }
+    let raiz = |w: &str| -> String { let w = w.trim_end_matches('s'); w.chars().take(5).collect() };
+    let combina = |palavra: &str, parte: &str| parte.split(|c: char| !c.is_alphanumeric()).any(|p| {
+        let (a, b) = (raiz(palavra), raiz(p));
+        a.chars().count() >= 4 && a == b || palavra == p
+    });
+    todas.iter()
+        .filter(|(_, caminho)| caminho.last().is_some_and(|ultima| palavras.iter().any(|w| combina(w, ultima))))
+        .filter(|(_, caminho)| palavras.iter().all(|w| caminho.iter().any(|parte| combina(w, parte))))
+        .min_by_key(|(path, caminho)| (caminho.len(), path.as_os_str().len()))
+        .map(|(path, _)| path.clone())
 }
 
 /// Nome livre ao lado: "foto.png" → "foto 2.png" se já existir.
@@ -1110,6 +1148,17 @@ pub fn pasta_citada(text: &str) -> Option<String> {
     (!nome.is_empty() && nome.len() <= 3).then(|| nome.join(" "))
 }
 
+/// Arquivos soltos (não ocultos, sem downloads pela metade) que chegaram na pasta há menos de
+/// `janela`, dos mais novos para os mais antigos (até `limite`).
+pub fn recentes_na_pasta(pasta: &Path, janela: std::time::Duration, limite: usize) -> Vec<PathBuf> {
+    let agora = std::time::SystemTime::now();
+    let mut list: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(pasta).into_iter().flatten().flatten()
+        .map(|e| e.path()).filter(|p| p.is_file() && !p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with('.') || n.ends_with(".part") || n.ends_with(".crdownload") }))
+        .filter_map(|p| { let m = fs::metadata(&p).and_then(|m| m.modified()).ok()?; (agora.duration_since(m).unwrap_or_default() <= janela).then_some((m, p)) }).collect();
+    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.into_iter().take(limite).map(|(_, p)| p).collect()
+}
+
 /// Imagens soltas de uma pasta, das mais novas para as mais antigas (até `limite`).
 pub fn imagens_da_pasta(pasta: &Path, limite: usize) -> Vec<PathBuf> {
     let mut list: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(pasta).into_iter().flatten().flatten()
@@ -1474,6 +1523,10 @@ mod tests {
         assert_eq!(pedido("baixa todos os videos de wallpaper abertos no site desktophut em todas as abas abertas no meu zen"), Some(Pedido::AbasBaixar { site: "desktophut".into(), pasta: None }));
         assert_eq!(pedido("Hand: baixe os vídeos das abas do desktophut.com"), Some(Pedido::AbasBaixar { site: "desktophut.com".into(), pasta: None }));
         assert_eq!(pedido("baixa os videos das abas do meu zen"), Some(Pedido::AbasBaixar { site: String::new(), pasta: None }), "sem site: o Hand pergunta qual");
+        assert_eq!(pede_mover_para_pasta("move os arquivos pra minha pasta de wallpapers animados e tira do zip os que estiverem."), Some(("wallpapers animados".into(), true)));
+        assert_eq!(pede_mover_para_pasta("coloca eles na pasta Wallpapers"), Some(("wallpapers".into(), false)));
+        assert_eq!(pede_mover_para_pasta("o que tem na pasta wallpapers?"), None);
+        assert_eq!(pedido("baixa pra mim todos os wallpapers abertos no meu zen e coloca eles na minha pasta de wallpapers animados no pc"), Some(Pedido::AbasBaixar { site: String::new(), pasta: Some("wallpapers animados".into()) }), "sem site: as abas de wallpaper");
         assert_eq!(pedido("baixa os videos das abas do site desktophut.com"), Some(Pedido::AbasBaixar { site: "desktophut.com".into(), pasta: None }));
         assert_eq!(pedido("baixa os videos de wallpaper das abas do site desktophut do meu zen e salva na pasta Wallpapers"), Some(Pedido::AbasBaixar { site: "desktophut".into(), pasta: Some("wallpapers".into()) }));
         assert_eq!(pede_mover_esses("move esses wallpapers pra pasta Wallpapers/animated"), Some("Wallpapers/animated".into()));
@@ -1564,6 +1617,19 @@ mod tests {
         assert_eq!(pasta_destino("papel de parede", &pastas), Some(pictures.join("Wallpapers")));
         assert_eq!(pasta_destino("imagens", &pastas), Some(pictures.clone()), "pasta liberada pelo apelido");
         assert_eq!(pasta_destino("musicas", &pastas), None);
+        // Nome dito em português, pastas em inglês e uma dentro da outra.
+        fs::create_dir_all(pictures.join("Wallpapers/Animated")).unwrap();
+        fs::create_dir_all(pictures.join("Wallpapers/Static")).unwrap();
+        fs::create_dir_all(pictures.join("Animations/old")).unwrap();
+        assert_eq!(pasta_destino("wallpapers animados", &pastas), Some(pictures.join("Wallpapers/Animated")));
+        assert_eq!(pasta_destino("animados", &pastas), Some(pictures.join("Animations")), "a mais rasa com a mesma raiz");
+        assert_eq!(pasta_destino("wallpapers estaticos", &pastas), None, "sem pasta com as duas palavras");
+        assert_eq!(pasta_com_subpasta("minha pasta de wallpapers animados", &pastas), Some(pictures.join("Wallpapers/Animated")));
+        // Baixados há pouco: soltos, sem os pela metade nem os ocultos.
+        let dl = root.join("Downloads");
+        fs::write(dl.join("a.zip"), b"x").unwrap(); fs::write(dl.join("b.mp4.part"), b"x").unwrap(); fs::write(dl.join(".oculto"), b"x").unwrap();
+        assert_eq!(recentes_na_pasta(&dl, std::time::Duration::from_secs(3600), 10), vec![dl.join("a.zip")]);
+        assert!(recentes_na_pasta(&dl, std::time::Duration::from_secs(0), 10).len() <= 1);
         fs::remove_dir_all(&root).unwrap();
     }
 

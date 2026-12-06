@@ -149,3 +149,18 @@ test('tamanho livre em cm e mm: 96 px por polegada, a mesma folha A4 do formato 
   assert.equal(fromPx(1200.4, 'px'), 1200);
   assert.equal(fromPx(toPx(10, 'cm'), 'mm'), 100);
 });
+
+test('pincel Pixel: a linha entre dois pontos não pula pixels e o quadrado fica centrado', async () => {
+  const { pixelLine, pixelStamp } = await import('../src/services/Design.ts');
+  assert.deepEqual(pixelLine(null, [3, 4]), [[3, 4]]);
+  assert.deepEqual(pixelLine([0, 0], [3, 0]), [[0, 0], [1, 0], [2, 0], [3, 0]]);
+  const diagonal = pixelLine([0, 0], [5, 2]);
+  assert.deepEqual(diagonal[0], [0, 0]); assert.deepEqual(diagonal.at(-1), [5, 2]);
+  for (let i = 1; i < diagonal.length; i++) {
+    assert.ok(Math.abs(diagonal[i][0] - diagonal[i - 1][0]) <= 1 && Math.abs(diagonal[i][1] - diagonal[i - 1][1]) <= 1, 'vizinhos encostados');
+  }
+  assert.deepEqual(pixelLine([4, 4], [1, 1]).length, 4);
+  assert.deepEqual(pixelStamp(10, 10, 1), [10, 10]);
+  assert.deepEqual(pixelStamp(10, 10, 3), [9, 9]);
+  assert.deepEqual(pixelStamp(10, 10, 4), [9, 9]);
+});

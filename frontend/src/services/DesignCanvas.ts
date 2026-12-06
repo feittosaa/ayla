@@ -19,7 +19,9 @@ FabricObject.ownDefaults.borderScaleFactor = 1.5;
 (FabricObject.ownDefaults as Record<string, unknown>).erasable = true;
 
 /** Propriedades nossas que precisam ir junto no JSON do projeto. */
-export const EXTRA = ['icon', 'credit'];
+/** Propriedades a mais guardadas no design: ícone e crédito; e, nas imagens do pincel Pixel, a
+ * marca e a renderização sem suavizar (também sem cache, que borraria ao ampliar). */
+export const EXTRA = ['icon', 'credit', 'pixel', 'imageSmoothing', 'objectCaching'];
 
 export function fillFrom(fill: Fill, width: number, height: number) {
   if (typeof fill === 'string') return fill;

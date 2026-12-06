@@ -2190,6 +2190,13 @@ pub async fn athena_git_status(state: tauri::State<'_, Core>, root: String) -> R
     Ok(json!({"enabled": prefs.athena_git, "status": status, "obsidian": athena_git::obsidian_running(), "last": last.map(|(at, outcome)| json!({"at": at, "outcome": outcome}))}))
 }
 
+/// O arquivo alterado no último commit e agora, para a aba de alterações.
+#[tauri::command]
+pub async fn athena_git_diff(state: tauri::State<'_, Core>, root: String, path: String) -> Result<athena_git::Versions, String> {
+    let dir = state.athena_path(&state.prefs()?, &root)?;
+    tauri::async_runtime::spawn_blocking(move || athena_git::versions(&dir, &path)).await.map_err(|_| "Falha ao consultar o Git")?
+}
+
 /// Sincronizar agora (commit, puxar e enviar, conforme o obsidian-git do cofre).
 #[tauri::command]
 pub async fn athena_git_sync(state: tauri::State<'_, Core>, root: String) -> Result<athena_git::Outcome, String> {
@@ -7107,11 +7114,12 @@ pub async fn export_file(app: tauri::AppHandle, state: tauri::State<'_, Core>, i
 }
 /// Link clicado numa resposta: só http/https, no navegador do sistema.
 #[tauri::command]
-pub fn open_web(url: String) -> Result<(), String> {
+pub fn open_web(url: String, background: Option<bool>) -> Result<(), String> {
     let parsed = reqwest::Url::parse(&url).map_err(|_| "Link inválido")?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err("Só links da web podem ser abertos".into());
     }
+    cloud::quiet_focus(background.unwrap_or(false));
     cloud::open_url(parsed.as_str())
 }
 /// Abre só páginas conhecidas (chaves das plataformas e uso do ChatGPT).
@@ -8765,7 +8773,10 @@ mod tests {
         let core = Core::open(root.clone()).unwrap();
         let prefs = core.prefs().unwrap();
         let model = models::choose(&core.models().unwrap(), Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
-        let platform = prefs.cloud_platform().expect("nuvem configurada").to_string();
+        // `AYLA_AVAL_SO_LOCAL`: só o modelo local (nada vai à nuvem); `AYLA_AVAL_CASO`: filtra pelo id.
+        let so_local = std::env::var("AYLA_AVAL_SO_LOCAL").is_ok();
+        let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
+        let platform = if so_local { String::new() } else { prefs.cloud_platform().expect("nuvem configurada").to_string() };
         let modelo_nuvem = std::env::var("AYLA_AVAL_NUVEM_MODELO").unwrap_or_else(|_| "gpt-6.1-terra".into());
         let token = CancellationToken::new();
         let home = "/home/ana";
@@ -8795,14 +8806,20 @@ mod tests {
         let casos: Vec<Value> = fs::read_to_string(caminho).unwrap().lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect();
         let (mut local_ok, mut nuvem_ok, mut vazamentos, mut texto) = (0, 0, 0, String::new());
         let (mut t_local, mut t_nuvem) = (Vec::new(), Vec::new());
-        for caso in &casos {
+        let pastas_base = pastas.clone();
+        for caso in casos.iter().filter(|c| c["id"].as_str().unwrap_or_default().contains(&filtro)) {
             let (id, objetivo, contexto) = (caso["id"].as_str().unwrap(), caso["objetivo"].as_str().unwrap(), caso["contexto"].as_str().unwrap_or(""));
+            // Baixados recentes do caso, na mesma linha que a Ayla manda.
+            let pastas = match caso["baixados"].as_array() {
+                Some(b) => format!("{pastas_base}\nBaixados nas últimas 48 h em {home}/Downloads (do mais novo ao mais antigo): {}", b.iter().filter_map(|n| n.as_str()).map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ")),
+                None => pastas_base.clone(),
+            };
             let inicio = Instant::now();
             let local = core.runtime.complete_json_sized(&model, &prefs, hand_agent::plano_pedido(objetivo, &janelas_reais, &pastas, contexto), hand_agent::plano_schema(), 600, 0.2, &token).await
                 .ok().and_then(|raw| hand_agent::ler_plano(&raw));
             t_local.push(inicio.elapsed().as_millis());
             let inicio = Instant::now();
-            let nuvem = match anonimizar::preparar_ambiente(&core, &model, &prefs, home, objetivo, &janelas, &pastas, contexto, titulos_inteiros, &token).await {
+            let nuvem = match if so_local { None } else { anonimizar::preparar_ambiente(&core, &model, &prefs, home, objetivo, &janelas, &pastas, contexto, titulos_inteiros, &token).await } {
                 None => None,
                 Some(amb) => {
                     let enviado = format!("{} {} {} {}", amb.objetivo, amb.janelas, amb.pastas, amb.contexto);

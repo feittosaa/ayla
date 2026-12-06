@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { errorText, formatBytes, native, nativeTask, taskId } from '../services/Desktop';
-import { aspects, clock, cropPixels, dragCrop, fitCrop, fractionRatio, isFull, rotated, type Aspect, type Crop, type Handle } from '../services/Editor';
+import { aspects, clock, cropPixels, dragCrop, fitCrop, fractionRatio, isFull, rotated, toneTable, type Aspect, type Crop, type Handle } from '../services/Editor';
 import { CloseIcon } from './Icons';
 import IrisVideoStrip from './IrisVideoStrip';
 import { releaseVideo, useVideoBlob } from '../services/VideoBlob';
+
+/** Ajustes sem mudança: fatores 1 (como os filtros CSS) e pretos/brancos em 0. */
+const NEUTRAL = { brightness: 1, contrast: 1, saturation: 1, blacks: 0, whites: 0 };
 
 export type EditTarget = { file?: string; root?: string | null; path?: string; name: string; kind: 'image' | 'video'; src: string };
 export type EditResult = { file?: string; root?: string; path?: string; name: string; replaced?: boolean };
@@ -28,7 +31,7 @@ export default function IrisEditor({ target, onDone, onClose }: { target: EditTa
   const [resizeW, setResizeW] = useState<number | null>(null);
   const [resizeH, setResizeH] = useState<number | null>(null);
   const [lock, setLock] = useState(true);
-  const [tone, setTone] = useState({ brightness: 1, contrast: 1, saturation: 1 });
+  const [tone, setTone] = useState(NEUTRAL);
   const [duration, setDuration] = useState(0);
   const [range, setRange] = useState<[number, number]>([0, 0]);
   const [time, setTime] = useState(0);
@@ -80,7 +83,10 @@ export default function IrisEditor({ target, onDone, onClose }: { target: EditTa
   const ratio = frame ? fractionRatio(aspect, frame.width, frame.height) : null;
   const cut = frame ? cropPixels(crop, frame.width, frame.height) : { width: 0, height: 0 };
   const finalSize = resizeW === null ? cut : { width: resizeW, height: lock ? Math.max(1, Math.round(resizeW * cut.height / cut.width)) : resizeH ?? cut.height };
-  const toned = tone.brightness !== 1 || tone.contrast !== 1 || tone.saturation !== 1;
+  const toned = tone.brightness !== 1 || tone.contrast !== 1 || tone.saturation !== 1 || tone.blacks !== 0 || tone.whites !== 0;
+  // Prévia dos tons: a mesma tabela do arquivo salvo, num filtro SVG (em sRGB, como o Rust).
+  const filterId = `iris-tons-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const table = useMemo(() => toneTable(tone.brightness, tone.contrast, tone.blacks, tone.whites).map(v => +(v / 255).toFixed(4)).join(' '), [tone.brightness, tone.contrast, tone.blacks, tone.whites]);
   const trimmed = video && duration > 0 && (range[0] > 0.05 || range[1] < duration - 0.05);
   const changed = rotate !== 0 || flipH || flipV || !isFull(crop) || (resizeW !== null && (finalSize.width !== cut.width || finalSize.height !== cut.height)) || toned || trimmed || mute;
   const busy = progress !== null;
@@ -153,7 +159,7 @@ export default function IrisEditor({ target, onDone, onClose }: { target: EditTa
   }, [busy, confirmReplace, onClose]);
 
   const transform = `translate(-50%, -50%) scale(${flipH ? -1 : 1}, ${flipV ? -1 : 1}) rotate(${rotate}deg)`;
-  const mediaStyle: CSSProperties = natural ? { width: natural.width * k, height: natural.height * k, transform, filter: toned ? `brightness(${tone.brightness}) contrast(${tone.contrast}) saturate(${tone.saturation})` : undefined } : { opacity: 0 };
+  const mediaStyle: CSSProperties = natural ? { width: natural.width * k, height: natural.height * k, transform, filter: toned ? `url(#${filterId}) saturate(${tone.saturation})` : undefined } : { opacity: 0 };
   const percent = (v: number) => `${Math.round(v * 100)}%`;
   const needsFfmpeg = video && tools && !tools.ffmpeg;
 
@@ -180,7 +186,10 @@ export default function IrisEditor({ target, onDone, onClose }: { target: EditTa
                 onLoadedMetadata={e => { const v = e.currentTarget; setNatural({ width: v.videoWidth, height: v.videoHeight }); setDuration(v.duration); setRange([0, v.duration]); }}
                 onTimeUpdate={e => { const t = e.currentTarget.currentTime; setTime(t); if (t >= range[1] && !e.currentTarget.paused) { e.currentTarget.pause(); } }}
                 onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onError={retryVideo} />
-            : <img src={target.src} alt="" style={mediaStyle} draggable={false} onLoad={e => setNatural({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })} onError={() => setError('A imagem não abriu na prévia.')} />}
+            : <img src={target.src} alt="" style={mediaStyle} draggable={false} onLoad={e => setNatural({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })} onError={() => setError('A imagem não abriu na prévia.')} />} 
+          <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true"><filter id={filterId} colorInterpolationFilters="sRGB">
+            <feComponentTransfer><feFuncR type="table" tableValues={table} /><feFuncG type="table" tableValues={table} /><feFuncB type="table" tableValues={table} /></feComponentTransfer>
+          </filter></svg>
           {frame && <div className={isFull(crop) ? 'iris-crop full' : 'iris-crop'} style={{ left: area.x * shown.width, top: area.y * shown.height, width: area.width * shown.width, height: area.height * shown.height }}
             onPointerDown={e => startDrag('move', e)} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }}>
             {(['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'] as const).map(h => <span key={h} className={`iris-crop-handle ${h}`} onPointerDown={e => startDrag(h, e)} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} />)}
@@ -232,7 +241,10 @@ export default function IrisEditor({ target, onDone, onClose }: { target: EditTa
           {([['brightness', 'Brilho'], ['contrast', 'Contraste'], ['saturation', 'Saturação']] as const).map(([id, label]) =>
             <label key={id} className="iris-editor-slider">{label}<span>{percent(tone[id])}</span>
               <input type="range" min={0} max={2} step={0.01} value={tone[id]} disabled={busy} onChange={e => setTone(t => ({ ...t, [id]: Number(e.target.value) }))} onDoubleClick={() => setTone(t => ({ ...t, [id]: 1 }))} /></label>)}
-          {toned && <button className="ghost-button" disabled={busy} onClick={() => setTone({ brightness: 1, contrast: 1, saturation: 1 })}>Restaurar ajustes</button>}
+          {([['blacks', 'Pretos', 'Só os tons escuros: para a direita clareia as sombras, para a esquerda deixa os pretos mais fundos'], ['whites', 'Brancos', 'Só os tons claros: para a direita clareia os brancos, para a esquerda recupera os claros estourados']] as const).map(([id, label, hint]) =>
+            <label key={id} className="iris-editor-slider" title={hint}>{label}<span>{tone[id] > 0 ? '+' : ''}{Math.round(tone[id] * 100)}</span>
+              <input type="range" min={-1} max={1} step={0.01} value={tone[id]} disabled={busy} onChange={e => setTone(t => ({ ...t, [id]: Number(e.target.value) }))} onDoubleClick={() => setTone(t => ({ ...t, [id]: 0 }))} /></label>)}
+          {toned && <button className="ghost-button" disabled={busy} onClick={() => setTone(NEUTRAL)}>Restaurar ajustes</button>}
         </section>}
         {video && duration > 0 && <section>
           <h3>Trecho</h3>

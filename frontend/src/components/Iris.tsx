@@ -3,10 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } 
 import { emit, listen } from '@tauri-apps/api/event';
 import MediaView from './MediaView';
 import { preloadPdf } from '../services/PdfJs';
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, CursorTextIcon, ExpandIcon, FileIcon, FolderIcon, ImageIcon, PencilIcon, PlusIcon, RefreshIcon, SidebarIcon, TrashIcon, VideoIcon } from './Icons';
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, CopyIcon, CursorTextIcon, ExpandIcon, FileIcon, FolderIcon, ImageIcon, PencilIcon, PlusIcon, RefreshIcon, SidebarIcon, TrashIcon, VideoIcon } from './Icons';
 import { useContextMenu } from './useContextMenu';
 import { errorText, native } from '../services/Desktop';
-import { localPath, mediaUrl, openInSystem, revealInFolder, type MediaRef } from '../services/Media';
+import { copyImage, copyPath, localPath, mediaUrl, openInSystem, revealInFolder, type MediaRef } from '../services/Media';
 import { setMediaVersions } from '../services/Wiki';
 import BrandMark from './BrandMark';
 import IrisUpscale, { type UpscaleResult } from './IrisUpscale';
@@ -586,6 +586,11 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     if (item.file || !item.root || !item.path) return;
     void revealInFolder({ root: item.root, path: item.path }).catch(e => setError(errorText(e)));
   }
+  // Copiar a imagem (como PNG) ou o caminho do arquivo no computador.
+  const copyItems = (item: Item) => [
+    ...(item.kind === 'image' ? [{ label: 'Copiar imagem', icon: <CopyIcon size={15} />, onSelect: () => void copyImage(mediaOf(item)).catch(e => setError(`Não deu para copiar a imagem: ${errorText(e)}`)) }] : []),
+    { label: 'Copiar caminho', icon: <FileIcon size={15} />, onSelect: () => void copyPath(mediaOf(item)).catch(e => setError(`Não deu para copiar o caminho: ${errorText(e)}`)) },
+  ];
   // Clique direito num arquivo da grade: as mesmas ações do visualizador.
   const editable = (item: Item) => item.kind === 'video' || (item.kind === 'image' && !/\.gif$/i.test(item.name));
   const cardMenu = (item: Item) => menu.open(() => [
@@ -593,6 +598,8 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     ...(onOpenInAyla ? [{ label: 'Abrir na Ayla', icon: <BrandMark name="ayla" size={15} />, onSelect: () => void openInAyla(item) }] : []),
     { label: 'Abrir no visualizador do sistema', onSelect: () => system(item) },
     ...(!item.file && item.root && item.path ? [{ label: 'Mostrar no explorador de arquivos', icon: <FolderIcon size={15} />, onSelect: () => reveal(item) }] : []),
+    'separator',
+    ...copyItems(item),
     'separator',
     { label: 'Renomear', icon: <CursorTextIcon size={15} />, onSelect: () => { setOpen(item.key); setRenaming(item.name.replace(/\.[^.]+$/, '')); } },
     ...(editable(item) ? [{ label: 'Editar', icon: <PencilIcon size={15} />, onSelect: () => { setOpen(item.key); setUpscaled(''); setUpscaling(false); setEditing(true); } }] : []),
@@ -602,6 +609,8 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   ], `Opções de ${item.name}`);
   // Clique direito na imagem aberta: pôr como papel de parede (o mesmo serviço do cartão do Hand).
   const viewerMenu = (item: Item) => menu.open(() => [
+    ...copyItems(item),
+    'separator',
     { label: 'Definir como papel de parede', icon: <ImageIcon size={15} />, onSelect: () => void setWallpaper(item) },
   ], `Opções de ${item.name}`);
   async function setWallpaper(item: Item) {

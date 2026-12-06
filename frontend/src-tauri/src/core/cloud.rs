@@ -87,6 +87,45 @@ pub fn allowed_link(url: &str) -> bool {
 }
 
 /// Abre o navegador padrão (sem esperar).
+/// Abrir um link sem o Hyprland puxar o mouse para o navegador (decisão do usuário, 04/12/2026):
+/// por alguns segundos, o cursor não acompanha o foco e, em segundo plano (clique com o scroll),
+/// o navegador nem toma o foco. Os valores da pessoa voltam depois; os dotfiles não mudam.
+/// Fora do Hyprland, nada muda.
+#[cfg(target_os = "linux")]
+pub fn quiet_focus(background: bool) {
+    use std::sync::{Mutex, atomic::{AtomicU64, Ordering}};
+    // Valores originais (guardados no primeiro clique da série) e o clique mais recente.
+    static SAVED: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() { return; }
+    let hypr = |args: &[&str]| std::process::Command::new("hyprctl").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()
+        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let current = |option: &str| hypr(&["-j", "getoption", option]).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["int"].as_i64()).map(|n| n.to_string());
+    let Ok(mut saved) = SAVED.lock() else { return };
+    let mut wanted = vec![("cursor:no_warps", "1")];
+    if background { wanted.push(("misc:focus_on_activate", "0")); }
+    for (option, value) in wanted {
+        if !saved.iter().any(|(o, _)| *o == option) {
+            let Some(before) = current(option) else { continue };
+            saved.push((option, before));
+        }
+        hypr(&["keyword", option, value]);
+    }
+    let me = LAST.fetch_add(1, Ordering::SeqCst) + 1;
+    drop(saved);
+    std::thread::spawn(move || {
+        // O Zen já aberto atende em menos de 1 s; aberto do zero, demora alguns segundos.
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        if LAST.load(Ordering::SeqCst) != me { return; }
+        let Ok(mut saved) = SAVED.lock() else { return };
+        for (option, value) in saved.drain(..) {
+            let _ = std::process::Command::new("hyprctl").args(["keyword", option, &value]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        }
+    });
+}
+#[cfg(not(target_os = "linux"))]
+pub fn quiet_focus(_background: bool) {}
+
 pub fn open_url(url: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let mut command = std::process::Command::new("xdg-open");
