@@ -64,6 +64,10 @@ function compareItems(a: Item, b: Item, order: Order) {
 }
 const TAB = 'ayla-iris-tipo';
 const SIDE = 'ayla-iris-lateral';
+/** Largura da barra lateral, salva neste computador (mesmos limites da Athena). */
+const SIDE_WIDTH = 'ayla-iris-largura';
+const sideWidth = { initial: 288, min: 200, max: 560 };
+const clampSide = (value: number) => Math.round(Math.min(sideWidth.max, Math.max(sideWidth.min, Number.isFinite(value) ? value : sideWidth.initial)));
 const PAGE = 60;
 
 /** O item como mídia do serviço comum (o mesmo da Athena). */
@@ -199,6 +203,19 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   const [trashError, setTrashError] = useState('');
   const [loading, setLoading] = useState(false);
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDE) !== '0');
+  const [width, setWidth] = useState(() => clampSide(Number(localStorage.getItem(SIDE_WIDTH)) || sideWidth.initial));
+  const [resizing, setResizing] = useState(false);
+  useEffect(() => { localStorage.setItem(SIDE_WIDTH, String(width)); }, [width]);
+  /** Alça da barra lateral: arrastar ajusta a largura; setas também; duplo clique volta ao padrão. */
+  const startResize = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const origin = e.clientX; const base = width;
+    setResizing(true);
+    const move = (ev: MouseEvent) => setWidth(clampSide(base + ev.clientX - origin));
+    const up = () => { setResizing(false); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  };
   // Seleção para as ações em lote (upscale, mover, lixeira): cartões pela chave, pastas por raiz|caminho.
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -635,8 +652,8 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   </>;
   // Mesmo esqueleto da Athena: barra lateral (marca, busca, origem) e, à direita, a barra
   // superior com os tipos de arquivo no lugar das abas.
-  return <div className="chat-layout iris">
-    {sidebar && <aside className="sidebar organ-sidebar iris-sidebar" aria-label="Filtros da Iris">
+  return <div className={resizing ? 'chat-layout iris resizing' : 'chat-layout iris'}>
+    {sidebar && <aside className="sidebar organ-sidebar iris-sidebar" aria-label="Filtros da Iris" style={{ flexBasis: width, width }}>
       <div className="brand"><BrandMark name="iris" size={22} /><span className="brand-name">Iris</span><button className="icon-button organ-hide" data-tip="Esconder a barra lateral" aria-label="Esconder a barra lateral" onClick={() => setSidebar(false)}><SidebarIcon size={18} /></button></div>
       <input className="organ-search" type="search" value={query} placeholder="Buscar pelo nome ou lugar" aria-label="Buscar arquivos" onChange={e => { setQuery(e.target.value); setShown(PAGE); }} />
       <div className="iris-sources" role="group" aria-label="Origem">
@@ -703,6 +720,10 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
         </section>
       </div>
     </aside>}
+    {sidebar && <div className="resize-handle" role="separator" aria-orientation="vertical" aria-label="Ajustar a largura da barra lateral" title="Ajustar a largura da barra lateral (duplo clique: tamanho padrão)" tabIndex={0}
+      aria-valuemin={sideWidth.min} aria-valuemax={sideWidth.max} aria-valuenow={width}
+      onPointerDown={startResize} onDoubleClick={() => setWidth(sideWidth.initial)}
+      onKeyDown={e => { const step = e.key === 'ArrowRight' ? 16 : e.key === 'ArrowLeft' ? -16 : 0; if (step) { e.preventDefault(); setWidth(prev => clampSide(prev + step)); } }} />}
     <section className="iris-main">
       <header className="note-tabs organ-bar">
         {!sidebar && <button className="icon-button" data-tip="Mostrar a barra lateral" aria-label="Mostrar a barra lateral" onClick={() => setSidebar(true)}><SidebarIcon size={18} /></button>}

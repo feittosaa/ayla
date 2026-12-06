@@ -581,10 +581,10 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 /* Alças para ajustar a largura das barras laterais da Athena. */
 .resize-handle { position: relative; z-index: 6; flex: 0 0 7px; margin: 0 -3px; cursor: col-resize; touch-action: none; }
 .resize-handle::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: transparent; transition: background 120ms, box-shadow 120ms; }
-.resize-handle:hover::after, .resize-handle:focus-visible::after, .athena.resizing .resize-handle::after { background: var(--ayla-accent); box-shadow: 0 0 0 1px var(--ayla-accent); }
+.resize-handle:hover::after, .resize-handle:focus-visible::after, .athena.resizing .resize-handle::after, .iris.resizing .resize-handle::after { background: var(--ayla-accent); box-shadow: 0 0 0 1px var(--ayla-accent); }
 .resize-handle:focus-visible { outline: none; }
-.athena.resizing, .athena.resizing * { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }
-.athena.resizing iframe { pointer-events: none; }
+.athena.resizing, .athena.resizing *, .iris.resizing, .iris.resizing * { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }
+.athena.resizing iframe, .iris.resizing iframe, .iris.resizing video { pointer-events: none; }
 .athena-panel { flex-shrink: 0; }
 /* Iris: galeria de imagens, vídeos e PDFs, separada por tipo no topo. */
 .iris-main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
