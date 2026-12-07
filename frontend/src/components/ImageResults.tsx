@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import { errorText, native, type FileInfo, type ImageItem, type ImageResults as Results } from '../services/Desktop';
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon } from './Icons';
 
@@ -6,7 +6,9 @@ import { ChevronLeftIcon, ChevronRightIcon, CloseIcon } from './Icons';
 const HOSTS = ['images.unsplash.com', 'images.pexels.com', 'pixabay.com', 'cdn.pixabay.com', 'th.wallhaven.cc', 'w.wallhaven.cc'];
 const safe = (url: string) => { try { const u = new URL(url); return u.protocol === 'https:' && HOSTS.includes(u.hostname); } catch { return false; } };
 const PROVIDER: Record<string, string> = { unsplash: 'Unsplash', pexels: 'Pexels', pixabay: 'Pixabay', wallhaven: 'Wallhaven' };
-const openWeb = (url: string) => native('open_web', { url });
+const openWeb = (url: string, background = false) => native('open_web', { url, background });
+/** Clique com o scroll: abre em segundo plano, sem sair da Ayla. */
+const middle = (url: string, onError: (text: string) => void) => (event: MouseEvent) => { if (event.button === 1) { event.preventDefault(); void openWeb(url, true).catch(e => onError(errorText(e))); } };
 
 /** Grade com as imagens encontradas: licença, autor, abrir grande, salvar no projeto e abrir no site. */
 /** `onAsk`: pedido feito na barra da imagem aberta; a imagem vai anexada (salva na Iris antes, se preciso). */
@@ -54,7 +56,7 @@ export default function ImageResults({ results, project, onError, onAsk }: { res
     const key = `${item.provider}:${item.id}`;
     return <span className="image-actions">
       <button type="button" className="ghost-button" disabled={saving === key || Boolean(saved[key])} onClick={() => void save(item)}>{saved[key] ? 'Salva' : saving === key ? 'Salvando…' : 'Salvar'}</button>
-      <button type="button" className="ghost-button" onClick={() => void openWeb(item.page).catch(e => onError(errorText(e)))}>Abrir no site</button>
+      <button type="button" className="ghost-button" onClick={() => void openWeb(item.page).catch(e => onError(errorText(e)))} onAuxClick={middle(item.page, onError)}>Abrir no site</button>
     </span>;
   };
   return <div className="image-results">
@@ -70,7 +72,7 @@ export default function ImageResults({ results, project, onError, onAsk }: { res
         </figcaption>
       </figure>)}
     </div>}
-    {results.links.length > 0 && <p className="image-links"><span>Ver também</span>{results.links.map(link => <button key={link.name} type="button" className="link-button" onClick={() => void openWeb(link.url).catch(e => onError(errorText(e)))}>{link.name}</button>)}</p>}
+    {results.links.length > 0 && <p className="image-links"><span>Ver também</span>{results.links.map(link => <button key={link.name} type="button" className="link-button" onClick={() => void openWeb(link.url).catch(e => onError(errorText(e)))} onAuxClick={middle(link.url, onError)}>{link.name}</button>)}</p>}
     {open && index !== null && <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={credit(open)} onClick={() => setIndex(null)}>
       <div className="image-lightbox-bar" onClick={e => e.stopPropagation()}>
         <span><b>{credit(open)}</b><small>{open.width && open.height ? `${open.width}×${open.height} · ` : ''}<button type="button" className="link-button" onClick={() => void openWeb(open.license_url).catch(e => onError(errorText(e)))}>{open.license_name}</button></small></span>

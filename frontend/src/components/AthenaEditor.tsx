@@ -13,7 +13,7 @@ import { Decoration, EditorView, keymap, placeholder, ViewPlugin, WidgetType, ty
 import { IMAGE, imageWidth, isAttachment, mediaVersion, resizedImage } from '../services/Wiki';
 import { mediaUrl } from '../services/Media';
 
-type Atom = { label: string; target?: string; image?: boolean; width?: number; title?: string; version?: number };
+type Atom = { label: string; target?: string; image?: boolean; width?: number; title?: string; version?: number; missing?: boolean };
 type Props = {
   value: string;
   root: string;
@@ -26,13 +26,16 @@ type Props = {
   onEscape: () => void;
   /** Teclas da lista de sugestões de link; devolve true quando a lista usou a tecla. */
   onSuggestKey: (key: 'Enter' | 'Tab' | 'ArrowUp' | 'ArrowDown') => boolean;
-  onLink: (target: string) => void;
+  /** `background`: clique com o scroll (links da web abrem sem sair da Ayla). */
+  onLink: (target: string, background?: boolean) => void;
   /** O cursor mudou de lugar sem digitar (clique, setas). */
   onCaret?: (caret: number) => void;
   /** O editor ficou pronto (para voltar ao cursor e à tela de antes). */
   onReady?: (view: EditorView) => void;
   /** `![[nome]]` sem extensão: o anexo com esse nome, se houver. */
   embed?: (name: string) => string | undefined;
+  /** Link [[nota]] que ainda não leva a nenhuma nota: aparece com a cor oposta ao destaque. */
+  missing?: (target: string) => boolean;
   /** Muda quando os anexos da raiz mudam (imagem trocada no lugar): redesenha as imagens. */
   media?: unknown;
   /** Busca na nota (Ctrl+F): ocorrências [início, fim) no texto do editor e qual é a atual; `step`
@@ -114,11 +117,11 @@ class InlineAtom extends WidgetType {
   eq(other: InlineAtom) {
     return this.from === other.from && this.to === other.to && this.atom.target === other.atom.target
       && this.atom.label === other.atom.label && this.atom.width === other.atom.width
-      && this.atom.title === other.atom.title && this.atom.image === other.atom.image && this.atom.version === other.atom.version;
+      && this.atom.title === other.atom.title && this.atom.image === other.atom.image && this.atom.version === other.atom.version && this.atom.missing === other.atom.missing;
   }
 
   toDOM(view: EditorView) {
-    const { label, target, image, width, title } = this.atom;
+    const { label, target, image, width, title, missing } = this.atom;
     if (image && target && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) {
       const frame = document.createElement('span');
       frame.className = 'note-resizable-image';
@@ -181,16 +184,16 @@ class InlineAtom extends WidgetType {
 
     if (target && !image) {
       const anchor = document.createElement('a');
-      anchor.className = 'note-link';
+      anchor.className = missing ? 'note-link missing' : 'note-link';
       anchor.href = /^(https?:\/\/|\/\/)/i.test(target) ? target : '#';
-      anchor.title = target;
+      anchor.title = missing ? `${target} (nota ainda não criada)` : target;
       anchor.textContent = label;
       anchor.onclick = event => {
         event.preventDefault();
         this.options.current.onLink(target);
       };
       anchor.onauxclick = event => {
-        if (event.button === 1) { event.preventDefault(); this.options.current.onLink(target); }
+        if (event.button === 1) { event.preventDefault(); this.options.current.onLink(target, true); }
       };
       return anchor;
     }
@@ -294,7 +297,7 @@ function decorations(view: EditorView, options: { current: Props }) {
         const clean = (bang && options.current.embed?.(target.trim().split('#')[0])) || target.trim();
         const path = clean.split('#')[0];
         const image = Boolean(bang && IMAGE.test(path));
-        atom(from, to, { target: isAttachment(path) ? path : clean, label: width ? target.trim() : alias || target.trim(), image, width: Number(width?.split('x')[0]) || undefined, version: image ? mediaVersion(options.current.root, path) : undefined });
+        atom(from, to, { target: isAttachment(path) ? path : clean, label: width ? target.trim() : alias || target.trim(), image, width: Number(width?.split('x')[0]) || undefined, version: image ? mediaVersion(options.current.root, path) : undefined, missing: !bang && !isAttachment(path) && Boolean(options.current.missing?.(clean)) });
         return false;
       }
       if ((name === 'Link' || name === 'Image' || name === 'Autolink') && to <= line.to) {
@@ -437,7 +440,7 @@ export default function AthenaEditor(props: Props) {
     }
     if (view.state.readOnly !== props.readOnly) view.dispatch({ effects: readOnly.current.reconfigure(EditorState.readOnly.of(props.readOnly)) });
   }, [props.editor, props.value, props.readOnly]);
-  useLayoutEffect(() => { props.editor.current?.dispatch({ effects: mediaChanged.of(null) }); }, [props.editor, props.media]);
+  useLayoutEffect(() => { props.editor.current?.dispatch({ effects: mediaChanged.of(null) }); }, [props.editor, props.media, props.missing]);
   const find = props.find;
   useLayoutEffect(() => { props.editor.current?.dispatch({ effects: findChanged.of(find ? { matches: find.matches, current: find.current } : null) }); }, [props.editor, find]);
   // Leva a ocorrência atual à tela (selecionada), sem tirar o foco da caixa de busca.

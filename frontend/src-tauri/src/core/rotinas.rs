@@ -449,6 +449,13 @@ pub fn pedido(message: &str) -> bool {
     (acao && (intervalo || sessao)) || preco || explicita
 }
 
+/// "Desliga essa rotina", "muda pra cada 1 hora": fala de uma rotina que já existe.
+pub fn muda_existente(message: &str) -> bool {
+    let t = format!(" {} ", super::hand::fold(message).replace(['?', '!', ',', '.'], " "));
+    [" desliga", " desativa", " apaga", " remove", " exclui", " cancela", " pausa", " para de", " muda ", " troca ", " altera", " essa rotina", " esta rotina"]
+        .iter().any(|x| t.contains(x))
+}
+
 pub fn pedido_modelo(message: &str, agora: NaiveDateTime) -> Vec<Value> {
     vec![
         json!({"role":"system","content": format!("Transforme o pedido em uma rotina da Ayla (agora: {}). JSON com: nome (curto); gatilho: {{\"tipo\":\"intervalo\",\"minutos\":N}} | {{\"tipo\":\"horario\",\"horas\":[\"HH:MM\"],\"dias\":[0-6, 0=segunda; vazio=todos]}} | {{\"tipo\":\"ao_entrar\"}} (ao ligar/abrir o PC); condicoes: {{\"modo\":\"todas\"|\"qualquer\",\"itens\":[...]}} com itens {{\"tipo\":\"preco\",\"url\":\"link se houver\",\"produto\":\"nome\",\"compara\":\"sempre\"|\"abaixo\"|\"acima\"|\"caiu\"|\"mudou\",\"valor\":número ou null}}, {{\"tipo\":\"janela\",\"de\":\"HH:MM\",\"ate\":\"HH:MM\"}} (\"de manhã\" = 05:00 a 12:00, \"à tarde\" = 12:00 a 18:00, \"à noite\" = 18:00 a 23:59), {{\"tipo\":\"dia_semana\",\"dias\":[...]}}, {{\"tipo\":\"programa_aberto\",\"nome\":\"...\",\"aberto\":true}}, {{\"tipo\":\"uma_vez_por_dia\"}}; acoes: [{{\"tipo\":\"notificar\",\"titulo\":\"...\",\"texto\":\"... pode usar {{preco}}, {{anterior}}, {{nome}}\"}} | {{\"tipo\":\"mensagem_ayla\",\"pedido\":\"o que a Ayla deve escrever\"}}]. Checar preço sem dizer quando avisar = compara \"sempre\" e notificar com o preço. \"Ao abrir o PC de manhã\" = ao_entrar + janela 05:00–12:00 + uma_vez_por_dia. Não invente links. Responda só o JSON.", agora.format("%d/%m/%Y %H:%M (%A)"))}),

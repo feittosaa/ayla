@@ -1,12 +1,18 @@
 //! Serviços nativos compartilhados pelo desktop e, posteriormente, pelos adaptadores.
 pub mod academic;
 pub mod athena;
+#[cfg(test)]
+pub mod avaliacao;
 pub mod bases;
 pub mod athena_git;
 pub mod athena_lock;
 pub mod cloud;
 pub mod external;
 pub mod files;
+pub mod anonimizar;
+pub mod estilo;
+pub mod ferramentas;
+pub mod whatsapp;
 pub mod fichas;
 pub mod feriados;
 pub mod ayla_config;
@@ -32,6 +38,10 @@ pub mod design_doc;
 pub mod design_ai;
 pub mod memory;
 pub mod policy;
+pub mod odin;
+pub mod shazam;
+pub mod musica;
+pub mod odin_reversa;
 pub mod research;
 pub mod reminders;
 pub mod rotinas;

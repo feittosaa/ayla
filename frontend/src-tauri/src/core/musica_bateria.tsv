@@ -1,0 +1,52 @@
+# categoria	tipo	entrada	títulos aceitos (|)
+exata	texto	is this the real life is this just fantasy	Bohemian Rhapsody
+exata	texto	buddy you're a boy make a big noise	We Will Rock You
+exata	texto	there's a fire starting in my heart	Rolling in the Deep
+exata	texto	eu sei que vou te amar por toda a minha vida	Eu Sei Que Vou Te Amar
+exata	texto	nossa nossa assim você me mata	Ai Se Eu Te Pego
+exata	texto	quiero respirar tu cuello despacito	Despacito
+exata	texto	hello from the other side	Hello
+exata	texto	imagine all the people living for today	Imagine
+exata	texto	olha que coisa mais linda mais cheia de graça	Garota de Ipanema
+exata	texto	never gonna give you up never gonna let you down	Never Gonna Give You Up
+exata	texto	here we are now entertain us	Smells Like Teen Spirit
+exata	texto	todos os dias quando acordo não tenho mais o tempo que passou	Tempo Perdido
+exata	texto	billie jean is not my lover	Billie Jean
+exata	texto	para bailar la bamba se necesita una poca de gracia	La Bamba
+exata	texto	mais uma dose é claro que eu tô a fim	Por Que a Gente É Assim
+errada	texto	eu sei q vou te amar pela minha vida toda	Eu Sei Que Vou Te Amar
+errada	texto	is it real life or is it just fantasy	Bohemian Rhapsody
+errada	texto	hello its me i was wondering if after all these years you want to meet	Hello
+errada	texto	we are the champions my friend we keep fighting till the end	We Are the Champions
+errada	texto	every breath you take and every move you make im watching you	Every Breath You Take
+errada	texto	i see a red door and i want it painted black	Paint It Black|Paint It, Black
+errada	texto	sweet dreams are made of these who am i to disagree	Sweet Dreams
+errada	texto	sai da minha frente que eu quero passar	Mas Que Nada
+errada	texto	ando devagar porque eu já tive pressa	Tocando em Frente
+errada	texto	dont stop believing hold on to the feeling	Don't Stop Believin'
+errada	texto	i got a feeling tonight is gonna be a good night	I Gotta Feeling
+errada	texto	cause baby you are a firework	Firework
+ouvida	texto	hold me closer tony danza	Tiny Dancer
+ouvida	texto	excuse me while i kiss this guy	Purple Haze
+ouvida	texto	theres a bathroom on the right	Bad Moon Rising
+ouvida	texto	wrapped up like a douche another runner in the night	Blinded by the Light
+ouvida	texto	all the lonely starbucks lovers	Blank Space
+ouvida	texto	hit me with your pet shark	Hit Me with Your Best Shot
+ouvida	texto	sweet dreams are made of cheese	Sweet Dreams
+ouvida	texto	the ants are my friends they're blowing in the wind	Blowin' in the Wind|Blowing in the Wind
+pronuncia	texto	ai uil ól ueis lóv iú	I Will Always Love You
+pronuncia	texto	is dis de ril laif is dis jast fentasi	Bohemian Rhapsody
+pronuncia	texto	uí uil uí uil róc iú	We Will Rock You
+pronuncia	texto	rélou from de óder said	Hello
+pronuncia	texto	néver gona guiv iu ap néver gona lét iu daun	Never Gonna Give You Up
+pronuncia	texto	bili djin is nót mai lóver	Billie Jean
+pronuncia	texto	imédjin ól de pípol livin for tudei	Imagine
+pronuncia	texto	ai uont tu breic fri	I Want to Break Free
+digitacao	texto	bohemian rapsody is this the reel life	Bohemian Rhapsody
+digitacao	texto	olha q coisa mais linda mais cheia de graca	Garota de Ipanema
+digitacao	texto	kiero respirar tu cuelo despasito	Despacito
+digitacao	texto	theres a fier startin in my hart	Rolling in the Deep
+descricao	texto	música do queen que fala mama just killed a man	Bohemian Rhapsody
+descricao	texto	musica da legião urbana sobre o eduardo e a monica	Eduardo e Mônica
+descricao	texto	song about a girl named jolene	Jolene
+descricao	texto	música do tim maia descobridor dos sete mares	Descobridor dos Sete Mares|O Descobridor dos Sete Mares

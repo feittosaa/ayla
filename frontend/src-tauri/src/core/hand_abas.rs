@@ -1,11 +1,11 @@
 //! Abas abertas no Zen e vídeos delas ("baixa os vídeos abertos no site X em todas as abas").
 //! A lista vem do arquivo de sessão que o próprio navegador grava no perfil (só leitura, neste
 //! computador); nada sai daqui até a pessoa aprovar o download no cartão.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Aba {
     pub url: String,
     pub titulo: String,
@@ -93,6 +93,40 @@ pub fn do_site(abas: Vec<Aba>, site: &str) -> Vec<Aba> {
     let site = site.trim().to_lowercase();
     if site.is_empty() { return Vec::new(); }
     abas.into_iter().filter(|a| host(&a.url).contains(&site)).collect()
+}
+
+/// Sem site no pedido ("baixa todos os wallpapers abertos no meu zen"): as abas de wallpaper,
+/// pelo endereço ou pelo título da página.
+pub fn de_wallpaper(abas: Vec<Aba>) -> Vec<Aba> {
+    abas.into_iter().filter(|a| endereco_publico(&a.url) && {
+        let texto = format!("{} {}", a.url, a.titulo).to_lowercase();
+        texto.contains("wallpaper") || texto.contains("papel de parede") || host(&a.url).contains("wall")
+    }).collect()
+}
+
+/// Resposta de proteção contra robôs (Sucuri, Cloudflare e afins): a página só abre depois de um
+/// teste em JavaScript que o navegador faz. Não é erro do endereço.
+pub fn teste_de_navegador(codigo: u16, corpo: &str) -> bool {
+    let c = corpo.to_lowercase();
+    matches!(codigo, 202 | 307 | 403 | 429 | 503)
+        && ["sucuri_cloudproxy", "cf-chl", "challenge-platform", "just a moment", "you are being redirected", "javascript is required", "ddos-guard"].iter().any(|m| c.contains(m))
+}
+
+/// Dos arquivos baixados, os que vieram dessas abas: o nome traz o site (sem `www.` e sem o fim
+/// `.com`) ou a maior parte das palavras do título do wallpaper ("Anime Goth Girl" em
+/// `mylivewallpapers-com-Anime-Goth-Girl-4K.mp4`).
+pub fn baixados_das_abas(abas: &[Aba], arquivos: &[PathBuf]) -> Vec<PathBuf> {
+    let palavras = |t: &str| -> Vec<String> { super::hand::fold(t).split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 3).map(str::to_string).collect() };
+    let sites: Vec<String> = abas.iter().map(|a| host(&a.url)).filter_map(|h| h.split('.').next().map(str::to_string)).filter(|s| s.len() >= 4).collect();
+    let genericas = ["live", "wallpaper", "wallpapers", "anime", "the", "and", "com", "4k", "hd"];
+    arquivos.iter().filter(|arquivo| {
+        let nome = arquivo.file_name().map(|n| super::hand::fold(&n.to_string_lossy())).unwrap_or_default();
+        let do_nome = palavras(&nome);
+        sites.iter().any(|s| nome.contains(s.as_str())) || abas.iter().any(|a| {
+            let titulo: Vec<String> = palavras(a.titulo.split(" – ").next().unwrap_or_default()).into_iter().filter(|w| !genericas.contains(&w.as_str())).collect();
+            !titulo.is_empty() && titulo.iter().filter(|w| do_nome.contains(w)).count() * 3 >= titulo.len() * 2
+        })
+    }).cloned().collect()
 }
 
 /// Só endereços públicos: o download nunca mira o próprio computador nem a rede local.
@@ -200,6 +234,23 @@ mod tests {
         for ruim in ["http://localhost/a.mp4", "http://127.0.0.1/a", "http://192.168.0.2/a", "http://10.0.0.1/a", "http://169.254.169.254/x", "file:///etc/passwd", "https://intranet/a", "http://[::1]/a"] {
             assert!(!endereco_publico(ruim), "{ruim}");
         }
+    }
+
+    #[test]
+    fn baixados_que_vieram_das_abas() {
+        let abas = vec![Aba { url: "https://mylivewallpapers.com/anime/nami-one-piece-live-wallpaper/".into(), titulo: "Nami One Piece Live Wallpaper".into() },
+            Aba { url: "https://outro.site/x".into(), titulo: "Roronoa Zoro Black and White Live Wallpaper".into() }];
+        let dl = |n: &str| PathBuf::from("/home/ana/Downloads").join(n);
+        let arquivos = vec![dl("mylivewallpapers-com-Ai-Hoshino-4K.zip"), dl("mylivewallpapers.com-Portgas.mp4"), dl("roronoa-zoro-black-white.mp4"), dl("Ficha Jogador.pdf"), dl("anime-live-wallpaper.png")];
+        assert_eq!(baixados_das_abas(&abas, &arquivos), vec![dl("mylivewallpapers-com-Ai-Hoshino-4K.zip"), dl("mylivewallpapers.com-Portgas.mp4"), dl("roronoa-zoro-black-white.mp4")]);
+    }
+
+    #[test]
+    fn reconhece_a_protecao_contra_robos() {
+        assert!(teste_de_navegador(307, "<html><title>You are being redirected...</title><script>var sucuri_cloudproxy_js=''</script>"));
+        assert!(teste_de_navegador(503, "<title>Just a moment...</title>"));
+        assert!(!teste_de_navegador(404, "Not found"));
+        assert!(!teste_de_navegador(307, ""));
     }
 
     #[test]

@@ -6,7 +6,7 @@ export type Mode = 'escuro' | 'claro';
 
 export const DEFAULT_APPEARANCE: Appearance = {
   mode: 'escuro', accent: '#ff9f43', dark_background: '#111214', light_background: '#f6f6f4',
-  roundness: 100, opacity: 100, icon_ayla: 1, icon_athena: 3,
+  roundness: 100, opacity: 100, icon_ayla: 1, icon_athena: 3, icon_odin: 1,
 };
 
 export const ACCENTS = ['#ff9f43', '#f2c14e', '#5ac18e', '#4fb3d9', '#6f8cff', '#a77bf3', '#ec6fa6', '#e8604c'];
@@ -40,6 +40,18 @@ function readable(color: string, toward: string, over: string, min = 4.5) {
 }
 const alpha = (color: string, opacity: number) => opacity >= 100 ? color : `rgb(${rgb(color).join(' ')} / ${opacity}%)`;
 export const isHex = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
+/** A cor do lado oposto do círculo cromático (mesma saturação e luminosidade). */
+export function opposite(color: string) {
+  const [r, g, b] = rgb(color).map(v => v / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  if (!d) return color;
+  const s = d / (1 - Math.abs(2 * l - 1));
+  let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = (h * 60 + 180 + 360) % 360;
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+  const [p, q, t] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return hex([p, q, t].map(v => (v + m) * 255) as Rgb);
+}
 
 /** Fundo dentro da faixa de cada modo, para o texto manter o contraste com qualquer cor livre. */
 export function safeBackground(color: string, mode: Mode) {
@@ -80,6 +92,8 @@ export function palette(a: Appearance, mode: Mode): Record<string, string> {
     '--ayla-disabled': step(dark ? 0.5 : 0.48),
     '--ayla-accent': accent,
     '--ayla-accent-soft': dark ? readable(mix(accent, '#ffffff', 0.25), '#ffffff', bg) : readable(accent, '#000000', bg),
+    // Links para notas que ainda não existem (Athena): oposta ao destaque, legível no fundo.
+    '--ayla-accent-opposite': readable(opposite(accent), dark ? '#ffffff' : '#000000', bg),
     '--ayla-accent-ring': mix(bg, accent, dark ? 0.14 : 0.18),
     '--ayla-on-accent': onAccent,
     '--ayla-error': dark ? '#ffb4a2' : '#b3261e',

@@ -77,7 +77,7 @@ pub async fn extras_call(state: tauri::State<'_, Core>, nome: String, args: Valu
 /// Abre um link numa janela privada do navegador padrão (aba nova se já houver uma). Usa a ação
 /// "new-private-window" do .desktop do navegador ou a opção conhecida da família dele.
 #[tauri::command]
-pub fn open_private(url: String) -> Result<(), String> {
+pub fn open_private(url: String, background: Option<bool>) -> Result<(), String> {
     let parsed = reqwest::Url::parse(&url).map_err(|_| "Link inválido")?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() { return Err("Só links da web podem ser abertos".into()); }
     let id = std::process::Command::new("xdg-mime").args(["query", "default", "x-scheme-handler/https"]).output().ok()
@@ -92,6 +92,7 @@ pub fn open_private(url: String) -> Result<(), String> {
     let desktop = dirs.iter().find_map(|d| fs::read_to_string(d.join(&id)).ok()).ok_or("Não achei o navegador padrão")?;
     let name = id.trim_end_matches(".desktop");
     let args = private_command(&id, &desktop, parsed.as_str()).ok_or_else(|| format!("Não sei abrir o {name} em janela privada"))?;
+    super::super::cloud::quiet_focus(background.unwrap_or(false));
     use std::os::unix::process::CommandExt;
     std::process::Command::new(&args[0]).args(&args[1..]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
         .process_group(0).spawn().map(|_| ()).map_err(|_| format!("Não consegui abrir o {name}"))

@@ -122,9 +122,6 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
   const [localWords, setLocalWords] = useState<string[]>([]);
   useEffect(() => { void native<string[]>('organ_local_words').then(setLocalWords).catch(() => setLocalWords([])); }, [snapshot]);
   const projectContext = bases.some(b => b.id.startsWith('project-source:'));
-  // Num pedido longo, "cria uma nota…" não prende a resposta aqui: a Ayla responde (podendo oferecer a
-  // nuvem com as notas) e guarda a resposta como nota.
-  const longRequest = input.trim().split(/\s+/).length >= 25;
   // Pedido de uma extensão local: sempre neste computador (mesma regra do núcleo, consultada enquanto digita).
   const [extraLocal, setExtraLocal] = useState(false);
   useEffect(() => {
@@ -133,7 +130,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     const timer = setTimeout(() => void native<boolean>('extras_call', { nome: 'local', args: { message: text } }).then(setExtraLocal).catch(() => setExtraLocal(false)), 200);
     return () => clearTimeout(timer);
   }, [input]);
-  const organLocal = projectContext || extraLocal || localWords.some(word => input.toLowerCase().includes(word) && !(longRequest && /nota|athena/.test(word)));
+  // Só a trava das finanças (Moneta): notas, lembretes e fichas o núcleo reconhece pelo sentido do pedido.
+  const organLocal = projectContext || extraLocal || localWords.some(word => input.toLowerCase().includes(word));
   const provider = snapshot.preferences.cloud_provider;
   const destination = projectContext || mode === 'local_only' ? 'local' : mode === 'cloud_only' ? 'cloud' : source;
   const canResearch = destination === 'cloud' && !organLocal && !attachments.length && sensitivity !== 'sensitive' && Boolean(input.trim());
@@ -588,12 +586,12 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
                     const label = <><FileIcon size={14} />{source.name}{source.date ? ` · ${source.date}` : ''}{source.pages.length ? ` · p. ${source.pages.join(', ')}` : ''}</>;
                     if (source.note && onOpenNote) return <button key={source.id} type="button" className="file-chip link-chip" title="Abrir na Athena" onClick={() => onOpenNote(source.note!)}>{label}</button>;
                     return source.url
-                      ? <button key={source.id} type="button" className="file-chip link-chip" title={source.url} onClick={() => void native('open_web', { url: source.url }).catch(e => setError(errorText(e)))}>{label}</button>
+                      ? <button key={source.id} type="button" className="file-chip link-chip" title={source.url} onClick={() => void native('open_web', { url: source.url }).catch(e => setError(errorText(e)))} onAuxClick={e => { if (e.button === 1) { e.preventDefault(); void native('open_web', { url: source.url, background: true }).catch(err => setError(errorText(err))); } }}>{label}</button>
                       : <span key={source.id} className="file-chip">{label}</span>;
                   })}</p> : null}
                   {m.notice && m.complete && <p className="message-notice">{m.notice}</p>}
                   {!m.complete && m.content && !busy && <small className="incomplete">Resposta incompleta</small>}
-                  {m.origin && m.content && <small className="reply-origin">{m.origin === 'privado' ? 'Privado · neste computador' : m.origin === 'cloud_search' ? 'Busca na nuvem' : 'Resposta na nuvem'}</small>}
+                  {m.origin && m.content && <small className="reply-origin">{m.origin === 'privado' ? 'Privado · neste computador' : m.origin === 'cloud_search' ? 'Busca na nuvem' : m.origin === 'cloud_anonimo' ? 'Resposta na nuvem · dados pessoais anonimizados' : 'Resposta na nuvem'}</small>}
                   {(m.id || (m.complete && m.content)) && <div className="message-actions">
                     <Versions message={m} disabled={busy} onPick={id => void pickVersion(id)} />
                     {m.id && messages[i - 1]?.role === 'user' && messages[i - 1].id && <button className="ghost-button" disabled={busy} title="Gerar outra resposta para esta pergunta"
@@ -672,8 +670,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
             {bases.map(base => <li key={base.id} className="file-chip base-chip"><DatabaseIcon size={14} /><span className="file-name">{base.id.startsWith('project-source:') || base.id.startsWith('imagens:') || base.id.startsWith('academico:') ? 'Fonte' : 'Base'}: {base.name}</span>
               <button type="button" className="chip-remove" aria-label={`Tirar a base ${base.name}`} disabled={busy} onClick={() => onRemoveBase?.(base.id)}><CloseIcon size={14} /></button></li>)}
           </ul>}
-          <textarea ref={field} rows={1} aria-label="Mensagem" value={input} readOnly={listening !== 'idle'} disabled={busy}
-            placeholder={listening === 'recording' ? 'Fale; o texto aparece aqui…' : image ? 'Descreva a imagem que você quer…' : designing ? 'Descreva o design: tipo (post, story, cartaz…), textos e estilo…' : handing ? 'Diga o que fazer no computador (ex.: põe os wallpapers da Iris na pasta Wallpapers)…' : 'Fale com a Ayla…'}
+          <textarea ref={field} rows={1} aria-label="Mensagem" value={input} readOnly={listening !== 'idle'}
+            placeholder={busy ? 'Pode ir escrevendo a próxima mensagem; envie quando a resposta terminar…' : listening === 'recording' ? 'Fale; o texto aparece aqui…' : image ? 'Descreva a imagem que você quer…' : designing ? 'Descreva o design: tipo (post, story, cartaz…), textos e estilo…' : handing ? 'Diga o que fazer no computador (ex.: põe os wallpapers da Iris na pasta Wallpapers)…' : 'Fale com a Ayla…'}
             onChange={e => { setInput(e.target.value); setReviewed(false); }} onPaste={paste}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (canSend) void send(); } }} />
           <div className="composer-actions">

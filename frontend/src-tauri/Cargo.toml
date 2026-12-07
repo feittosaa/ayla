@@ -26,7 +26,7 @@ log = "0.4"
 tauri = { version = "2.10.0", features = [] }
 tauri-plugin-log = "2"
 
-reqwest = { version = "0.13.2", default-features = false, features = ["json", "stream", "rustls", "form"] }
+reqwest = { version = "0.13.2", default-features = false, features = ["json", "stream", "rustls", "form", "multipart", "gzip", "brotli"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["fs", "process", "sync", "io-util", "time", "macros", "signal"] }
 rusqlite = { version = "0.43", features = ["bundled", "backup"] }
@@ -56,6 +56,9 @@ zeroize = "1"
 # Chave de recuperação global das pastas e arquivos protegidos: cada item guarda uma cópia da
 # chave dele cifrada para a chave pública global; só o código anotado abre (BSD-3, Rust puro).
 x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+
+# Odin: leitor de HTML dos buscadores e das páginas raspadas (html5ever, do Servo; MIT/Apache, Rust puro).
+scraper = "0.29"
 
 # Mesma versão usada pelo Tauri (wry): libera o microfone na janela da Ayla no Linux.
 [target.'cfg(target_os = "linux")'.dependencies]

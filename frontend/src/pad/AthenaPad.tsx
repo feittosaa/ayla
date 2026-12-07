@@ -22,7 +22,7 @@ type Doc = { path: string; name: string; text: string; encoding: string; eol: '\
 type SavedTab = Omit<Tab, 'changedOnDisk' | 'missing'> & { draft: string | null };
 type Session = { tabs?: SavedTab[]; active?: string; recent?: string[]; settings?: Partial<Settings> };
 type NoteNode = { root: string; rootName: string; path: string; title: string };
-type Closing = { id: string; discard: boolean } | null;
+type Closing = { id: string } | null;
 
 const newId = () => crypto.randomUUID();
 // Pasta com ~ no lugar da pasta pessoal, como no Text Editor.
@@ -243,8 +243,8 @@ export default function AthenaPad() {
   }
   function dragEnd() { drag.current = null; setDragging(null); }
 
-  // Fechar: com alterações, pergunta; descartar pede uma segunda confirmação.
-  function requestClose(id: string) { if (isDirty(id)) { setActive(id); setClosing({ id, discard: false }); } else closeTab(id); }
+  // Fechar com alterações pergunta uma vez: salvar, não salvar (descarta) ou cancelar.
+  function requestClose(id: string) { if (isDirty(id)) { setActive(id); setClosing({ id }); } else closeTab(id); }
   function closeTab(id: string) {
     setClosing(null);
     const list = tabsRef.current; const index = list.findIndex(t => t.id === id);
@@ -506,11 +506,9 @@ export default function AthenaPad() {
       <button onClick={() => void save(tab.id, true)}>Manter as minhas alterações e salvar</button>
     </div>}
     {closing && tabOf(closing.id) && <div className="pad-banner warn" role="alertdialog" aria-label="Fechar com alterações">
-      <span>{closing.discard ? `Descartar mesmo as alterações em “${tabOf(closing.id)!.title}”? Isso não pode ser desfeito.` : `Salvar as alterações em “${tabOf(closing.id)!.title}” antes de fechar?`}</span>
-      {closing.discard
-        ? <><button className="danger" onClick={() => closeTab(closing.id)}>Descartar</button><button onClick={() => setClosing(null)}>Cancelar</button></>
-        : <><button className="primary" onClick={() => void save(closing.id).then(ok => { if (ok) closeTab(closing.id); })}>Salvar</button>
-            <button onClick={() => setClosing({ ...closing, discard: true })}>Não salvar</button><button onClick={() => setClosing(null)}>Cancelar</button></>}
+      <span>{`Salvar as alterações em “${tabOf(closing.id)!.title}” antes de fechar? Sem salvar, elas se perdem.`}</span>
+      <button className="primary" onClick={() => void save(closing.id).then(ok => { if (ok) closeTab(closing.id); })}>Salvar</button>
+      <button className="danger" onClick={() => closeTab(closing.id)}>Não salvar</button><button onClick={() => setClosing(null)}>Cancelar</button>
     </div>}
 
     <main className="pad-editor" ref={host} onClick={() => setMenu(null)} />

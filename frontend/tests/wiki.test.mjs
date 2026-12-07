@@ -130,3 +130,40 @@ test('banner removido: só as chaves do banner saem; sem outras propriedades, o 
   assert.equal(removeBanner(nota, ['banner_y']), '---\nbanner: Imagens/capa.png\ntags: [npc]\nbanner_height: 320\n---\n\n# Kael');
   assert.equal(removeBanner('# sem propriedades'), '# sem propriedades');
 });
+
+test('link resolve pelo nome ou caminho, ignorando a seção', async () => {
+  const { resolveNote } = await import('../src/services/Wiki.ts');
+  const notes = [{ path: 'Players/Kael Kûarasy.md', title: 'Kael Kûarasy' }, { path: 'Deuses/Kaelor.md', title: 'Kaelor' }];
+  assert.equal(resolveNote(notes, 'Kael Kûarasy'), 'Players/Kael Kûarasy.md');
+  assert.equal(resolveNote(notes, 'Players/Kaelor#Mitos'.replace('Players/', 'Deuses/')), 'Deuses/Kaelor.md');
+  assert.equal(resolveNote(notes, 'Kael'), null);
+});
+
+test('link digitado num apelido passa a levar à nota certa, mantendo o texto', async () => {
+  const { aliasFix } = await import('../src/services/Wiki.ts');
+  const notes = [
+    { path: 'Players/Kael Kûarasy.md', title: 'Kael Kûarasy' }, { path: 'Players/Dahren e Adam.md', title: 'Dahren e Adam' },
+    { path: 'Players/Boreas Braun.md', title: 'Boreas Braun' }, { path: 'Deuses/Kaelor.md', title: 'Kaelor' },
+    { path: 'A/Ira.md', title: 'Ira' }, { path: 'B/Ira.md', title: 'Ira' },
+  ];
+  const aliases = { 'Players/Kael Kûarasy.md': ['Kael'], 'Players/Dahren e Adam.md': ['Adam', 'Dahren'], 'Deuses/Kaelor.md': ['Chama'], 'A/Ira.md': ['Fúria'], 'B/Ira.md': ['Raiva'] };
+  assert.equal(aliasFix(notes, aliases, 'Kael'), 'Kael Kûarasy|Kael');
+  assert.equal(aliasFix(notes, aliases, 'adam'), 'Dahren e Adam|adam');
+  assert.equal(aliasFix(notes, aliases, 'Adam#Passado'), 'Dahren e Adam#Passado|Adam');
+  assert.equal(aliasFix(notes, aliases, 'Kael|o ruivo'), 'Kael Kûarasy|o ruivo');
+  // Título sem acento: corrige o nome sem inventar apelido.
+  assert.equal(aliasFix(notes, aliases, 'kael kuarasy'), 'Kael Kûarasy');
+  // Já resolve, não corresponde, é anexo: fica.
+  assert.equal(aliasFix(notes, aliases, 'Boreas Braun|Boreas'), null);
+  assert.equal(aliasFix(notes, aliases, 'Bohr'), null);
+  assert.equal(aliasFix(notes, aliases, 'mapa.png'), null);
+  // Nome repetido em pastas diferentes: o link leva o caminho.
+  assert.equal(aliasFix(notes, aliases, 'Fúria'), 'A/Ira|Fúria');
+  assert.equal(aliasFix(notes, aliases, 'Raiva'), 'B/Ira|Raiva');
+});
+
+test('apelido de mais de uma nota não é corrigido sozinho', async () => {
+  const { aliasFix } = await import('../src/services/Wiki.ts');
+  const notes = [{ path: 'a.md', title: 'Adam Smith' }, { path: 'b.md', title: 'Dahren e Adam' }];
+  assert.equal(aliasFix(notes, { 'a.md': ['Adam'], 'b.md': ['Adam'] }, 'Adam'), null);
+});

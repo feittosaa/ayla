@@ -53,11 +53,13 @@ type Props = {
   privateLinks?: boolean;
   /** `![[nome]]` sem extensão: o anexo com esse nome, se houver. */
   embed?: (name: string) => string | undefined;
+  /** Link [[nota]] que ainda não leva a nenhuma nota (cor oposta ao destaque). */
+  missing?: (target: string) => boolean;
 };
 
 /** Links da web abrem no navegador do sistema (só http/https). Imagens remotas nunca são carregadas
  * (evita rastreamento), só o texto alternativo; imagens anexadas às notas vêm da pasta da nota. */
-export default function Markdown({ text, onNoteLink, onTag, media, onAttachment, onWebError, privateLinks, embed }: Props) {
+export default function Markdown({ text, onNoteLink, onTag, media, onAttachment, onWebError, privateLinks, embed, missing }: Props) {
   const source = onNoteLink ? wikiToMarkdown(text, embed) : text;
   const relative = (src: string) => !/^[a-z][a-z0-9+.-]*:/i.test(src) && !src.startsWith('//') && !src.startsWith('#');
   const components: Components = {
@@ -65,8 +67,9 @@ export default function Markdown({ text, onNoteLink, onTag, media, onAttachment,
       const internal = href?.startsWith(WIKI) || href?.startsWith(TAG);
       // Endereços "www." soltos viram http:// no GFM; abrem como https://, igual ao editor.
       const web = href && (/^http:\/\/www\./i.test(href) ? `https://${href.slice(7)}` : /^https?:\/\//i.test(href) ? href : href.startsWith('//') ? `https:${href}` : undefined);
-      const openWeb = () => { if (web) void native(privateLinks ? 'open_private' : 'open_web', { url: web }).catch(e => onWebError?.(errorText(e))); };
-      return <a href={web || href} title={href?.startsWith(WIKI) ? decodeURIComponent(href.slice(WIKI.length)) : web || href} className={href?.startsWith(TAG) ? 'note-tag' : internal ? 'note-link' : undefined} onAuxClick={web ? event => { if (event.button === 1) { event.preventDefault(); openWeb(); } } : undefined} onClick={event => {
+      // Clique com o scroll: abre em segundo plano, sem sair da Ayla.
+      const openWeb = (background = false) => { if (web) void native(privateLinks ? 'open_private' : 'open_web', { url: web, background }).catch(e => onWebError?.(errorText(e))); };
+      return <a href={web || href} title={href?.startsWith(WIKI) ? decodeURIComponent(href.slice(WIKI.length)) : web || href} className={href?.startsWith(TAG) ? 'note-tag' : internal ? (href?.startsWith(WIKI) && missing && !isAttachment(decodeURIComponent(href.slice(WIKI.length))) && missing(decodeURIComponent(href.slice(WIKI.length))) ? 'note-link missing' : 'note-link') : undefined} onAuxClick={web ? event => { if (event.button === 1) { event.preventDefault(); openWeb(true); } } : undefined} onClick={event => {
         event.preventDefault();
         if (!href) return;
         if (href.startsWith(WIKI)) { const target = decodeURIComponent(href.slice(WIKI.length)); if (onAttachment && isAttachment(target)) onAttachment(target); else onNoteLink?.(target); }

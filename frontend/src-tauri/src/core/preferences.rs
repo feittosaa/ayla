@@ -53,6 +53,8 @@ pub struct Preferences {
     pub athena_folder: String,
     pub iris_folder: Option<PathBuf>,
     pub iris_folders: Vec<PathBuf>,
+    /// Nomes escolhidos para as pastas conectadas na Iris (caminho → nome); só mudam o que aparece.
+    pub iris_folder_names: std::collections::BTreeMap<String, String>,
     /// Pastas em que o Hand pode mudar arquivos (mover, renomear, criar, lixeira). `None`: as
     /// padrão (Downloads, Documentos, Imagens, Área de trabalho). A busca vê a pasta pessoal toda.
     pub hand_folders: Option<Vec<PathBuf>>,
@@ -105,16 +107,17 @@ pub struct Appearance {
     pub roundness: u8,
     /// Opacidade do fundo da janela, em %: 100 é opaco.
     pub opacity: u8,
-    /// Variante do ícone de cada espaço (a Athena tem só as variantes 3 e 4).
+    /// Variante do ícone de cada espaço (a Athena tem só as variantes 3 e 4; o Odin, 1 a 3).
     pub icon_ayla: u8,
     pub icon_athena: u8,
+    pub icon_odin: u8,
 }
 impl Default for Appearance {
     fn default() -> Self {
         Self {
             mode: "escuro".into(), accent: "#ff9f43".into(),
             dark_background: "#111214".into(), light_background: "#f6f6f4".into(),
-            roundness: 100, opacity: 100, icon_ayla: 1, icon_athena: 3,
+            roundness: 100, opacity: 100, icon_ayla: 1, icon_athena: 3, icon_odin: 1,
         }
     }
 }
@@ -124,6 +127,7 @@ impl Appearance {
             && hex_color(&self.accent) && hex_color(&self.dark_background) && hex_color(&self.light_background)
             && self.roundness <= 150 && (40..=100).contains(&self.opacity)
             && (1..=3).contains(&self.icon_ayla) && (3..=4).contains(&self.icon_athena)
+            && (1..=3).contains(&self.icon_odin)
     }
 }
 
@@ -201,6 +205,7 @@ impl Default for Preferences {
             athena_folder: String::new(),
             iris_folder: None,
             iris_folders: Vec::new(),
+            iris_folder_names: Default::default(),
             hand_folders: None,
             athena_vaults: Vec::new(),
             library_folders: Vec::new(),
@@ -264,6 +269,7 @@ impl Preferences {
     pub fn keep_managed(&mut self, saved: &Preferences) {
         self.iris_folder = saved.iris_folder.clone();
         self.iris_folders = saved.iris_folders.clone();
+        self.iris_folder_names = saved.iris_folder_names.clone();
         self.athena_vaults = saved.athena_vaults.clone();
         self.library_folders = saved.library_folders.clone();
         self.athena_folder = saved.athena_folder.clone();
@@ -451,7 +457,7 @@ mod tests {
         let mut prefs = store.load().unwrap();
         assert_eq!(prefs.appearance, Appearance::default(), "arquivos antigos recebem o padrão");
         prefs.appearance = Appearance { mode: "claro".into(), accent: "#3a7bd5".into(), light_background: "#ffffff".into(),
-            roundness: 0, opacity: 70, icon_ayla: 3, icon_athena: 4, ..Appearance::default() };
+            roundness: 0, opacity: 70, icon_ayla: 3, icon_athena: 4, icon_odin: 3, ..Appearance::default() };
         store.save(&prefs).unwrap();
         assert_eq!(store.load().unwrap().appearance, prefs.appearance);
         for broken in [
@@ -462,6 +468,8 @@ mod tests {
             Appearance { icon_ayla: 4, ..Appearance::default() },
             Appearance { icon_athena: 0, ..Appearance::default() },
             Appearance { icon_athena: 2, ..Appearance::default() },
+            Appearance { icon_odin: 0, ..Appearance::default() },
+            Appearance { icon_odin: 4, ..Appearance::default() },
         ] {
             prefs.appearance = broken;
             assert!(store.save(&prefs).is_err());

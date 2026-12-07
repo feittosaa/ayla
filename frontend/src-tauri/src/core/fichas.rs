@@ -948,6 +948,104 @@ pub fn pede_nova(message: &str) -> bool {
     words.iter().any(|w| w == "ficha" || w == "fichas") && words.iter().any(|w| criar.contains(&w.as_str()))
 }
 
+/// O pedido diz que a ficha é de um jogador (as duas páginas); sem isso, fichas novas de Wilderfeast
+/// são de monstro ou NPC e saem só com a primeira página.
+pub fn pede_ficha_de_jogador(message: &str) -> bool {
+    let text = format!("-{}-", slug(message));
+    !pede_criatura(message) && ["-jogador-", "-jogadora-", "-pj-", "-personagem-jogavel-", "-ficha-completa-", "-duas-paginas-", "-segunda-pagina-"].iter().any(|t| text.contains(t))
+}
+
+/// O pedido fala de monstro, fera ou NPC.
+pub fn pede_criatura(message: &str) -> bool {
+    slug(message).split('-').any(|w| matches!(w, "monstro" | "monstros" | "monstra" | "fera" | "feras" | "criatura" | "besta" | "bicho" | "npc" | "npcs" | "inimigo" | "chefe" | "boss"))
+}
+
+/// O pedido deixa claro se a ficha nova deve vir com traços, estilos e habilidades: `Some(true)`
+/// quando pede ("com traços", "preenche", "distribui os estilos"), `Some(false)` quando pede só a
+/// ficha em branco ("vazia", "sem traços"); `None`: a Ayla pergunta.
+pub fn pede_preenchimento(message: &str) -> Option<bool> {
+    let text = format!("-{}-", slug(message));
+    let tem = |lista: &[&str]| lista.iter().any(|t| text.contains(*t));
+    if tem(&["-vazia-", "-vazio-", "-em-branco-", "-so-o-nome-", "-apenas-o-nome-", "-somente-o-nome-", "-sem-tracos-", "-sem-habilidades-", "-sem-estilos-", "-sem-nada-", "-nao-preencha-", "-nao-preenche-"]) { return Some(false); }
+    tem(&["-tracos-", "-traco-", "-habilidades-", "-habilidade-", "-estilos-", "-estilo-", "-atributos-", "-completa-", "-completo-", "-preenchida-", "-preenchido-", "-preenche-", "-preencha-", "-distribui-", "-distribua-", "-distribuir-"]).then_some(true)
+}
+
+/// O pedido de ficha nova já traz valores ("50 de vida", "golpear 2", "pronomes ele"): números ou
+/// nomes de campos da ficha além do nome. Nesse caso a Ayla não pergunta; aplica o que foi pedido.
+pub fn pede_detalhes(message: &str, ignorar: &[&str], mapa: &Mapa) -> bool {
+    let mut resto = format!("-{}-", slug(message));
+    for nome in ignorar.iter().filter(|n| !n.is_empty()) { resto = resto.replace(&format!("-{}-", slug(nome)), "-"); }
+    let palavras: Vec<&str> = resto.split('-').filter(|w| !w.is_empty()).collect();
+    if palavras.iter().any(|w| w.chars().all(|c| c.is_ascii_digit())) || palavras.iter().any(|w| matches!(*w, "vida" | "pv" | "hp" | "vigor" | "rd" | "rda")) { return true; }
+    mapa.campos.iter().any(|c| c.id != "nome" && !matches!(c.tipo, Tipo::Tracos) && { let r = slug(&c.rotulo); r.len() >= 4 && palavras.contains(&r.as_str()) })
+}
+
+/// "Remove os pontos de agarrar e atirar", "zera golpear": ids dos campos de pontos que o pedido
+/// manda zerar. Vale por frase (separada por vírgula, ponto ou ponto e vírgula) com verbo de tirar e
+/// "ponto(s)" ou "zera"; os campos citados na frase ficam em 0.
+pub fn zerar_pontos(message: &str, mapa: &Mapa) -> Vec<String> {
+    let mut ids = Vec::new();
+    for frase in message.split(|c| matches!(c, ',' | '.' | ';' | '!' | '?' | '\n')) {
+        let words: Vec<String> = slug(frase).split('-').filter(|w| !w.is_empty()).map(str::to_string).collect();
+        let zera = words.iter().any(|w| matches!(w.as_str(), "zera" | "zere" | "zerar"));
+        let tira = words.iter().any(|w| matches!(w.as_str(), "remove" | "remova" | "remover" | "tira" | "tire" | "tirar" | "retira" | "retire" | "apaga" | "apague")) && words.iter().any(|w| w == "ponto" || w == "pontos");
+        if !zera && !tira { continue; }
+        for c in mapa.campos.iter().filter(|c| matches!(c.tipo, Tipo::Numero | Tipo::Bolinhas { .. })) {
+            let r = slug(&c.rotulo);
+            if !r.is_empty() && words.iter().any(|w| *w == r) && !ids.contains(&c.id) { ids.push(c.id.clone()); }
+        }
+    }
+    ids
+}
+
+/// Descrição maior que `max` caracteres: fica até o último ponto ou parêntese que cabe (as das fichas
+/// são curtas); sem ponto final possível, fica como veio.
+pub fn encurtar(texto: &str, max: usize) -> String {
+    if texto.chars().count() <= max { return texto.to_string(); }
+    let corte: String = texto.chars().take(max).collect();
+    match corte.rfind(['.', ')', '!']) { Some(i) if i > max / 4 => corte[..=i].trim().to_string(), _ => texto.to_string() }
+}
+
+/// A descrição tem número, dado (1d6), bônus (+1) ou medida: traços são só a ideia do poder.
+pub fn tem_numeros(texto: &str) -> bool { texto.chars().any(|c| c.is_ascii_digit()) }
+
+/// Limpeza por regra: fica só com as frases sem número e, numa frase com número, com as orações
+/// (separadas por vírgula) que vêm antes da primeira que tem. Pode devolver vazio.
+pub fn sem_numeros(texto: &str) -> String {
+    let mut saida: Vec<String> = Vec::new();
+    for frase in texto.split_inclusive(['.', '!', '?']) {
+        let frase = frase.trim();
+        if frase.is_empty() { continue; }
+        if !tem_numeros(frase) { saida.push(frase.to_string()); continue; }
+        let antes: Vec<&str> = frase.split(',').take_while(|o| !tem_numeros(o)).collect();
+        if !antes.is_empty() { saida.push(format!("{}.", antes.join(",").trim().trim_end_matches(['.', ',', ':', ';']))); }
+    }
+    saida.join(" ")
+}
+
+/// Tira do começo da descrição o título repetido ("Chifres: ..." num traço de título CHIFRES).
+pub fn descricao_sem_titulo(titulo: &str, descricao: &str) -> String {
+    let d = descricao.trim();
+    let t = titulo.trim().to_lowercase();
+    let lower = d.to_lowercase();
+    for sep in [":", " -", " —", " –"] {
+        if let Some(rest) = lower.strip_prefix(&t).and_then(|r| r.strip_prefix(sep)) {
+            let cut = d.len() - rest.len();
+            return d.get(cut..).unwrap_or(d).trim().to_string();
+        }
+    }
+    d.to_string()
+}
+
+/// Resposta curta a uma pergunta de sim ou não ("sim", "pode criar", "não precisa").
+pub fn sim_ou_nao(message: &str) -> Option<bool> {
+    let words: Vec<String> = slug(message).split('-').filter(|w| !w.is_empty()).map(str::to_string).collect();
+    if words.is_empty() || words.len() > 10 { return None; }
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+    if has(&["nao", "nunca", "deixa", "deixe", "dispenso", "dispensa"]) { return Some(false); }
+    has(&["sim", "pode", "claro", "quero", "isso", "cria", "crie", "faz", "faca", "ok", "vai", "manda", "bora", "positivo", "tudo", "preenche", "preencha", "distribui", "distribua"]).then_some(true)
+}
+
 /// "um nome de escolha sua", "invente um nome", "escolhe um nome": a Ayla escolhe o nome da ficha nova.
 pub fn pede_nome_livre(message: &str) -> bool {
     let text = format!("-{}-", slug(message));
@@ -962,7 +1060,12 @@ pub fn nome_pedido(message: &str) -> Option<String> {
     let clean = |text: &str| -> Option<String> {
         let stops = [",", ".", ";", "!", "?", "\n", " a partir", " baseado", " baseada", " com ", " use ", " usando", " igual", " copiando", " no ", " na ", " nos ", " nas ", " do mesmo", " da mesma", " e "];
         let mut end = text.len();
-        for stop in stops { if let Some(at) = text.find(stop) { end = end.min(at); } }
+        let bytes = text.as_bytes();
+        for stop in stops {
+            // Ponto ou vírgula entre dígitos ("Cervo do Gancho 10.2") faz parte do nome.
+            let decimal = |at: usize| matches!(stop, "." | ",") && at > 0 && bytes[at - 1].is_ascii_digit() && bytes.get(at + 1).is_some_and(u8::is_ascii_digit);
+            if let Some((at, _)) = text.match_indices(stop).find(|(at, _)| !decimal(*at)) { end = end.min(at); }
+        }
         let name = text[..end].trim().trim_matches(|c: char| c == '"' || c == '“' || c == '”' || c == '\'').trim();
         let lower = name.to_lowercase();
         let pointer = ["esse", "essa", "este", "esta", "ele", "ela", "isso", "o monstro", "a fera", "monstro", "fera", "criatura", "personagem", "imagem", "mim"];
@@ -1952,7 +2055,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pedido_de_ficha_nova_e_nome() {
+    fn nome_com_decimal_e_perguntas_da_ficha_nova() {
+        assert!(nome_pedido("ayla monta pra mim a ficha do cervo do gancho 10.2").unwrap().ends_with("10.2"));
+        assert!(!nome_pedido("cria a ficha do Lobo. Com traços").unwrap().contains('.'));
+        assert_eq!(pede_preenchimento("monta a ficha do cervo do gancho 10.2"), None);
+        assert_eq!(pede_preenchimento("monta a ficha do cervo com traços e estilos"), Some(true));
+        assert_eq!(pede_preenchimento("cria a ficha do cervo vazia"), Some(false));
+        assert_eq!(sim_ou_nao("sim, pode criar"), Some(true));
+        assert_eq!(sim_ou_nao("não precisa"), Some(false));
+        assert_eq!(sim_ou_nao("muda o nome dele para Pedro"), None);
+        assert!(!pede_ficha_de_jogador("monta a ficha do cervo"));
+        assert!(pede_ficha_de_jogador("monta a ficha do jogador Pedro"));
+        assert!(!pede_ficha_de_jogador("ficha de monstro para o jogador"));
+        let campo = |id: &str, rotulo: &str, tipo: Tipo| Campo { id: id.into(), rotulo: rotulo.into(), pagina: 0, caixa: [0.0; 4], tipo };
+        let mapa = Mapa { nome: "x".into(), paginas: 1, campos: vec![campo("agarrar", "Agarrar", Tipo::Numero), campo("atirar", "Atirar", Tipo::Numero), campo("chamar", "Chamar", Tipo::Numero), campo("atravessar", "Atravessar", Tipo::Numero)] };
+        assert_eq!(zerar_pontos("quero chifres de gelo. remove os pontos de agarrar e atirar, coloca 2 em atravessar e 1 em chamar", &mapa), vec!["agarrar", "atirar"]);
+        assert!(zerar_pontos("coloca 2 em atravessar", &mapa).is_empty());
+        assert_eq!(descricao_sem_titulo("CHIFRES DE CHOQUE", "Chifres de Choque: Seus chifres cortam."), "Seus chifres cortam.");
+        assert_eq!(descricao_sem_titulo("GELO", "Congela o alvo."), "Congela o alvo.");
+        assert_eq!(encurtar("Congela o alvo. Dura uma cena e mais um monte de texto sem fim", 30), "Congela o alvo.");
+        assert_eq!(encurtar("curta", 30), "curta");
+        assert!(tem_numeros("causa 1D6 de dano") && tem_numeros("ganha +1 em testes") && !tem_numeros("gelo nos chifres"));
+        assert_eq!(sem_numeros("A criatura exala uma nuvem de cinzas, em um raio de 3m, causando dano."), "A criatura exala uma nuvem de cinzas.");
+        assert_eq!(sem_numeros("Gelo nos chifres. Causa 1d6 de dano."), "Gelo nos chifres.");
+    }
+
+    #[test]
+fn pedido_de_ficha_nova_e_nome() {
         let pedido = "cria pra mim no wilderfeast uma ficha pra esse monstro, use os valores base da Besta Ark";
         assert!(pede_nova(pedido));
         assert!(pede_mudanca("altera o nome dele pra Casco de Cinzas, coloca 50 de vida e remove o RD"));

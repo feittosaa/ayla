@@ -208,6 +208,37 @@ pub fn parse_changes(raw: &str) -> Vec<Change> {
     out
 }
 
+/// As duas versões de um arquivo alterado: a do último commit e a de agora (para comparar lado
+/// a lado). Arquivo novo não tem a de antes; apagado não tem a de agora.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Versions {
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// Não é texto (imagem, PDF…): não dá para comparar linha a linha.
+    pub binary: bool,
+    /// Passa do limite para comparar aqui.
+    pub too_big: bool,
+}
+
+const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
+
+pub fn versions(root: &Path, path: &str) -> Result<Versions, String> {
+    let relative = Path::new(path);
+    if path.is_empty() || relative.is_absolute() || relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err("Caminho inválido".into());
+    }
+    if !is_repo(root) { return Err("Esta pasta não está no Git".into()); }
+    let before = git(root).args(["show", &format!("HEAD:{path}")]).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
+    let file = root.join(relative);
+    let after = file.is_file().then(|| std::fs::read(&file)).transpose().map_err(|_| "Não consegui ler o arquivo")?;
+    let big = |b: &Option<Vec<u8>>| b.as_ref().is_some_and(|b| b.len() > MAX_DIFF_BYTES);
+    let binary = |b: &Option<Vec<u8>>| b.as_ref().is_some_and(|b| b.contains(&0) || std::str::from_utf8(b).is_err());
+    if big(&before) || big(&after) { return Ok(Versions { too_big: true, ..Default::default() }); }
+    if binary(&before) || binary(&after) { return Ok(Versions { binary: true, ..Default::default() }); }
+    let text = |b: Option<Vec<u8>>| b.map(|b| String::from_utf8(b).unwrap_or_default());
+    Ok(Versions { before: text(before), after: text(after), binary: false, too_big: false })
+}
+
 pub fn status(root: &Path) -> Status {
     if !is_repo(root) {
         return Status::default();
@@ -374,6 +405,31 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join(".gitignore")).unwrap(), ".obsidian\n.trash/NPC.md\n# Lixeira (notas apagadas): fica só neste computador\n.trash/\n", "mantém o que havia, uma vez só");
         assert!(!run(&root, &["ls-files"]).unwrap().contains(".trash/"), "sai do repositório");
         assert!(root.join(".trash/NPC.md").is_file(), "continua na lixeira deste computador");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn versoes_do_commit_e_de_agora_para_comparar() {
+        let root = temp();
+        let git = |args: &[&str]| assert!(Command::new("git").current_dir(&root).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success(), "{args:?}");
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "teste@ayla.local"]);
+        git(&["config", "user.name", "Teste"]);
+        std::fs::create_dir_all(root.join("Ganchos")).unwrap();
+        std::fs::write(root.join("Ganchos/Gancho 1.md"), "a\nb\n").unwrap();
+        std::fs::write(root.join("velha.md"), "some\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "início"]);
+        std::fs::write(root.join("Ganchos/Gancho 1.md"), "a\nc\n").unwrap();
+        std::fs::remove_file(root.join("velha.md")).unwrap();
+        std::fs::write(root.join("nova.md"), "oi\n").unwrap();
+        std::fs::write(root.join("foto.png"), [0u8, 159, 146, 150]).unwrap();
+        let v = versions(&root, "Ganchos/Gancho 1.md").unwrap();
+        assert_eq!((v.before.as_deref(), v.after.as_deref()), (Some("a\nb\n"), Some("a\nc\n")));
+        assert_eq!(versions(&root, "velha.md").unwrap().after, None, "apagado: só a de antes");
+        assert_eq!(versions(&root, "nova.md").unwrap().before, None, "novo: só a de agora");
+        assert!(versions(&root, "foto.png").unwrap().binary);
+        assert!(versions(&root, "../fora.md").is_err() && versions(&root, "/etc/passwd").is_err(), "nunca sai da raiz");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -223,7 +223,7 @@ pub fn parse_pixabay(data: &Value) -> Vec<Item> {
     })).collect()
 }
 pub fn parse_wallhaven(data: &Value) -> Vec<Item> {
-    data["data"].as_array().into_iter().flatten().filter(|p| p["purity"] == "sfw").filter_map(|p| {
+    data["data"].as_array().into_iter().flatten().filter_map(|p| {
         let (w, h) = p["resolution"].as_str().and_then(|r| r.split_once('x')).map_or((0, 0), |(w, h)| (w.parse().unwrap_or(0), h.parse().unwrap_or(0)));
         Some(Item {
             provider: "wallhaven", id: p["id"].as_str()?.to_string(), thumb: s(&p["thumbs"]["large"]), full: s(&p["path"]), page: s(&p["url"]),
@@ -320,15 +320,15 @@ pub async fn search(client: &reqwest::Client, kind: Kind, query: &str, keys: &Ke
         let q = q.clone();
         async move {
             let request = match provider {
-                "unsplash" => client.get(format!("https://api.unsplash.com/search/photos?query={q}&per_page=12&content_filter=high{}", if landscape { "&orientation=landscape" } else { "" }))
+                "unsplash" => client.get(format!("https://api.unsplash.com/search/photos?query={q}&per_page=12&content_filter=low{}", if landscape { "&orientation=landscape" } else { "" }))
                     .header("Authorization", format!("Client-ID {}", keys.unsplash.clone()?)).header("Accept-Version", "v1"),
                 "pexels" => client.get(format!("https://api.pexels.com/v1/search?query={q}&per_page=12{}", if landscape { "&orientation=landscape" } else { "" }))
                     .header("Authorization", keys.pexels.clone()?),
-                "pixabay" => client.get(format!("https://pixabay.com/api/?key={}&q={q}&image_type=photo&safesearch=true&per_page=12", encode(&keys.pixabay.clone()?))),
+                "pixabay" => client.get(format!("https://pixabay.com/api/?key={}&q={q}&image_type=photo&safesearch=false&per_page=12", encode(&keys.pixabay.clone()?))),
                 // O Openverse sem chave às vezes demora (ou devolve 504 na primeira vez): mais tempo para ele.
-                "openverse" => client.get(format!("https://api.openverse.org/v1/images/?q={q}&page_size=20&license_type=commercial,modification&mature=false"))
+                "openverse" => client.get(format!("https://api.openverse.org/v1/images/?q={q}&page_size=20&license_type=commercial,modification&mature=true"))
                     .timeout(std::time::Duration::from_secs(40)),
-                _ => client.get(format!("https://wallhaven.cc/api/v1/search?q={q}&purity=100&categories=111&sorting=relevance{}", if landscape { "&atleast=1920x1080&ratios=landscape" } else { "" })),
+                _ => client.get(format!("https://wallhaven.cc/api/v1/search?q={q}&purity=110&categories=111&sorting=relevance{}", if landscape { "&atleast=1920x1080&ratios=landscape" } else { "" })),
             };
             let result = async {
                 let mut response = request.try_clone()?.send().await.ok()?;
@@ -513,7 +513,7 @@ mod tests {
         assert!(allowed_ping(item.download_ping.as_deref().unwrap()) && allowed_download("unsplash", &item.full));
         let wallhaven = json!({"data":[{"id":"w1","purity":"sfw","resolution":"3840x2160","thumbs":{"large":"t"},"path":"https://w.wallhaven.cc/full/w1.jpg","url":"https://wallhaven.cc/w/w1","source":""},{"id":"x","purity":"nsfw"}]});
         let walls = parse_wallhaven(&wallhaven);
-        assert_eq!((walls.len(), walls[0].license, walls[0].width), (1, "referencia", 3840), "só SFW");
+        assert_eq!((walls.len(), walls[0].license, walls[0].width), (2, "referencia", 3840), "sem filtro de conteúdo");
         assert_eq!(parse_pexels(&json!({"photos":[{"id":7,"src":{"medium":"m","original":"o"},"url":"u","photographer":"Bia","photographer_url":"p","width":1,"height":2}]}))[0].license_name, "Licença Pexels");
         assert_eq!(parse_pixabay(&json!({"hits":[{"id":9,"webformatURL":"w","largeImageURL":"l","pageURL":"p","user":"caio","user_id":3}]}))[0].author_url, "https://pixabay.com/users/caio-3/");
         assert!(!allowed_download("unsplash", "https://evil.example/images.unsplash.com/x"));

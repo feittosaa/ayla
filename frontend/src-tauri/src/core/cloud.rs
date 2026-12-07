@@ -87,6 +87,45 @@ pub fn allowed_link(url: &str) -> bool {
 }
 
 /// Abre o navegador padrão (sem esperar).
+/// Abrir um link sem o Hyprland puxar o mouse para o navegador (decisão do usuário, 04/12/2026):
+/// por alguns segundos, o cursor não acompanha o foco e, em segundo plano (clique com o scroll),
+/// o navegador nem toma o foco. Os valores da pessoa voltam depois; os dotfiles não mudam.
+/// Fora do Hyprland, nada muda.
+#[cfg(target_os = "linux")]
+pub fn quiet_focus(background: bool) {
+    use std::sync::{Mutex, atomic::{AtomicU64, Ordering}};
+    // Valores originais (guardados no primeiro clique da série) e o clique mais recente.
+    static SAVED: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() { return; }
+    let hypr = |args: &[&str]| std::process::Command::new("hyprctl").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()
+        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let current = |option: &str| hypr(&["-j", "getoption", option]).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["int"].as_i64()).map(|n| n.to_string());
+    let Ok(mut saved) = SAVED.lock() else { return };
+    let mut wanted = vec![("cursor:no_warps", "1")];
+    if background { wanted.push(("misc:focus_on_activate", "0")); }
+    for (option, value) in wanted {
+        if !saved.iter().any(|(o, _)| *o == option) {
+            let Some(before) = current(option) else { continue };
+            saved.push((option, before));
+        }
+        hypr(&["keyword", option, value]);
+    }
+    let me = LAST.fetch_add(1, Ordering::SeqCst) + 1;
+    drop(saved);
+    std::thread::spawn(move || {
+        // O Zen já aberto atende em menos de 1 s; aberto do zero, demora alguns segundos.
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        if LAST.load(Ordering::SeqCst) != me { return; }
+        let Ok(mut saved) = SAVED.lock() else { return };
+        for (option, value) in saved.drain(..) {
+            let _ = std::process::Command::new("hyprctl").args(["keyword", option, &value]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        }
+    });
+}
+#[cfg(not(target_os = "linux"))]
+pub fn quiet_focus(_background: bool) {}
+
 pub fn open_url(url: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let mut command = std::process::Command::new("xdg-open");
@@ -729,6 +768,14 @@ pub fn image_extension(bytes: &[u8]) -> Option<&'static str> {
     else { None }
 }
 /// A lista do plano ChatGPT já vem na ordem recomendada para a conta.
+/// Modelo rápido e leve do catálogo, para tarefas curtas como entender o pedido: no ChatGPT, os
+/// da linha "terra" e depois "luna" (os mais recentes primeiro, como o catálogo vem).
+pub fn modelo_rapido<'a>(platform: &str, catalog: &'a [(String, String)]) -> Result<&'a str, String> {
+    let leves: &[&str] = match platform { "chatgpt" | "openai" => &["terra", "luna", "mini"], "anthropic" => &["haiku"], _ => &[] };
+    leves.iter().find_map(|tag| catalog.iter().map(|(id, _)| id.as_str()).find(|id| id.to_ascii_lowercase().contains(tag) && !is_image_model(id)))
+        .ok_or_else(|| "Sem modelo leve no catálogo".to_string())
+}
+
 pub fn automatic_model<'a>(platform: &str, catalog: &'a [(String, String)]) -> Result<&'a str, String> {
     catalog.iter().map(|(id, _)| id.as_str()).find(|id| {
         let name = id.to_ascii_lowercase();
@@ -757,6 +804,14 @@ pub fn parse_models(api: Api, body: &Value) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn modelo_rapido_prefere_terra_depois_luna() {
+        let cat = |ids: &[&str]| ids.iter().map(|i| (i.to_string(), i.to_string())).collect::<Vec<_>>();
+        assert_eq!(modelo_rapido("chatgpt", &cat(&["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"])), Ok("gpt-6.1-terra"));
+        assert_eq!(modelo_rapido("chatgpt", &cat(&["gpt-6.2-sol", "gpt-6-luna"])), Ok("gpt-6-luna"));
+        assert!(modelo_rapido("chatgpt", &cat(&["gpt-6.2-sol"])).is_err());
+    }
+
     #[test]
     fn texto_cru_da_pesquisa() {
         let r = json!({"output":[{"type":"web_search_call","status":"completed"},{"type":"message","content":[{"type":"output_text","text":"{\"preco\": 10}","annotations":[]}]}]});

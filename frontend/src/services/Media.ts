@@ -17,3 +17,20 @@ export const openInSystem = (media: MediaRef) => native<void>('media_open', 'fil
 export const localPath = (media: MediaRef) => native<string>('media_path', 'file' in media ? { file: media.file } : { root: media.root, path: media.path });
 /** Mostra o arquivo selecionado no explorador de arquivos (só arquivos de pastas, não os guardados na Ayla). */
 export const revealInFolder = (media: { root: string; path: string }) => native<void>('media_open', { root: media.root, path: media.path, reveal: true });
+/** Copia a imagem para a área de transferência como PNG (o formato que os outros aplicativos colam). */
+export function copyImage(media: MediaRef) {
+  // A promessa vai direto no ClipboardItem: o WebKit só aceita a escrita dentro do clique.
+  const png = (async () => {
+    const blob = await (await fetch(mediaUrl(media))).blob();
+    if (blob.type === 'image/png') return blob;
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width; canvas.height = bitmap.height;
+    canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return new Promise<Blob>((done, fail) => canvas.toBlob(b => b ? done(b) : fail(new Error('Não deu para converter a imagem.')), 'image/png'));
+  })();
+  return navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+}
+/** Copia o caminho do arquivo no computador. */
+export const copyPath = async (media: MediaRef) => navigator.clipboard.writeText(await localPath(media));
