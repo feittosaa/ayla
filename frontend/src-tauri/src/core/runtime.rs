@@ -927,6 +927,19 @@ impl Runtime {
         output: &Path,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
+        self.transcribe_with(model, input, output, "auto", &[], cancel).await
+    }
+    /// Transcrição com idioma e opções do whisper.cpp escolhidos (ex.: `--prompt`, `-tp`), para
+    /// tentar leituras diferentes do mesmo áudio (música cantada, pronúncia de outra língua).
+    pub async fn transcribe_with(
+        &self,
+        model: &Model,
+        input: &Path,
+        output: &Path,
+        language: &str,
+        extra: &[String],
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
         if !model.supports(Capability::Transcription) {
             return Err("Este modelo não faz transcrição".into());
         }
@@ -937,7 +950,9 @@ impl Runtime {
             .arg(&model.path)
             .args(["-f"])
             .arg(input)
-            .args(["-l", "auto", "-nt", "-np", "-t", &threads.to_string(), "-otxt", "-of"])
+            .args(["-l", language, "-nt", "-np", "-t", &threads.to_string()])
+            .args(extra)
+            .args(["-otxt", "-of"])
             .arg(output);
         let mut child = command
             .spawn()

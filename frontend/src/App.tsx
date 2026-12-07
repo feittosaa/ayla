@@ -18,6 +18,8 @@ import Confirm from './components/Confirm';
 import Athena from './components/Athena';
 import Iris from './components/Iris';
 import Hand from './components/Hand';
+import Odin from './components/Odin';
+import { ODIN_REVERSA_EVENT } from './services/Odin';
 import AthenaSettings from './components/AthenaSettings';
 import BasesSettings from './components/BasesSettings';
 import ImageSearchSettings from './components/ImageSearchSettings';
@@ -39,7 +41,7 @@ const sections = [
 ];
 type Page = 'models' | 'capabilities' | 'settings';
 /** Espaço aberto: a conversa geral ("ayla"), um órgão ("moneta") ou as configurações. */
-type SpaceId = 'ayla' | 'settings' | 'moneta' | 'athena' | 'iris' | 'hand';
+type SpaceId = 'ayla' | 'settings' | 'moneta' | 'athena' | 'iris' | 'hand' | 'odin';
 /** "Abrir com" do gerenciador de arquivos, entregue pelo núcleo. */
 type OpenRequest = { target: 'ayla' | 'athena' | 'iris'; paths: string[] };
 let openCounter = 0;
@@ -77,7 +79,7 @@ export default function App() {
   const [draft, setDraft] = useState<Preferences | null>(null); const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [saving, setSaving] = useState(false);
   const [key, setKey] = useState(''); const [remember, setRemember] = useState(false);
   const [desktopError, setDesktopError] = useState('');
-  const organ = useOrgan(); const [organVisited, setOrganVisited] = useState(false); const [athenaVisited, setAthenaVisited] = useState(false); const [irisVisited, setIrisVisited] = useState(false); const [handVisited, setHandVisited] = useState(false); const [askOrgan, setAskOrgan] = useState(false);
+  const organ = useOrgan(); const [organVisited, setOrganVisited] = useState(false); const [athenaVisited, setAthenaVisited] = useState(false); const [irisVisited, setIrisVisited] = useState(false); const [handVisited, setHandVisited] = useState(false); const [odinVisited, setOdinVisited] = useState(false); const [odinReverso, setOdinReverso] = useState<{ caminho: string; id: number }>(); const [askOrgan, setAskOrgan] = useState(false);
   const organInstalled = Boolean(organ.status?.installed);
   useEffect(() => { if (!organInstalled) { setOrganVisited(false); setSpace(prev => prev === 'moneta' ? 'ayla' : prev); } }, [organInstalled]);
   const onQuick = useCallback(() => { setSpace('ayla'); setDesktopError(''); }, []);
@@ -133,12 +135,19 @@ export default function App() {
     if (id === 'athena') setAthenaVisited(true);
     if (id === 'iris') setIrisVisited(true);
     if (id === 'hand') setHandVisited(true);
+    if (id === 'odin') setOdinVisited(true);
   }
   // Design criado na conversa: "Abrir no editor" leva à Iris › Designs.
   useEffect(() => {
     const open = () => { setSpace('iris'); setIrisVisited(true); setNotice(''); setError(''); };
     window.addEventListener(OPEN_DESIGN_EVENT, open);
     return () => window.removeEventListener(OPEN_DESIGN_EVENT, open);
+  }, []);
+  // "Busca reversa no Odin" (clique direito numa imagem da Iris).
+  useEffect(() => {
+    const open = (e: Event) => { setOdinReverso({ caminho: (e as CustomEvent<string>).detail, id: Date.now() }); setSpace('odin'); setOdinVisited(true); setNotice(''); setError(''); };
+    window.addEventListener(ODIN_REVERSA_EVENT, open);
+    return () => window.removeEventListener(ODIN_REVERSA_EVENT, open);
   }, []);
   // "Abrir com": Ayla anexa numa conversa nova; Iris mostra a mídia; Athena abre o texto.
   const [opened, setOpened] = useState<Partial<Record<OpenRequest['target'], Incoming>>>({});
@@ -223,6 +232,8 @@ export default function App() {
       <button className="rail-item" aria-label="Iris" title="Iris · imagens, vídeos e PDFs" aria-current={space === 'iris' ? 'page' : undefined} onClick={() => openSpace('iris')}><BrandMark name="iris" size={24} /></button>
       {/* Hand: a mão da Ayla no computador (capturas, busca, organizar, programas, comandos). */}
       <button className="rail-item" aria-label="Hand" title="Hand · mexer no computador" aria-current={space === 'hand' ? 'page' : undefined} onClick={() => openSpace('hand')}><BrandMark name="hand" size={24} /></button>
+      {/* Odin: pesquisa profunda na internet e busca reversa de imagens. */}
+      <button className="rail-item" aria-label="Odin" title="Odin · pesquisa profunda e busca reversa" aria-current={space === 'odin' ? 'page' : undefined} onClick={() => openSpace('odin')}><BrandMark name="odin" size={24} /></button>
       {/* Órgãos: sempre visíveis; apagados enquanto não baixados, e o clique oferece a instalação. */}
       <div className="rail-projects">
         {organ.status && <>
@@ -252,6 +263,9 @@ export default function App() {
       </div>}
       {irisVisited && !view.quick && <div className="page" hidden={space !== 'iris'}>
         <Iris active={space === 'iris'} projectTarget={projectTarget?.target === 'iris' ? projectTarget : undefined} external={opened.iris} onOpenInAyla={path => openFiles.current({ target: 'ayla', paths: [path] })} />
+      </div>}
+      {odinVisited && !view.quick && <div className="page" hidden={space !== 'odin'}>
+        <Odin active={space === 'odin'} reverso={odinReverso} />
       </div>}
       {handVisited && !view.quick && <div className="page" hidden={space !== 'hand'}>
         <Hand active={space === 'hand'} />

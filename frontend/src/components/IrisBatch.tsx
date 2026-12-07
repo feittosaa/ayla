@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { errorText, native } from '../services/Desktop';
 import IrisUpscale, { type BatchReport, type BatchTarget } from './IrisUpscale';
-import { CloseIcon } from './Icons';
 
 /** Item escolhido na grade da Iris. */
 export type PickedItem = { key: string; name: string; kind: 'image' | 'video' | 'pdf'; source: string; file?: string; root?: string | null; path?: string };
@@ -65,13 +64,11 @@ export default function IrisBatch({ items, folders, onClear, onChanged }: {
   }
   return <>
     <div className="iris-batch-bar" role="toolbar" aria-label="Itens selecionados">
-      {empty ? <span className="iris-batch-hint">Clique nas imagens ou nas pastas da lateral para selecionar. Shift+clique pega um intervalo; Ctrl+A, tudo o que está na tela.</span>
-        : <span className="iris-batch-count">{label} {selected(items, folders)}</span>}
+      {!empty && <span className="iris-batch-count">{label} {selected(items, folders)}</span>}
       <div className="iris-batch-actions">
         <button className="ghost-button" disabled={!toUpscale.length && !folders.length} onClick={() => setDialog('upscale')}>Upscale</button>
         <button className="ghost-button" disabled={!canMove} onClick={() => setDialog('move')}>Mover</button>
         <button className="ghost-button iris-batch-danger" disabled={!canTrash} onClick={() => setDialog('trash')}>Excluir</button>
-        <button className="icon-button tip-end" data-tip="Sair da seleção (Esc)" aria-label="Sair da seleção" onClick={onClear}><CloseIcon size={16} /></button>
       </div>
     </div>
     {dialog === 'upscale' && <div className="dialog-backdrop iris-batch-upscale">
