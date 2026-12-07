@@ -88,3 +88,23 @@
 .odin-matches b { font-weight: 500; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .odin-matches small { color: var(--ayla-text-faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .odin-versions { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 8px 0 0; }
+
+/* Busca de música */
+.odin-mic.gravando { animation: odin-pulso 1.2s ease-in-out infinite; }
+@keyframes odin-pulso { 50% { opacity: .75; } }
+.odin-mic, .odin-ask .ghost-button { display: inline-flex; align-items: center; gap: 6px; }
+.odin-transcricoes { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.odin-transcricoes li { display: flex; flex-direction: column; }
+.odin-transcricoes small { color: var(--ayla-text-faint); font-size: 11px; }
+.odin-musicas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.odin-musica { display: flex; gap: 14px; padding: 12px; border: 1px solid var(--ayla-border-soft); border-radius: calc(12px * var(--ayla-round, 1)); background: var(--ayla-panel); }
+.odin-musica[data-primeira] { border-color: var(--ayla-accent); }
+.odin-musica > img, .odin-musica > .odin-noimg { flex: none; width: 72px; height: 72px; object-fit: cover; border-radius: 8px; }
+.odin-musica-corpo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.odin-musica-corpo header { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.odin-musica-corpo header b { font-size: 16px; font-weight: 600; }
+.odin-musica-corpo header span { color: var(--ayla-text-soft); font-size: 13px; }
+.odin-encaixe { margin-left: auto; color: var(--ayla-accent); font-size: 12px; font-variant-numeric: tabular-nums; }
+.odin-lembrado { margin: 0; padding: 6px 10px; border-left: 3px solid var(--ayla-accent); background: var(--ayla-hover); border-radius: 0 8px 8px 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; line-height: 1.45; }
+.odin-lembrado small { color: var(--ayla-text-faint); font-size: 11px; margin-top: 2px; }
+.odin-musica audio { height: 32px; max-width: 260px; }

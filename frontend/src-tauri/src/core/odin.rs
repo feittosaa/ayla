@@ -488,7 +488,8 @@ pub async fn buscar(client: &reqwest::Client, motor: Motor, consulta: &str, chav
     if matches!(motor, Motor::BraveApi) {
         match codigo {
             401 | 403 | 422 => return Err("bloqueou: a Brave recusou a chave".into()),
-            429 => return Err("bloqueou: a cota da chave acabou por agora".into()),
+            429 => return Err("bloqueou: limite de buscas por segundo da Brave".into()),
+            402 => return Err("bloqueou: o crédito do mês da chave da Brave acabou".into()),
             _ => {}
         }
     }

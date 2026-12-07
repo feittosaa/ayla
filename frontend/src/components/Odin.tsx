@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type Dra
 import BrandMark from './BrandMark';
 import Confirm from './Confirm';
 import Markdown from './Markdown';
-import { CopyIcon, ImageIcon, PlusIcon, SidebarIcon, TrashIcon } from './Icons';
+import { CopyIcon, ImageIcon, MusicIcon, PlusIcon, SidebarIcon, TrashIcon } from './Icons';
+import { BuscaMusica, ResultadoMusica } from './OdinMusica';
 import { errorText, native } from '../services/Desktop';
 import * as O from '../services/Odin';
 import './Odin.css';
 
-type View = { kind: 'nova' } | { kind: 'reversa' } | { kind: 'item'; id: string };
+type View = { kind: 'nova' } | { kind: 'reversa' } | { kind: 'musica' } | { kind: 'item'; id: string };
 type Ao = { pergunta: string; nivel: O.Nivel; fase: string; consultas: string[]; fontes: O.Fonte[]; motores: O.Motor[]; feitas: number; total: number; relatorio: string; extrato: string; citadas: O.Fonte[]; avisos: string[]; medidas?: O.Medidas };
 
 const SIDE = 'ayla-odin-lateral';
@@ -32,19 +33,20 @@ export default function Odin({ active, reverso }: { active: boolean; reverso?: {
 
   const termo = filtro.trim().toLowerCase();
   const itens = termo ? historico.filter(i => i.titulo.toLowerCase().includes(termo)) : historico;
-  const titulo = view.kind === 'nova' ? 'Nova pesquisa' : view.kind === 'reversa' ? 'Busca reversa de imagens' : historico.find(i => i.id === view.id)?.titulo ?? 'Pesquisa';
+  const titulo = view.kind === 'nova' ? 'Nova pesquisa' : view.kind === 'reversa' ? 'Busca reversa de imagens' : view.kind === 'musica' ? 'Busca de música' : historico.find(i => i.id === view.id)?.titulo ?? 'Pesquisa';
 
   return <div className="chat-layout odin">
     {sidebar && <aside className="sidebar organ-sidebar odin-sidebar" aria-label="Pesquisas do Odin">
       <div className="brand"><BrandMark name="odin" size={22} /><span className="brand-name">Odin</span><button className="icon-button organ-hide" data-tip="Esconder a barra lateral" aria-label="Esconder a barra lateral" onClick={() => setSidebar(false)}><SidebarIcon size={18} /></button></div>
       <button className={view.kind === 'nova' ? 'new-chat active' : 'new-chat'} onClick={() => setView({ kind: 'nova' })}><PlusIcon size={16} />Nova pesquisa</button>
       <button className={view.kind === 'reversa' ? 'new-chat odin-reverse active' : 'new-chat odin-reverse'} onClick={() => { setImagemInicial(undefined); setView({ kind: 'reversa' }); }}><ImageIcon size={16} />Busca reversa</button>
+      <button className={view.kind === 'musica' ? 'new-chat odin-reverse active' : 'new-chat odin-reverse'} onClick={() => setView({ kind: 'musica' })}><MusicIcon size={16} />Música</button>
       <input className="organ-search" type="search" value={filtro} placeholder="Buscar no histórico" aria-label="Buscar no histórico" onChange={e => setFiltro(e.target.value)} />
       <nav className="conversation-list odin-history" aria-label="Histórico">
         {itens.length === 0 && <p className="panel-muted odin-empty">{historico.length ? 'Nada com esse nome.' : 'As pesquisas e buscas reversas ficam aqui.'}</p>}
         {itens.map(i => <div key={i.id} className="odin-history-row">
           <button className="conversation-item" aria-current={view.kind === 'item' && view.id === i.id ? 'page' : undefined} onClick={() => setView({ kind: 'item', id: i.id })} title={i.titulo}>
-            {i.tipo === 'reversa' ? <ImageIcon size={14} /> : <span className="odin-dot" data-estado={i.estado} aria-hidden="true" />}
+            {i.tipo === 'reversa' ? <ImageIcon size={14} /> : i.tipo === 'musica' ? <MusicIcon size={14} /> : <span className="odin-dot" data-estado={i.estado} aria-hidden="true" />}
             <span className="odin-history-title">{i.titulo}</span><small>{quando(i.criada)}</small>
           </button>
           <Confirm className="icon-button odin-delete" ariaLabel={`Apagar ${i.titulo}`} title="Apagar do histórico" question="Apagar do histórico?" confirm="Apagar"
@@ -63,7 +65,8 @@ export default function Odin({ active, reverso }: { active: boolean; reverso?: {
         {/* As duas telas ficam montadas: uma pesquisa em andamento continua ao trocar de tela. */}
         <div hidden={view.kind !== 'nova'}><NovaPesquisa fail={setError} onPronta={id => { recarregar(); setView({ kind: 'item', id }); }} /></div>
         <div hidden={view.kind !== 'reversa'}><BuscaReversa inicial={imagemInicial} fail={setError} onPronta={recarregar} /></div>
-        {view.kind === 'item' && <Item key={view.id} id={view.id} fail={setError} onNova={() => setView({ kind: 'nova' })} />}
+        <div hidden={view.kind !== 'musica'}><BuscaMusica fail={setError} onPronta={id => { recarregar(); setView({ kind: 'item', id }); }} /></div>
+        {view.kind === 'item' && <Item key={view.id} id={view.id} fail={setError} onNova={tipo => setView({ kind: tipo === 'musica' ? 'musica' : 'nova' })} />}
       </main>
     </section>
   </div>;
@@ -165,12 +168,13 @@ function Medicoes({ medidas }: { medidas: Record<string, unknown> }) {
   </details>;
 }
 
-function Item({ id, fail, onNova }: { id: string; fail: (m: string) => void; onNova: () => void }) {
-  const [item, setItem] = useState<O.Pesquisa | O.Reversa>();
+function Item({ id, fail, onNova }: { id: string; fail: (m: string) => void; onNova: (tipo?: string) => void }) {
+  const [item, setItem] = useState<O.Pesquisa | O.Reversa | O.Musica>();
   const [aviso, setAviso] = useState('');
   const [semIa, setSemIa] = useState(false);
   useEffect(() => { O.abrir(id).then(setItem).catch(e => fail(errorText(e))); }, [id, fail]);
   if (!item) return <p className="panel-muted">Abrindo…</p>;
+  if (item.tipo === 'musica') return <ResultadoMusica item={item} fail={fail} onNova={() => onNova('musica')} />;
   if (item.tipo === 'reversa') return <div className="odin-panel"><ResultadosReversa miniatura={item.miniatura} nome={item.nome} resultados={item.resultados} esperando={[]} fail={fail} /><Medicoes medidas={item.medidas} /></div>;
   const p = item;
   async function paraAthena() {
@@ -188,7 +192,7 @@ function Item({ id, fail, onNova }: { id: string; fail: (m: string) => void; onN
         <small className="panel-muted">{O.NIVEIS.find(n => n.id === p.nivel)?.nome} · {quando(p.criada)}{p.estado === 'interrompida' ? ' · interrompida' : ''}</small>
         {p.origem && <p className="odin-origin">{p.origem}</p>}
       </div>
-      <button className="primary-action odin-new" onClick={onNova}><PlusIcon size={15} />Nova pesquisa</button>
+      <button className="primary-action odin-new" onClick={() => onNova()}><PlusIcon size={15} />Nova pesquisa</button>
     </header>
     {p.avisos?.map((a, i) => <p key={i} className="odin-warning">{a}</p>)}
     {(p.relatorio || p.extrato) && <>

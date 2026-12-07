@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 // ---------------------------------------------------------------------------------------------
 // Histórico
 
-fn banco(state: &Core) -> Result<rusqlite::Connection, String> {
+pub(super) fn banco(state: &Core) -> Result<rusqlite::Connection, String> {
     let dir = state.root.join("odin");
     fs::create_dir_all(&dir).map_err(|_| "Não foi possível abrir os dados do Odin")?;
     let db = rusqlite::Connection::open(dir.join("odin.db")).map_err(|_| "Não foi possível abrir o histórico do Odin")?;
@@ -26,20 +26,20 @@ fn banco(state: &Core) -> Result<rusqlite::Connection, String> {
     Ok(db)
 }
 
-fn guardar(state: &Core, item: &Value) -> Result<(), String> {
+pub(super) fn guardar(state: &Core, item: &Value) -> Result<(), String> {
     banco(state)?.execute("INSERT OR REPLACE INTO itens(id,tipo,titulo,criada,estado,dados) VALUES(?1,?2,?3,?4,?5,?6)", rusqlite::params![
         item["id"].as_str().unwrap_or_default(), item["tipo"].as_str().unwrap_or_default(), item["titulo"].as_str().unwrap_or_default(),
         item["criada"].as_i64().unwrap_or_default(), item["estado"].as_str().unwrap_or_default(), item.to_string()]).map_err(|_| "Não foi possível guardar no histórico")?;
     Ok(())
 }
 
-fn novo_id(prefixo: &str) -> String {
+pub(super) fn novo_id(prefixo: &str) -> String {
     let mut b = [0u8; 6];
     let _ = getrandom::fill(&mut b);
     format!("{prefixo}-{}-{}", store::now(), b.iter().map(|x| format!("{x:02x}")).collect::<String>())
 }
 
-fn titulo_de(texto: &str) -> String {
+pub(super) fn titulo_de(texto: &str) -> String {
     let t = texto.split_whitespace().collect::<Vec<_>>().join(" ");
     if t.chars().count() > 90 { format!("{}…", t.chars().take(90).collect::<String>()) } else { t }
 }
@@ -338,7 +338,8 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
     // 2. Rodadas de busca e leitura.
     let prazo = Instant::now() + nivel.prazo();
     let fora: Mapa<Motor, AtomicU8> = Motor::WEB.iter().chain(Motor::APIS.iter()).chain(Motor::COM_CHAVE.iter()).map(|m| (*m, AtomicU8::new(0))).collect();
-    let chave = state.vault_get(Motor::CHAVE_BRAVE);
+    // Testes automáticos não gastam o crédito da chave da Brave da pessoa.
+    let chave = state.vault_get(Motor::CHAVE_BRAVE).filter(|_| std::env::var("AYLA_SEM_BRAVE").is_err());
     // O pedido para as buscas seguintes: com os erros de digitação corrigidos, quando houver.
     let mut pedido_busca = pergunta.to_string();
     let por_site = std::sync::Mutex::new(Mapa::new());

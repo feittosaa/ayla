@@ -6,6 +6,7 @@ pub mod design_doc;
 pub mod feriados;
 pub mod project_sources;
 pub mod odin;
+pub mod musica;
 use super::{
     cloud::{self, Api, Login, Secret},
     files::{self, Kind},

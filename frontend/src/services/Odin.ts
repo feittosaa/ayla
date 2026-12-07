@@ -1,6 +1,6 @@
 import { Channel } from '@tauri-apps/api/core';
 import { native } from './Desktop';
-import type { Conferida, Fonte, Medidas, Motor, EstadoFonte, Nivel, Pesquisa, Resultado, Resumo, Reversa } from './OdinTexto';
+import type { Conferida, EventoMusica, Fonte, Medidas, Motor, EstadoFonte, Musica, Nivel, Pesquisa, Resultado, Resumo, Reversa } from './OdinTexto';
 
 export * from './OdinTexto';
 
@@ -18,7 +18,7 @@ export type EventoPesquisa =
   | { type: 'extrato'; texto: string; fontes: Fonte[] };
 
 export const lista = () => native<Resumo[]>('odin_lista');
-export const abrir = (id: string) => native<Pesquisa | Reversa>('odin_abrir', { id });
+export const abrir = (id: string) => native<Pesquisa | Reversa | Musica>('odin_abrir', { id });
 export const apagar = (id: string) => native<void>('odin_apagar', { id });
 export const cancelar = (requestId: string) => native<void>('cancel_job', { requestId });
 
@@ -40,3 +40,10 @@ export const ODIN_REVERSA_EVENT = 'ayla-odin-reversa';
 export function buscaReversa(caminho: string) {
   window.dispatchEvent(new CustomEvent(ODIN_REVERSA_EVENT, { detail: caminho }));
 }
+
+/** Busca de música por trecho da letra, gravação (WAV em base64) ou arquivo de áudio. */
+export function musica(requestId: string, arg: { texto?: string; audio?: string; arquivo?: string }, onEvent: (e: EventoMusica) => void) {
+  const events = new Channel<EventoMusica>(); events.onmessage = onEvent;
+  return native<Musica>('odin_musica', { requestId, texto: arg.texto ?? null, audio: arg.audio ?? null, arquivo: arg.arquivo ?? null, events });
+}
+export const escolherAudio = () => native<string | null>('odin_escolher_audio');

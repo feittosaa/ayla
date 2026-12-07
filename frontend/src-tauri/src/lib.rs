@@ -434,6 +434,8 @@ pub fn run() {
             core::services::media_open,
             core::services::media_path,
             core::services::extensoes::extras_call,
+            core::services::musica::odin_musica,
+            core::services::musica::odin_escolher_audio,
             core::services::odin::odin_lista,
             core::services::odin::odin_abrir,
             core::services::odin::odin_apagar,

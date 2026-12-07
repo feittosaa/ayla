@@ -18,7 +18,23 @@ export type Pesquisa = {
 export type ItemReverso = { titulo: string; url: string; miniatura?: string | null; semelhanca?: number | null; detalhe: string };
 export type Resultado = { site: string; nome: string; estado: 'ok' | 'vazio' | 'abrir' | 'bloqueado' | 'erro'; mensagem: string; abrir?: string | null; itens: ItemReverso[]; ms: number };
 export type Reversa = { id: string; tipo: 'reversa'; titulo: string; criada: number; estado: string; nome: string; miniatura: string; resultados: Resultado[]; medidas: Record<string, number> };
-export type Resumo = { id: string; tipo: 'pesquisa' | 'reversa'; titulo: string; criada: number; estado: string };
+export type Resumo = { id: string; tipo: 'pesquisa' | 'reversa' | 'musica'; titulo: string; criada: number; estado: string };
+/** Busca de música. */
+export type Lembrado = { linhas: string[]; frase: string; pontos: number };
+export type Video = { id: string; titulo: string; canal: string; duracao: string; visualizacoes: number };
+export type Deezer = { previa?: string | null; capa?: string | null; link?: string | null; popularidade: number; artista: string };
+export type Achada = { titulo: string; artista: string; pontos: number; fontes: string[]; lembrados: Lembrado[]; genius?: string | null; capa?: string | null; ano?: string | null;
+  shazam?: string | null; youtube?: Video | null; deezer?: Deezer | null; letra: boolean; versoes: string[] };
+export type Transcricao = { leitura: string; texto: string; ms: number };
+export type Reconhecida = { titulo: string; artista: string; url: string; capa?: string | null; letra: string[]; album?: string | null; ano?: string | null; deslocamento_s?: number | null };
+export type Musica = { id: string; tipo: 'musica'; titulo: string; criada: number; estado: string; pergunta: string | null; audio: boolean; arquivo: string | null; duracao_s: number;
+  shazam: Reconhecida | null; transcricoes: Transcricao[]; resultados: Achada[]; consultas: string[]; avisos: string[]; medidas: Record<string, unknown> };
+export type EventoMusica =
+  | { type: 'fase'; texto: string }
+  | { type: 'consultas'; lista: string[] }
+  | { type: 'motores'; lista: Motor[] }
+  | { type: 'transcricao'; transcricao: Transcricao }
+  | { type: 'shazam'; musica: Reconhecida };
 export type Conferida = { previa: string; largura: number; altura: number; kb: number; conferida: { rosto?: boolean; documento?: boolean } | null; sites: { id: string; nome: string }[] };
 
 /** Números das fontes no relatório (`[3]`) viram links para a página citada. */
