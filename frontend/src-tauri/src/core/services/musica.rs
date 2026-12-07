@@ -198,6 +198,7 @@ pub async fn por_frases(client: &reqwest::Client, chave: Option<&str>, frases: &
     achadas.retain(|a| boas < 3 || a.pontos >= 55);
     if achadas.iter().all(|a| a.pontos < 60) { achadas.truncate(3); }
     achadas.truncate(8);
+    for a in &mut achadas { a.titulo = m::titulo_limpo(&a.titulo); }
 
     // Para ouvir: vídeo no YouTube e prévia no Deezer das primeiras.
     let _ = events.send(json!({"type":"fase","texto":"Procurando onde ouvir…"}));

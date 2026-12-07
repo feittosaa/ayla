@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { MicIcon, MusicIcon, StopIcon } from './Icons';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { MicIcon, MusicIcon, PauseIcon, PlayIcon, StopIcon } from './Icons';
 import { errorText, native } from '../services/Desktop';
 import { recordWav, type Recording } from '../services/Audio';
 import * as O from '../services/Odin';
@@ -107,7 +107,6 @@ function Cartao({ r, primeira, fail }: { r: O.Achada; primeira: boolean; fail: (
     <div className="odin-musica-corpo">
       <header>
         <b>{r.titulo}</b><span>{r.artista}{r.ano ? ` · ${r.ano}` : ''}</span>
-        <small className="odin-encaixe" title="Quanto o que você lembrou encaixa na letra">{r.shazam ? 'Shazam' : `${r.pontos}%`}</small>
       </header>
       {r.lembrados.slice(0, 2).map((l, i) => <blockquote key={i} className="odin-lembrado">
         {l.linhas.map((x, j) => <span key={j}>{x}</span>)}
@@ -119,8 +118,33 @@ function Cartao({ r, primeira, fail }: { r: O.Achada; primeira: boolean; fail: (
         {r.genius && <button className="ghost-button" onClick={() => abrirWeb(r.genius!, fail)}>Letra</button>}
         {r.shazam && <button className="ghost-button" onClick={() => abrirWeb(r.shazam!, fail)}>Shazam</button>}
         {r.deezer?.link && <button className="ghost-button" onClick={() => abrirWeb(r.deezer!.link!, fail)}>Deezer</button>}
-        {r.deezer?.previa && <audio controls preload="none" src={r.deezer.previa} aria-label={`Prévia de ${r.titulo}`} />}
       </div>
     </div>
+    <div className="odin-musica-lado">
+      <small className="odin-encaixe" title="Quanto o que você lembrou encaixa na letra">{r.shazam ? 'Shazam' : `${r.pontos}%`}</small>
+      {r.deezer?.previa && <Previa src={r.deezer.previa} titulo={r.titulo} />}
+    </div>
   </li>;
+}
+
+/** Prévia de 30 s: o mesmo botão em todos os cartões, à direita; tocar uma pausa as outras. */
+function Previa({ src, titulo }: { src: string; titulo: string }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [tocando, setTocando] = useState(false);
+  const [pos, setPos] = useState(0);
+  const [dur, setDur] = useState(30);
+  function alternar() {
+    const a = audio.current; if (!a) return;
+    if (a.paused) { document.querySelectorAll<HTMLAudioElement>('.odin-previa audio').forEach(o => { if (o !== a) o.pause(); }); void a.play(); }
+    else a.pause();
+  }
+  const fracao = dur ? Math.min(1, pos / dur) : 0;
+  return <div className="odin-previa">
+    <audio ref={audio} src={src} preload="none" onPlay={() => setTocando(true)} onPause={() => setTocando(false)} onEnded={() => { setTocando(false); setPos(0); }}
+      onTimeUpdate={e => setPos(e.currentTarget.currentTime)} onLoadedMetadata={e => Number.isFinite(e.currentTarget.duration) && setDur(e.currentTarget.duration)} />
+    <button className="odin-play" style={{ '--odin-prog': `${fracao * 360}deg` } as CSSProperties} aria-label={tocando ? `Pausar a prévia de ${titulo}` : `Tocar a prévia de ${titulo}`} aria-pressed={tocando} onClick={alternar}>
+      {tocando ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
+    </button>
+    <small>{pos > 0 ? tempo(pos) : 'Prévia'}</small>
+  </div>;
 }

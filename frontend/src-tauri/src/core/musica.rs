@@ -79,6 +79,26 @@ pub fn sem_marcas(titulo: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(|c: char| c == '"' || c == '\'' || c == '“' || c == '”').to_string()
 }
 
+/// O título para mostrar: sem as marcas de vídeo ("(Official Music Video)", "[4K UPGRADE]",
+/// "(Lyrics)"), mas com os parênteses que fazem parte do nome ("(I Can't Get No) Satisfaction").
+pub fn titulo_limpo(titulo: &str) -> String {
+    // Palavras inteiras, ou começos de palavra para as que mudam de forma (legendado, tradução).
+    const PALAVRAS: &[&str] = &["official", "oficial", "video", "videoclipe", "clipe", "clip", "lyric", "lyrics", "letra", "audio", "visualizer", "4k", "hd", "hq", "upgrade", "live", "vivo", "mv", "explicit", "version"];
+    const COMECOS: &[&str] = &["legendad", "tradu", "karaok", "remaster"];
+    let marca = |dentro: &str| fold(dentro).split_whitespace().any(|w| PALAVRAS.contains(&w) || COMECOS.iter().any(|c| w.starts_with(c)));
+    let mut t = titulo.to_string();
+    for (abre, fecha) in [('(', ')'), ('[', ']')] {
+        let mut de = 0;
+        while let Some(i) = t[de..].find(abre).map(|i| i + de) {
+            let Some(j) = t[i..].find(fecha).map(|j| j + i) else { break };
+            if marca(&t[i + 1..j]) { t.replace_range(i..=j, " "); de = i; } else { de = j + 1; }
+        }
+    }
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = t.trim_end_matches([' ', '-', '|']).to_string();
+    if t.is_empty() { titulo.trim().to_string() } else { t }
+}
+
 pub fn artista_base(artista: &str) -> String {
     let f = fold(artista);
     let f = f.split(" feat ").next().unwrap_or(&f).split(" ft ").next().unwrap_or(&f).split(" & ").next().unwrap_or(&f).split(" e ").next().unwrap_or(&f);
@@ -692,6 +712,18 @@ pub fn musica_de_pagina_de_letra(titulo: &str, url: &str) -> Option<(String, Str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn titulo_limpo_tira_marcas_de_video_e_guarda_o_nome() {
+        use super::titulo_limpo;
+        assert_eq!(titulo_limpo("From The Inside (Official Music Video) [4K UPGRADE]"), "From The Inside");
+        assert_eq!(titulo_limpo("(I Can't Get No) Satisfaction"), "(I Can't Get No) Satisfaction");
+        assert_eq!(titulo_limpo("Stayin' Alive (Remastered 2007)"), "Stayin' Alive");
+        assert_eq!(titulo_limpo("Garota de Ipanema (Ao Vivo)"), "Garota de Ipanema");
+        assert_eq!(titulo_limpo("Pais e Filhos (Legendado)"), "Pais e Filhos");
+        assert_eq!(titulo_limpo("Hello (feat. Someone)"), "Hello (feat. Someone)");
+        assert_eq!(titulo_limpo("(Official Video)"), "(Official Video)");
+    }
+
     use super::*;
 
     fn som(t: &str) -> String { String::from_utf8(fonetica(&palavras(t)).0).unwrap() }
@@ -801,5 +833,3 @@ mod tests {
 
     impl Letra { fn new_teste(t: &str) -> Self { Letra::nova(t) } }
 }
-
-

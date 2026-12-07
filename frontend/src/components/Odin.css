@@ -10,7 +10,6 @@
 .odin-panel { display: flex; flex-direction: column; gap: 12px; max-width: 920px; margin: 0 auto; }
 .odin-sidebar { overflow-y: auto; }
 .odin-sidebar .new-chat { display: flex; align-items: center; gap: 8px; }
-.odin-sidebar .odin-reverse { margin-top: 4px; }
 .odin-history { display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; }
 .odin-history-row { position: relative; display: flex; align-items: center; }
 .odin-history-row .conversation-item { flex: 1; min-width: 0; display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 8px; align-items: center; text-align: left; padding-right: 30px; }
@@ -28,7 +27,9 @@
 .odin-empty, .odin-privacy { padding: 8px 14px; font-size: 12px; }
 .odin-privacy { margin-top: auto; }
 
-.odin-ask { padding-top: 8vh; }
+.odin-modes { max-width: 920px; margin: 0 auto 18px; }
+.odin-modes span { gap: 8px; }
+.odin-ask { padding-top: 4vh; }
 .odin-question { width: 100%; resize: vertical; min-height: 96px; padding: 12px 14px; font: inherit; font-size: 15px; line-height: 1.45; border-radius: calc(12px * var(--ayla-round, 1)); border: 1px solid var(--ayla-border); background: var(--ayla-panel); color: var(--ayla-text); }
 .odin-question:focus { outline: none; border-color: var(--ayla-accent); box-shadow: 0 0 0 3px var(--ayla-accent-ring, transparent); }
 .odin-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -104,7 +105,12 @@
 .odin-musica-corpo header { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .odin-musica-corpo header b { font-size: 16px; font-weight: 600; }
 .odin-musica-corpo header span { color: var(--ayla-text-soft); font-size: 13px; }
-.odin-encaixe { margin-left: auto; color: var(--ayla-accent); font-size: 12px; font-variant-numeric: tabular-nums; }
+.odin-musica-lado { flex: none; width: 64px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 8px; }
+.odin-previa { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.odin-previa small { color: var(--ayla-text-faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.app-shell .odin-play { width: 44px; height: 44px; min-height: 0; padding: 0; border: none; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: var(--ayla-text); background: radial-gradient(circle, var(--ayla-hover) 62%, transparent 63%), conic-gradient(var(--ayla-accent) var(--odin-prog, 0deg), var(--ayla-border) 0); }
+.app-shell .odin-play:hover { color: var(--ayla-accent); }
+.app-shell .odin-play:focus-visible { outline: 2px solid var(--ayla-accent); outline-offset: 2px; }
+.odin-encaixe { color: var(--ayla-accent); font-size: 12px; font-variant-numeric: tabular-nums; }
 .odin-lembrado { margin: 0; padding: 6px 10px; border-left: 3px solid var(--ayla-accent); background: var(--ayla-hover); border-radius: 0 8px 8px 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; line-height: 1.45; }
 .odin-lembrado small { color: var(--ayla-text-faint); font-size: 11px; margin-top: 2px; }
-.odin-musica audio { height: 32px; max-width: 260px; }

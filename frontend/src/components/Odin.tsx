@@ -1,14 +1,20 @@
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import BrandMark from './BrandMark';
 import Confirm from './Confirm';
 import Markdown from './Markdown';
-import { CopyIcon, ImageIcon, MusicIcon, PlusIcon, SidebarIcon, TrashIcon } from './Icons';
+import { CopyIcon, ImageIcon, MusicIcon, PlusIcon, SearchIcon, SidebarIcon, TrashIcon } from './Icons';
 import { BuscaMusica, ResultadoMusica } from './OdinMusica';
 import { errorText, native } from '../services/Desktop';
 import * as O from '../services/Odin';
 import './Odin.css';
 
-type View = { kind: 'nova' } | { kind: 'reversa' } | { kind: 'musica' } | { kind: 'item'; id: string };
+type Modo = 'nova' | 'reversa' | 'musica';
+type View = { kind: Modo } | { kind: 'item'; id: string };
+const MODOS: { id: Modo; nome: string; icone: ReactNode }[] = [
+  { id: 'nova', nome: 'Pesquisa', icone: <SearchIcon size={15} /> },
+  { id: 'reversa', nome: 'Imagem', icone: <ImageIcon size={15} /> },
+  { id: 'musica', nome: 'Música', icone: <MusicIcon size={15} /> },
+];
 type Ao = { pergunta: string; nivel: O.Nivel; fase: string; consultas: string[]; fontes: O.Fonte[]; motores: O.Motor[]; feitas: number; total: number; relatorio: string; extrato: string; citadas: O.Fonte[]; avisos: string[]; medidas?: O.Medidas };
 
 const SIDE = 'ayla-odin-lateral';
@@ -31,16 +37,19 @@ export default function Odin({ active, reverso }: { active: boolean; reverso?: {
   const [vistoReverso, setVistoReverso] = useState<number>();
   if (reverso && reverso.id !== vistoReverso) { setVistoReverso(reverso.id); setImagemInicial(reverso); setView({ kind: 'reversa' }); }
 
+  // "Nova pesquisa" volta ao último tipo usado (pesquisa, imagem ou música).
+  const [ultimoModo, setUltimoModo] = useState<Modo>('nova');
+  if (view.kind !== 'item' && view.kind !== ultimoModo) setUltimoModo(view.kind);
+
+  const aberto = view.kind === 'item' ? view.id : undefined;
   const termo = filtro.trim().toLowerCase();
   const itens = termo ? historico.filter(i => i.titulo.toLowerCase().includes(termo)) : historico;
-  const titulo = view.kind === 'nova' ? 'Nova pesquisa' : view.kind === 'reversa' ? 'Busca reversa de imagens' : view.kind === 'musica' ? 'Busca de música' : historico.find(i => i.id === view.id)?.titulo ?? 'Pesquisa';
+  const titulo = view.kind === 'nova' ? 'Nova pesquisa' : view.kind === 'reversa' ? 'Busca reversa de imagens' : view.kind === 'musica' ? 'Busca de música' : historico.find(i => i.id === aberto)?.titulo ?? 'Pesquisa';
 
   return <div className="chat-layout odin">
     {sidebar && <aside className="sidebar organ-sidebar odin-sidebar" aria-label="Pesquisas do Odin">
       <div className="brand"><BrandMark name="odin" size={22} /><span className="brand-name">Odin</span><button className="icon-button organ-hide" data-tip="Esconder a barra lateral" aria-label="Esconder a barra lateral" onClick={() => setSidebar(false)}><SidebarIcon size={18} /></button></div>
-      <button className={view.kind === 'nova' ? 'new-chat active' : 'new-chat'} onClick={() => setView({ kind: 'nova' })}><PlusIcon size={16} />Nova pesquisa</button>
-      <button className={view.kind === 'reversa' ? 'new-chat odin-reverse active' : 'new-chat odin-reverse'} onClick={() => { setImagemInicial(undefined); setView({ kind: 'reversa' }); }}><ImageIcon size={16} />Busca reversa</button>
-      <button className={view.kind === 'musica' ? 'new-chat odin-reverse active' : 'new-chat odin-reverse'} onClick={() => setView({ kind: 'musica' })}><MusicIcon size={16} />Música</button>
+      <button className={view.kind !== 'item' ? 'new-chat active' : 'new-chat'} onClick={() => setView({ kind: ultimoModo })}><PlusIcon size={16} />Nova pesquisa</button>
       <input className="organ-search" type="search" value={filtro} placeholder="Buscar no histórico" aria-label="Buscar no histórico" onChange={e => setFiltro(e.target.value)} />
       <nav className="conversation-list odin-history" aria-label="Histórico">
         {itens.length === 0 && <p className="panel-muted odin-empty">{historico.length ? 'Nada com esse nome.' : 'As pesquisas e buscas reversas ficam aqui.'}</p>}
@@ -62,7 +71,10 @@ export default function Odin({ active, reverso }: { active: boolean; reverso?: {
       </header>
       {error && <p role="alert" className="app-error">{error} <button className="link-button" onClick={() => setError('')}>Fechar</button></p>}
       <main className="odin-content">
-        {/* As duas telas ficam montadas: uma pesquisa em andamento continua ao trocar de tela. */}
+        {view.kind !== 'item' && <div className="segmented three odin-modes" role="radiogroup" aria-label="Tipo de busca">
+          {MODOS.map(m => <label key={m.id}><input type="radio" name="odin-modo" checked={view.kind === m.id} onChange={() => { if (m.id === 'reversa') setImagemInicial(undefined); setView({ kind: m.id }); }} /><span>{m.icone}{m.nome}</span></label>)}
+        </div>}
+        {/* As telas ficam montadas: uma pesquisa em andamento continua ao trocar de tela. */}
         <div hidden={view.kind !== 'nova'}><NovaPesquisa fail={setError} onPronta={id => { recarregar(); setView({ kind: 'item', id }); }} /></div>
         <div hidden={view.kind !== 'reversa'}><BuscaReversa inicial={imagemInicial} fail={setError} onPronta={recarregar} /></div>
         <div hidden={view.kind !== 'musica'}><BuscaMusica fail={setError} onPronta={id => { recarregar(); setView({ kind: 'item', id }); }} /></div>
