@@ -17,7 +17,7 @@ export type Preferences = {
   calendar?: { feriados: boolean; uf: string; cidade: string };
   response_source: '' | 'local' | 'auto' | 'cloud';
   hidden_sources?: string[];
-  appearance: { mode: 'escuro' | 'claro' | 'sistema'; accent: string; dark_background: string; light_background: string; roundness: number; opacity: number; icon_ayla: number; icon_athena: number };
+  appearance: { mode: 'escuro' | 'claro' | 'sistema'; accent: string; dark_background: string; light_background: string; roundness: number; opacity: number; icon_ayla: number; icon_athena: number; icon_odin: number };
 };
 export type Model = { id: string; name: string; capability: Capability; capabilities?: Capability[]; companion: string | null; bytes: number; sha256: string; catalog?: string | null };
 export type CatalogEntry = { id: string; name: string; summary: string; capabilities: Capability[]; download_bytes: number; memory_bytes: number; installed: boolean; fits: boolean; gpu_bytes?: number; gpu_only?: boolean };

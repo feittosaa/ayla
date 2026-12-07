@@ -1,0 +1,737 @@
+//! Comandos do Odin: pesquisa profunda e busca reversa de imagens, com histórico próprio
+//! (`odin/odin.db` nos dados da Ayla). A rede e a leitura das páginas ficam em `core::odin`; aqui
+//! ficam o plano das consultas, as rodadas, o relatório e as medições.
+//!
+//! Privacidade (decisões do usuário, 06/12/2026): as consultas vão aos buscadores, porque pesquisar
+//! é o pedido; a nuvem recebe o pedido anonimizado neste computador e os trechos públicos das
+//! páginas; assunto sensível fica com o modelo local. A busca reversa só envia a imagem depois do
+//! cartão de confirmação.
+use super::*;
+use crate::core::odin::{self as o, Achado, Fonte, Leitura, Motor, Nivel, Pagina};
+use crate::core::odin_reversa::{self as rev, Site};
+use futures_util::StreamExt;
+use std::collections::{HashMap as Mapa, HashSet};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+
+// ---------------------------------------------------------------------------------------------
+// Histórico
+
+fn banco(state: &Core) -> Result<rusqlite::Connection, String> {
+    let dir = state.root.join("odin");
+    fs::create_dir_all(&dir).map_err(|_| "Não foi possível abrir os dados do Odin")?;
+    let db = rusqlite::Connection::open(dir.join("odin.db")).map_err(|_| "Não foi possível abrir o histórico do Odin")?;
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;
+        CREATE TABLE IF NOT EXISTS itens(id TEXT PRIMARY KEY, tipo TEXT NOT NULL, titulo TEXT NOT NULL, criada INTEGER NOT NULL, estado TEXT NOT NULL, dados TEXT NOT NULL);")
+        .map_err(|_| "Não foi possível preparar o histórico do Odin")?;
+    Ok(db)
+}
+
+fn guardar(state: &Core, item: &Value) -> Result<(), String> {
+    banco(state)?.execute("INSERT OR REPLACE INTO itens(id,tipo,titulo,criada,estado,dados) VALUES(?1,?2,?3,?4,?5,?6)", rusqlite::params![
+        item["id"].as_str().unwrap_or_default(), item["tipo"].as_str().unwrap_or_default(), item["titulo"].as_str().unwrap_or_default(),
+        item["criada"].as_i64().unwrap_or_default(), item["estado"].as_str().unwrap_or_default(), item.to_string()]).map_err(|_| "Não foi possível guardar no histórico")?;
+    Ok(())
+}
+
+fn novo_id(prefixo: &str) -> String {
+    let mut b = [0u8; 6];
+    let _ = getrandom::fill(&mut b);
+    format!("{prefixo}-{}-{}", store::now(), b.iter().map(|x| format!("{x:02x}")).collect::<String>())
+}
+
+fn titulo_de(texto: &str) -> String {
+    let t = texto.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.chars().count() > 90 { format!("{}…", t.chars().take(90).collect::<String>()) } else { t }
+}
+
+/// Pesquisas e buscas reversas, da mais nova para a mais antiga.
+#[tauri::command]
+pub fn odin_lista(state: tauri::State<'_, Core>) -> Result<Vec<Value>, String> {
+    let db = banco(&state)?;
+    let mut q = db.prepare("SELECT id,tipo,titulo,criada,estado FROM itens ORDER BY criada DESC LIMIT 500").map_err(|_| "Histórico ilegível")?;
+    let lista = q.query_map([], |r| Ok(json!({"id":r.get::<_, String>(0)?,"tipo":r.get::<_, String>(1)?,"titulo":r.get::<_, String>(2)?,"criada":r.get::<_, i64>(3)?,"estado":r.get::<_, String>(4)?})))
+        .map_err(|_| "Histórico ilegível")?.filter_map(Result::ok).collect();
+    Ok(lista)
+}
+
+#[tauri::command]
+pub fn odin_abrir(state: tauri::State<'_, Core>, id: String) -> Result<Value, String> {
+    let dados: String = banco(&state)?.query_row("SELECT dados FROM itens WHERE id=?1", [&id], |r| r.get(0)).map_err(|_| "Item não encontrado")?;
+    serde_json::from_str(&dados).map_err(|_| "Item ilegível".into())
+}
+
+/// Apaga um item do histórico (a confirmação em dois passos fica na tela) e a cópia da imagem.
+#[tauri::command]
+pub fn odin_apagar(state: tauri::State<'_, Core>, id: String) -> Result<(), String> {
+    if id.contains(['/', '\\', '.']) { return Err("Item inválido".into()); }
+    banco(&state)?.execute("DELETE FROM itens WHERE id=?1", [&id]).map_err(|_| "Não foi possível apagar")?;
+    let _ = fs::remove_file(state.root.join("odin").join("imagens").join(format!("{id}.jpg")));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pesquisa profunda
+
+struct Nuvem { api: Api, base: String, secret: Secret, plataforma: String, rapido: String, escritor: String }
+
+/// Nuvem para o Odin: só fora do modo 100% local e com uma conta conectada.
+async fn nuvem(state: &Core, prefs: &Preferences) -> Option<Nuvem> {
+    if prefs.usage_mode == UsageMode::LocalOnly { return None; }
+    let plataforma = prefs.cloud_platform()?.to_string();
+    let (api, base, secret, rapido) = state.nuvem_do_entendimento(prefs).await?;
+    // Relatório e pesquisa da nuvem num modelo leve (terra, depois luna), para não gastar a cota
+    // com o modelo principal (decisão do usuário, 07/12/2026).
+    let escritor = rapido.clone();
+    Some(Nuvem { api, base, secret, plataforma, rapido, escritor })
+}
+
+fn modelo_local(state: &Core, prefs: &Preferences) -> Option<Model> {
+    state.models().ok().and_then(|m| models::choose(&m, Capability::Text, state.budget(prefs), prefs.context_tokens, None).ok())
+}
+
+const PLANO: &str = "Você é o Odin, o pesquisador da Ayla. Transforme o pedido em consultas para buscadores da web (DuckDuckGo, Bing). \
+Cubra ângulos diferentes: definição, comparações, opiniões de usuários, dados oficiais, problemas conhecidos, novidades. \
+Escreva em português e também em inglês quando o assunto tiver mais material em inglês. Use operadores quando ajudarem \
+(site:reddit.com para opiniões, site:github.com para código, filetype:pdf para documentos, aspas para nomes exatos). \
+Consultas curtas (2 a 8 palavras), sem repetir a mesma ideia. Marcadores entre colchetes, como [PESSOA_1], são dados trocados: deixe-os como estão. \
+Responda só o JSON {\"consultas\": [\"...\"]}.";
+
+fn esquema_plano() -> Value {
+    json!({"type":"object","properties":{"consultas":{"type":"array","items":{"type":"string"}}},"required":["consultas"]})
+}
+
+fn ler_plano(raw: &str, quantas: usize) -> Vec<String> {
+    let inicio = raw.find('{').unwrap_or(0);
+    let fim = raw.rfind('}').map_or(raw.len(), |f| f + 1);
+    let v: Value = serde_json::from_str(raw.get(inicio..fim).unwrap_or_default()).unwrap_or_default();
+    let mut vistos = HashSet::new();
+    v["consultas"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|c| c.chars().count() >= 2 && c.chars().count() <= 160)
+        .filter(|c| vistos.insert(bases_fold(c))).take(quantas).collect()
+}
+
+fn bases_fold(c: &str) -> String { crate::core::bases::fold(c) }
+
+/// Consultas pela nuvem (pedido anonimizado), senão pelo modelo local, senão variações simples.
+#[allow(clippy::too_many_arguments)]
+async fn planejar(state: &Core, prefs: &Preferences, nuvem: Option<&Nuvem>, anonimo: Option<&crate::core::anonimizar::Preparado>, local: Option<&Model>,
+    pedido: &str, ja_lidas: &[String], quantas: usize, token: &CancellationToken) -> (Vec<String>, &'static str) {
+    let contexto = if ja_lidas.is_empty() { format!("Gere {quantas} consultas.") } else {
+        format!("Já li estas páginas:\n- {}\n\nGere {quantas} consultas NOVAS para o que ainda falta saber (detalhes, dados, outras visões), sem repetir o que essas páginas já cobrem.", ja_lidas.join("\n- "))
+    };
+    if let (Some(n), Some(a)) = (nuvem, anonimo.filter(|a| !a.sensivel)) {
+        if let Ok(pedido_nuvem) = cloud::chat_request(n.api, &n.base, &n.secret, &n.rapido, None, PLANO, &[], &format!("Pedido: {}\n\n{contexto}", a.mensagem)) {
+            if let Ok(raw) = cloud::stream(pedido_nuvem, n.api, token, |_| {}).await {
+                let lista: Vec<String> = ler_plano(&raw, quantas).into_iter().map(|c| a.anonimo.restaurar(&c)).collect();
+                if !lista.is_empty() { return (lista, "nuvem"); }
+            }
+        }
+    }
+    if let Some(m) = local {
+        if let Ok(_gate) = state.take_gate(token, || {}).await {
+            let mensagens = vec![json!({"role":"system","content":PLANO}), json!({"role":"user","content":format!("Pedido: {pedido}\n\n{contexto}")})];
+            if let Ok(raw) = state.runtime.complete_json_sized(m, prefs, mensagens, esquema_plano(), 500, 0.3, token).await {
+                let lista = ler_plano(&raw, quantas);
+                if !lista.is_empty() { return (lista, "local"); }
+            }
+        }
+    }
+    // Sem IA: a primeira rodada sai por regras; as seguintes, pelo que já foi lido (em `pesquisar`).
+    if !ja_lidas.is_empty() { return (Vec::new(), "nenhum"); }
+    (o::consultas_por_regras(pedido, quantas), "regras")
+}
+
+/// Contadores das medições, atualizados pelas tarefas em paralelo.
+#[derive(Default)]
+struct Contas { bytes: AtomicU64, lidas: AtomicUsize, bloqueadas: AtomicUsize, falhas: AtomicUsize, ram_pico: AtomicU64, primeira_fonte: AtomicU64 }
+
+/// Os buscadores de uma rodada, ao mesmo tempo: os da web em todas as consultas, os por API nas
+/// duas primeiras. Um buscador que bloqueia duas vezes sai da pesquisa.
+/// Com a chave da Brave, a API dela entra em todas as consultas. Devolve também as correções de
+/// digitação que os buscadores sugeriram.
+async fn buscar_todas(client: &reqwest::Client, consultas: &[String], fora: &Mapa<Motor, AtomicU8>, chave: Option<&str>, events: &Channel<Value>, token: &CancellationToken) -> (Vec<Achado>, Vec<Value>, Vec<String>) {
+    let mut tarefas: Vec<(Motor, String)> = Vec::new();
+    for (i, c) in consultas.iter().enumerate() {
+        if chave.is_some() { for m in Motor::COM_CHAVE { tarefas.push((m, c.clone())); } }
+        for m in Motor::WEB { tarefas.push((m, c.clone())); }
+        if i < 2 { for m in Motor::APIS { tarefas.push((m, c.clone())); } }
+    }
+    let por_motor: Mapa<Motor, Arc<tokio::sync::Semaphore>> = Motor::WEB.iter().chain(Motor::APIS.iter()).chain(Motor::COM_CHAVE.iter()).map(|m| (*m, Arc::new(tokio::sync::Semaphore::new(if m.devagar() { 1 } else { 2 })))).collect();
+    let mut fila = futures_util::stream::iter(tarefas).map(|(m, c)| {
+        let sem = por_motor[&m].clone();
+        async move {
+            if fora.get(&m).is_some_and(|f| f.load(Ordering::Relaxed) >= 2) { return (m, 0, Err("fora".to_string())); }
+            let _vez = sem.acquire().await;
+            let inicio = Instant::now();
+            let r = tokio::select! { _ = token.cancelled() => Err("interrompida".to_string()), r = o::buscar(client, m, &c, chave) => r };
+            if let Err(e) = &r { if e.contains("bloqueou") { if let Some(f) = fora.get(&m) { f.fetch_add(1, Ordering::Relaxed); } } }
+            let ms = inicio.elapsed().as_millis() as u64;
+            // Os que pedem calma: intervalo antes da próxima busca no mesmo buscador.
+            if m.devagar() { tokio::time::sleep(Duration::from_millis(700)).await; }
+            (m, ms, r)
+        }
+    }).buffer_unordered(16);
+    // A leitura não espera o buscador mais lento: com resultados suficientes, segue depois de 2,5 s;
+    // sem eles, espera até 9 s.
+    let inicio = tokio::time::Instant::now();
+    let mut resultados: Vec<(Motor, u64, Result<(Vec<Achado>, Option<String>), String>)> = Vec::new();
+    let mut quantos = 0;
+    loop {
+        let limite = inicio + Duration::from_millis(if quantos >= 20 { 2500 } else { 9000 });
+        match tokio::time::timeout_at(limite, fila.next()).await {
+            Ok(Some(r)) => {
+                if let Ok((l, _)) = &r.2 { quantos += l.len(); }
+                // A tela conta os buscadores conforme respondem.
+                let do_motor: Vec<&(Motor, u64, Result<(Vec<Achado>, Option<String>), String>)> = resultados.iter().chain(std::iter::once(&r)).filter(|x| x.0 == r.0 && x.2.as_ref().err().is_none_or(|e| e != "fora")).collect();
+                let ok = do_motor.iter().filter(|x| x.2.is_ok()).count();
+                let itens: usize = do_motor.iter().filter_map(|x| x.2.as_ref().ok()).map(|(l, _)| l.len()).sum();
+                let erro = do_motor.iter().rev().find_map(|x| x.2.as_ref().err().cloned());
+                let _ = events.send(json!({"type":"motor","motor":{"motor":r.0.nome(),"ok":ok,"falhas":do_motor.len() - ok,"itens":itens,"erro":if ok == 0 { erro } else { None }}}));
+                resultados.push(r);
+            }
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    drop(fila);
+    let mut achados = Vec::new();
+    let mut sugestoes = Vec::new();
+    let mut resumo: Mapa<Motor, (usize, usize, usize, u64, Option<String>)> = Mapa::new();
+    for (m, ms, r) in resultados {
+        let e = resumo.entry(m).or_default();
+        match r {
+            Ok((l, sugestao)) => { e.0 += 1; e.2 += l.len(); e.3 += ms; achados.extend(l); sugestoes.extend(sugestao); }
+            Err(erro) if erro != "fora" => { e.1 += 1; e.4 = Some(erro); }
+            Err(_) => {}
+        }
+    }
+    let motores: Vec<Value> = resumo.into_iter().map(|(m, (ok, falhas, itens, ms, erro))| {
+        json!({"motor":m.nome(),"ok":ok,"falhas":falhas,"itens":itens,"ms_medio":if ok > 0 { ms / ok as u64 } else { 0 },"erro":erro})
+    }).collect();
+    (achados, motores, sugestoes)
+}
+
+/// Junta o resumo de uma rodada ao das anteriores: uma linha por buscador.
+fn somar_motores(total: &mut Vec<Value>, rodada: Vec<Value>) {
+    for m in rodada {
+        let n = |v: &Value, k: &str| v[k].as_u64().unwrap_or(0);
+        match total.iter_mut().find(|t| t["motor"] == m["motor"]) {
+            None => total.push(m),
+            Some(t) => {
+                let ok = n(t, "ok") + n(&m, "ok");
+                let ms = if ok > 0 { (n(t, "ms_medio") * n(t, "ok") + n(&m, "ms_medio") * n(&m, "ok")) / ok } else { 0 };
+                let erro = if ok > 0 { Value::Null } else if m["erro"].is_null() { t["erro"].clone() } else { m["erro"].clone() };
+                *t = json!({"motor":m["motor"],"ok":ok,"falhas":n(t, "falhas") + n(&m, "falhas"),"itens":n(t, "itens") + n(&m, "itens"),"ms_medio":ms,"erro":erro});
+            }
+        }
+    }
+}
+
+/// Pesquisa da nuvem (ChatGPT ou OpenAI) como mais um buscador: só os endereços que ela citar.
+async fn busca_da_nuvem(n: &Nuvem, a: &crate::core::anonimizar::Preparado, prazo: Duration, token: &CancellationToken) -> Result<Vec<Achado>, String> {
+    let instrucoes = "Você ajuda o Odin, um pesquisador. Ache as melhores páginas da web sobre o pedido (variadas: oficiais, guias, discussões, dados) e cite cada uma.";
+    let pedido = cloud::search_request(&n.plataforma, &n.secret, &n.escritor, None, instrucoes, &[], &a.mensagem)?;
+    let texto = tokio::time::timeout(prazo, cloud::stream_search(pedido, token, false, |_| {})).await.map_err(|_| "a pesquisa da nuvem demorou demais".to_string())??;
+    Ok(o::enderecos_no_texto(&texto))
+}
+
+/// Lê as páginas escolhidas ao mesmo tempo, no máximo duas por site de cada vez.
+#[allow(clippy::too_many_arguments)]
+async fn ler_todas(client: &reqwest::Client, fontes: Vec<Fonte>, paralelo: usize, por_site: &std::sync::Mutex<Mapa<String, Arc<tokio::sync::Semaphore>>>,
+    contas: &Contas, relogio: &o::Relogio, total: usize, events: &Channel<Value>, token: &CancellationToken, prazo: Instant) -> Vec<(Fonte, Result<Pagina, (String, String)>, u64)> {
+    futures_util::stream::iter(fontes).map(|f| {
+        let sem = por_site.lock().map(|mut m| m.entry(f.dominio.clone()).or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(2))).clone()).unwrap_or_else(|_| Arc::new(tokio::sync::Semaphore::new(2)));
+        async move {
+            let _vez = sem.acquire().await;
+            let inicio = Instant::now();
+            let leitura = if Instant::now() >= prazo { Leitura::Falhou("sem tempo (limite do nível)".into()) } else {
+                tokio::select! { _ = token.cancelled() => Leitura::Falhou("interrompida".into()), _ = tokio::time::sleep_until(prazo.into()) => Leitura::Falhou("sem tempo (limite do nível)".into()), l = o::ler(client, &f.url) => l }
+            };
+            let ms = inicio.elapsed().as_millis() as u64;
+            let r = match leitura {
+                Leitura::Lida(p) => {
+                    contas.bytes.fetch_add(p.bytes as u64, Ordering::Relaxed);
+                    contas.lidas.fetch_add(1, Ordering::Relaxed);
+                    let _ = contas.primeira_fonte.compare_exchange(0, relogio.ms(), Ordering::Relaxed, Ordering::Relaxed);
+                    Ok(p)
+                }
+                Leitura::Bloqueada(m) => { contas.bloqueadas.fetch_add(1, Ordering::Relaxed); Err(("bloqueada".to_string(), m)) }
+                Leitura::Falhou(m) => { contas.falhas.fetch_add(1, Ordering::Relaxed); Err(("falhou".to_string(), m)) }
+            };
+            let feitas = contas.lidas.load(Ordering::Relaxed) + contas.bloqueadas.load(Ordering::Relaxed) + contas.falhas.load(Ordering::Relaxed);
+            let (estado, motivo, titulo) = match &r { Ok(p) => ("lida", String::new(), p.titulo.clone()), Err((e, m)) => (e.as_str(), m.clone(), String::new()) };
+            let _ = events.send(json!({"type":"fonte","url":f.url,"estado":estado,"motivo":motivo,"titulo":titulo,"ms":ms}));
+            let _ = events.send(json!({"type":"progresso","feitas":feitas,"total":total}));
+            (f, r, ms)
+        }
+    }).buffer_unordered(paralelo).collect().await
+}
+
+const ESCREVER: &str = "Você é o Odin, o pesquisador da Ayla. Escreva em português do Brasil um relatório completo e bem organizado que responda ao pedido, \
+usando SOMENTE os trechos das fontes numeradas abaixo. Comece com um resumo direto de 2 a 4 frases. Depois, seções com títulos (##), listas e tabelas quando ajudarem. \
+Cite cada afirmação com o número da fonte entre colchetes, como [3] ou [2][5]; nunca invente fontes, números ou links. Quando as fontes discordarem, mostre as versões e quem diz o quê. \
+Se algo importante do pedido não aparecer nas fontes, diga isso numa seção final \"Lacunas\". Não escreva a lista de fontes no fim: a Ayla mostra a lista. \
+Marcadores entre colchetes como [PESSOA_1] são dados trocados: use-os como estão.";
+
+fn contexto_das_fontes(cited: &[(usize, &Pagina, Vec<String>)]) -> String {
+    let mut s = String::new();
+    for (n, p, trechos) in cited {
+        s.push_str(&format!("[{n}] {} — {}\n{}\n\n", if p.titulo.is_empty() { &p.url } else { &p.titulo }, p.url, trechos.join("\n…\n")));
+    }
+    s
+}
+
+/// Pesquisa profunda: plano → rodadas de busca e leitura → relatório com fontes. Devolve o item
+/// guardado no histórico (também quando interrompida: fica o que já foi lido).
+#[tauri::command]
+pub async fn odin_pesquisar(state: tauri::State<'_, Core>, request_id: String, pergunta: String, nivel: String, events: Channel<Value>) -> Result<Value, String> {
+    let pergunta = pergunta.trim().to_string();
+    if pergunta.is_empty() || pergunta.chars().count() > 4000 { return Err("Escreva o que pesquisar (até 4.000 caracteres)".into()); }
+    let token = state.job(&request_id)?;
+    let r = pesquisar(&state, &pergunta, Nivel::de(&nivel), &events, &token).await;
+    state.finish(&request_id);
+    r
+}
+
+async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<Value>, token: &CancellationToken) -> Result<Value, String> {
+    let relogio = o::Relogio::default();
+    let (cpu0, ram0) = (o::cpu_segundos(), o::ram_mb());
+    let contas = Arc::new(Contas::default());
+    contas.ram_pico.store(ram0 as u64, Ordering::Relaxed);
+    let amostrador = CancellationToken::new();
+    tokio::spawn({ let (contas, fim) = (contas.clone(), amostrador.clone()); async move {
+        loop {
+            contas.ram_pico.fetch_max(o::ram_mb() as u64, Ordering::Relaxed);
+            tokio::select! { _ = fim.cancelled() => break, _ = tokio::time::sleep(Duration::from_millis(200)) => {} }
+        }
+    }});
+    let _parar = amostrador.clone().drop_guard();
+    let fase = |f: &str, texto: &str| { let _ = events.send(json!({"type":"fase","fase":f,"texto":texto})); };
+    // Avisos vão para a tela e ficam guardados com a pesquisa.
+    let mut avisos: Vec<String> = Vec::new();
+    let avisar = |avisos: &mut Vec<String>, texto: String| { let _ = events.send(json!({"type":"aviso","texto":texto})); avisos.push(texto); };
+    let id = novo_id("pesquisa");
+    let prefs = state.prefs()?;
+    let client = o::cliente()?;
+
+    // 1. Plano: nuvem com o pedido anonimizado; assunto sensível fica no local.
+    fase("plano", "Planejando as buscas…");
+    let local = modelo_local(state, &prefs);
+    let nuvem = nuvem(state, &prefs).await;
+    let anonimo = match (&nuvem, &local) {
+        (Some(_), Some(m)) => {
+            let _gate = state.take_gate(token, || {}).await?;
+            crate::core::anonimizar::preparar(state, m, &prefs, pergunta, "", token).await
+        }
+        // Sem modelo local para marcar nomes, só as trocas fixas (e-mail, telefone, documentos…) e
+        // nenhum envio se o texto parecer pessoal.
+        (Some(_), None) => Some(crate::core::anonimizar::Preparado { anonimo: crate::core::anonimizar::por_formato(pergunta), mensagem: crate::core::anonimizar::por_formato(pergunta).texto, recente: String::new(), sensivel: policy::suspect_content(pergunta) }),
+        _ => None,
+    };
+    let usa_nuvem = nuvem.as_ref().filter(|_| anonimo.as_ref().is_some_and(|a| !a.sensivel));
+    if anonimo.as_ref().is_some_and(|a| a.sensivel) { avisar(&mut avisos, "O pedido parece ter algo pessoal: o plano e o relatório ficam neste computador.".into()); }
+    let (mut consultas, plano_por) = planejar(state, &prefs, usa_nuvem, anonimo.as_ref(), local.as_ref(), pergunta, &[], nivel.consultas(), token).await;
+    consultas.insert(0, pergunta.chars().take(300).collect());
+    let plano_ms = relogio.ms();
+    let _ = events.send(json!({"type":"consultas","rodada":1,"lista":consultas,"por":plano_por}));
+
+    // 2. Rodadas de busca e leitura.
+    let prazo = Instant::now() + nivel.prazo();
+    let fora: Mapa<Motor, AtomicU8> = Motor::WEB.iter().chain(Motor::APIS.iter()).chain(Motor::COM_CHAVE.iter()).map(|m| (*m, AtomicU8::new(0))).collect();
+    let chave = state.vault_get(Motor::CHAVE_BRAVE);
+    // O pedido para as buscas seguintes: com os erros de digitação corrigidos, quando houver.
+    let mut pedido_busca = pergunta.to_string();
+    let por_site = std::sync::Mutex::new(Mapa::new());
+    let mut achados: Vec<Achado> = Vec::new();
+    let mut tentadas: HashSet<String> = HashSet::new();
+    let mut por_dominio: Mapa<String, usize> = Mapa::new();
+    let mut lidas: Vec<(Fonte, Pagina, u64)> = Vec::new();
+    let mut problemas: Vec<Value> = Vec::new();
+    let mut todas_consultas = consultas.clone();
+    let mut motores_resumo: Vec<Value> = Vec::new();
+    let (mut busca_ms, mut leitura_ms) = (0u64, 0u64);
+    let mut pesos = o::pesos(pergunta, &consultas);
+    for rodada in 0..nivel.rodadas() {
+        if token.is_cancelled() || Instant::now() >= prazo { break; }
+        let rodada_consultas = if rodada == 0 { consultas.clone() } else {
+            fase("plano", &format!("Rodada {}: procurando o que faltou…", rodada + 1));
+            let titulos: Vec<String> = lidas.iter().rev().take(40).map(|(f, p, _)| if p.titulo.is_empty() { f.url.clone() } else { p.titulo.clone() }).collect();
+            let quantas = (nivel.consultas() / 2).max(3);
+            let (mut novas, mut por) = planejar(state, &prefs, usa_nuvem, anonimo.as_ref(), local.as_ref(), &pedido_busca, &titulos, quantas, token).await;
+            if novas.is_empty() {
+                let paginas: Vec<&Pagina> = lidas.iter().map(|(_, p, _)| p).collect();
+                novas = o::consultas_seguintes(&pedido_busca, &o::escolher_trechos(&paginas, &pesos, 60_000, 3), &todas_consultas, quantas);
+                por = "regras";
+            }
+            let novas: Vec<String> = novas.into_iter().filter(|c| !todas_consultas.contains(c)).collect();
+            if !novas.is_empty() { let _ = events.send(json!({"type":"consultas","rodada":rodada + 1,"lista":novas,"por":por})); }
+            todas_consultas.extend(novas.clone());
+            novas
+        };
+        fase("busca", &format!("Buscando em {} buscadores ({} consultas)…", Motor::WEB.len() + Motor::APIS.len() + usize::from(chave.is_some()) + usize::from(usa_nuvem.is_some() && rodada == 0), rodada_consultas.len()));
+        let inicio = Instant::now();
+        let nuvem_busca = async {
+            match (rodada, usa_nuvem, anonimo.as_ref()) {
+                (0, Some(n), Some(a)) if matches!(n.plataforma.as_str(), "chatgpt" | "openai") => {
+                    let r = busca_da_nuvem(n, a, Duration::from_secs(if nivel == Nivel::Rapida { 30 } else { 75 }), token).await;
+                    let _ = events.send(json!({"type":"motor","motor":{"motor":"Pesquisa da nuvem","ok":usize::from(r.is_ok()),"falhas":usize::from(r.is_err()),"itens":r.as_ref().map_or(0, Vec::len),"erro":r.as_ref().err()}}));
+                    r.unwrap_or_default()
+                }
+                _ => Vec::new(),
+            }
+        };
+        let ((mut novos, motores, sugestoes), da_nuvem) = tokio::join!(buscar_todas(&client, &rodada_consultas, &fora, chave.as_deref(), events, token), nuvem_busca);
+        somar_motores(&mut motores_resumo, motores);
+        if rodada == 0 {
+            // Erro de digitação: busca de novo, já na primeira rodada, pelo pedido corrigido.
+            let trocas = o::correcoes(pergunta, &novos, &sugestoes);
+            if !trocas.is_empty() && !token.is_cancelled() {
+                pedido_busca = o::corrigir(pergunta, &trocas);
+                avisar(&mut avisos, format!("Corrigi a digitação e busquei também por “{pedido_busca}”."));
+                for (_, certa) in &trocas { let p = pesos.entry(certa.clone()).or_insert(0.0); *p = p.max(1.9); }
+                let corrigida = vec![pedido_busca.chars().take(300).collect::<String>()];
+                let _ = events.send(json!({"type":"consultas","rodada":1,"lista":corrigida,"por":"correção"}));
+                todas_consultas.extend(corrigida.clone());
+                let (mais, motores, _) = buscar_todas(&client, &corrigida, &fora, chave.as_deref(), events, token).await;
+                somar_motores(&mut motores_resumo, motores);
+                novos.extend(mais);
+            }
+            let mut web: Vec<&str> = Motor::WEB.iter().map(|m| m.nome()).collect();
+            if chave.is_some() { web.extend(Motor::COM_CHAVE.iter().map(|m| m.nome())); }
+            let responderam = motores_resumo.iter().filter(|m| web.contains(&m["motor"].as_str().unwrap_or_default()) && m["ok"].as_u64().unwrap_or(0) > 0).count();
+            if responderam * 2 < web.len() {
+                avisar(&mut avisos, format!("Só {responderam} de {} buscadores da web responderam (os outros recusaram buscas automáticas): os resultados podem ficar incompletos. Se faltar algo, pesquise no navegador.", web.len()));
+            }
+        }
+        busca_ms += inicio.elapsed().as_millis() as u64;
+        achados.extend(novos);
+        achados.extend(da_nuvem);
+        if rodada > 0 {
+            let paginas: Vec<&Pagina> = lidas.iter().map(|(_, p, _)| p).collect();
+            achados.extend(o::links_promissores(&paginas, &pesos, &tentadas, nivel.paginas() / 4));
+        }
+        let mut fontes = o::juntar(achados.clone());
+        o::relevancia(&mut fontes, &pesos);
+        let restante = nivel.paginas().saturating_sub(tentadas.len());
+        let fatia = match (nivel.rodadas(), rodada) { (1, _) => restante, (2, 0) => restante * 6 / 10, (3, 0) => restante / 2, (3, 1) => restante * 6 / 10, _ => restante };
+        let escolhidas = o::escolher(&fontes, &tentadas, fatia, nivel.por_dominio() * (rodada + 1), &mut por_dominio);
+        if escolhidas.is_empty() { if rodada == 0 { problemas.push(json!({"aviso":"Nenhum buscador respondeu"})); } continue; }
+        for f in &escolhidas { tentadas.insert(o::chave(&f.url)); }
+        let _ = events.send(json!({"type":"fontes","lista":escolhidas.iter().map(|f| json!({"url":f.url,"titulo":f.titulo,"dominio":f.dominio,"motores":f.motores,"estado":"fila"})).collect::<Vec<_>>()}));
+        fase("leitura", &format!("Lendo {} páginas em paralelo…", escolhidas.len()));
+        let inicio = Instant::now();
+        for (f, r, ms) in ler_todas(&client, escolhidas, nivel.paralelo(), &por_site, &contas, &relogio, tentadas.len(), events, token, prazo).await {
+            match r {
+                Ok(p) => lidas.push((f, p, ms)),
+                Err((estado, motivo)) => match o::pagina_do_buscador(&f, &motivo) {
+                    Some(p) => lidas.push((f, p, ms)),
+                    None => problemas.push(json!({"url":f.url,"titulo":f.titulo,"dominio":f.dominio,"motores":f.motores,"estado":estado,"motivo":motivo})),
+                },
+            }
+        }
+        leitura_ms += inicio.elapsed().as_millis() as u64;
+    }
+
+    // 3. Trechos e relatório.
+    let pontos: Mapa<String, f64> = o::juntar(achados).into_iter().map(|f| (o::chave(&f.url), f.pontos)).collect();
+    lidas.sort_by(|a, b| pontos.get(&o::chave(&b.0.url)).unwrap_or(&0.0).total_cmp(pontos.get(&o::chave(&a.0.url)).unwrap_or(&0.0)));
+    let paginas: Vec<&Pagina> = lidas.iter().map(|(_, p, _)| p).collect();
+    let escritor_local = usa_nuvem.is_none();
+    let orcamento = if escritor_local { local.as_ref().map_or(nivel.orcamento_nuvem(), |m| (state.runtime.context_for(m, &prefs) as usize).saturating_sub(3500).max(1500) * 3).min(nivel.orcamento_nuvem()) } else { nivel.orcamento_nuvem() };
+    let trechos = o::escolher_trechos(&paginas, &pesos, orcamento, nivel.trechos_por_fonte());
+    let mut numero: Mapa<usize, usize> = Mapa::new();
+    let mut por_fonte: Vec<(usize, &Pagina, Vec<String>)> = Vec::new();
+    for t in &trechos {
+        let n = *numero.entry(t.fonte).or_insert_with(|| { por_fonte.push((por_fonte.len() + 1, paginas[t.fonte], Vec::new())); por_fonte.len() });
+        por_fonte[n - 1].2.push(t.texto.clone());
+    }
+    let citadas: HashSet<usize> = numero.keys().copied().collect();
+    let mut fontes: Vec<Value> = numero.iter().map(|(&i, &n)| (n, i)).collect::<std::collections::BTreeMap<_, _>>().into_iter().map(|(n, i)| {
+        let (f, p, ms) = &lidas[i];
+        json!({"n":n,"url":p.url,"titulo":if p.titulo.is_empty() { f.titulo.clone() } else { p.titulo.clone() },"dominio":f.dominio,"motores":f.motores,"estado":"citada","ms":ms,"trechos":por_fonte[n - 1].2.len(),"motivo":p.pelo_buscador.as_ref().map(|m| format!("texto do buscador ({m})"))})
+    }).collect();
+    fontes.extend(lidas.iter().enumerate().filter(|(i, _)| !citadas.contains(i)).map(|(_, (f, p, ms))| json!({"url":p.url,"titulo":if p.titulo.is_empty() { f.titulo.clone() } else { p.titulo.clone() },"dominio":f.dominio,"motores":f.motores,"estado":"lida","ms":ms,"motivo":p.pelo_buscador.as_ref().map(|m| format!("texto do buscador ({m})"))})));
+    fontes.extend(problemas.iter().filter(|p| p.get("url").is_some()).cloned());
+
+    // Relatório sem IA, pronto logo depois da leitura; a IA, se houver, redige uma versão a mais.
+    let citadas_extrato: Vec<o::Citada<'_>> = por_fonte.iter().map(|(n, p, ts)| o::Citada { n: *n, titulo: &p.titulo, dominio: &lidas[*numero.iter().find(|(_, &m)| m == *n).map(|(i, _)| i).unwrap_or(&0)].0.dominio, trechos: ts }).collect();
+    let extrato = o::relatorio_extrativo(pergunta, &pesos, &citadas_extrato);
+    let extrato_ms = if extrato.is_empty() { 0 } else { relogio.ms() };
+    if !extrato.is_empty() { let _ = events.send(json!({"type":"extrato","texto":extrato,"fontes":fontes})); }
+    let mut relatorio = String::new();
+    let mut origem = String::new();
+    let mut escrita_ms = 0;
+    let mut primeira_palavra = 0u64;
+    let interrompida = token.is_cancelled();
+    if !interrompida && !por_fonte.is_empty() {
+        if usa_nuvem.is_some() || local.is_some() { fase("escrita", "Escrevendo o relatório…"); }
+        let inicio = Instant::now();
+        let contexto = contexto_das_fontes(&por_fonte);
+        let mut relay = |e: Value, relatorio: &mut String| {
+            if let Some(t) = e["text"].as_str().filter(|_| e["type"] == "token") {
+                if primeira_palavra == 0 { primeira_palavra = relogio.ms(); }
+                relatorio.push_str(t);
+                let _ = events.send(json!({"type":"token","text":t}));
+            }
+        };
+        let mut feito = false;
+        if let (Some(n), Some(a)) = (usa_nuvem, anonimo.as_ref()) {
+            let mut restaurador = crate::core::anonimizar::Restaurador::new(a.anonimo.clone());
+            if let Ok(pedido) = cloud::chat_request(n.api, &n.base, &n.secret, &n.escritor, None, ESCREVER, &[], &format!("Pedido: {}\n\nFontes:\n\n{contexto}", a.mensagem)) {
+                let r = cloud::stream(pedido, n.api, token, |mut e| {
+                    if let Some(t) = e["text"].as_str() { let t = restaurador.empurrar(t); e["text"] = json!(t); }
+                    relay(e, &mut relatorio);
+                }).await;
+                let resto = restaurador.terminar();
+                if !resto.is_empty() { relay(json!({"type":"token","text":resto}), &mut relatorio); }
+                match r {
+                    Ok(_) => { feito = true; origem = format!("Relatório pela nuvem ({}){}", n.escritor, if a.anonimo.trocas.is_empty() { "" } else { " · pedido anonimizado" }); }
+                    Err(e) if token.is_cancelled() => { origem = format!("Interrompido ({e})"); feito = true; }
+                    Err(e) => { avisar(&mut avisos, format!("A nuvem não escreveu o relatório ({e}); escrevendo neste computador.")); relatorio.clear(); let _ = events.send(json!({"type":"limpar"})); }
+                }
+            }
+        }
+        if !feito {
+            if let Some(m) = &local {
+                let _gate = state.take_gate(token, || {}).await?;
+                let mensagens = vec![json!({"role":"system","content":ESCREVER}), json!({"role":"user","content":format!("Pedido: {pergunta}\n\nFontes:\n\n{contexto}")})];
+                match state.runtime.local_chat(m, Capability::Text, &prefs, mensagens, token, |e| relay(e, &mut relatorio)).await {
+                    Ok(_) => origem = format!("Relatório neste computador ({})", m.name),
+                    Err(e) => origem = format!("O modelo local não terminou o relatório: {e}"),
+                }
+            } else {
+                origem = "Resumo sem IA: trechos copiados das fontes.".into();
+            }
+        }
+        escrita_ms = inicio.elapsed().as_millis() as u64;
+    } else if por_fonte.is_empty() && !interrompida {
+        origem = "Nenhuma página com texto sobre o pedido; veja as fontes bloqueadas para abrir no navegador.".into();
+    }
+    let interrompida = interrompida || token.is_cancelled();
+
+    let total_ms = relogio.ms();
+    let cpu = o::cpu_segundos() - cpu0;
+    let medidas = json!({
+        "total_ms":total_ms,"plano_ms":plano_ms,"busca_ms":busca_ms,"leitura_ms":leitura_ms,"escrita_ms":escrita_ms,
+        "primeira_fonte_ms":contas.primeira_fonte.load(Ordering::Relaxed),"extrato_ms":extrato_ms,"primeira_palavra_ms":primeira_palavra,
+        "consultas":todas_consultas.len(),"tentadas":tentadas.len(),"lidas":contas.lidas.load(Ordering::Relaxed),
+        "bloqueadas":contas.bloqueadas.load(Ordering::Relaxed),"falhas":contas.falhas.load(Ordering::Relaxed),
+        "citadas":por_fonte.len(),"trechos":trechos.len(),"mb_baixados":(contas.bytes.load(Ordering::Relaxed) as f64 / 1_048_576.0 * 10.0).round() / 10.0,
+        "paralelo":nivel.paralelo(),"cpu_s":(cpu * 100.0).round() / 100.0,"cpu_pct":if total_ms > 0 { (cpu * 1000.0 / total_ms as f64 * 100.0).round() } else { 0.0 },
+        "ram_inicio_mb":ram0.round(),"ram_pico_mb":contas.ram_pico.load(Ordering::Relaxed),"motores":motores_resumo,
+    });
+    let _ = events.send(json!({"type":"medidas","medidas":medidas}));
+    let item = json!({"id":id,"tipo":"pesquisa","titulo":titulo_de(pergunta),"criada":store::now(),"pergunta":pergunta,"nivel":nivel.nome(),
+        "estado":if interrompida { "interrompida" } else if relatorio.trim().is_empty() && extrato.is_empty() { "sem_relatorio" } else { "pronta" },
+        "relatorio":relatorio,"extrato":extrato,"origem":origem,"avisos":avisos,"consultas":todas_consultas,"fontes":fontes,"medidas":medidas});
+    guardar(state, &item)?;
+    fase("fim", "Pronto");
+    Ok(item)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Busca reversa
+
+/// Escolher uma imagem do computador.
+#[tauri::command]
+pub async fn odin_escolher_imagem(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let handle = app.clone();
+    crate::desktop::panel_dialog(&handle, move || {
+        app.dialog().file().add_filter("Imagens", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "tif", "tiff"]).blocking_pick_file()
+            .and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
+    }).await
+}
+
+/// Imagem colada ou arrastada (base64) ou de um endereço público: vira um arquivo temporário do Odin.
+#[tauri::command]
+pub async fn odin_imagem_recebida(state: tauri::State<'_, Core>, dados: Option<String>, url: Option<String>) -> Result<String, String> {
+    let bytes = match (dados, url) {
+        (Some(d), _) => base64::engine::general_purpose::STANDARD.decode(d.split_once(',').map_or(d.as_str(), |(_, b)| b)).map_err(|_| "Imagem inválida")?,
+        (None, Some(u)) => {
+            let u = u.trim();
+            if !crate::core::hand_abas::endereco_publico(u) { return Err("Use um endereço público (http ou https)".into()); }
+            let r = o::cliente()?.get(u).send().await.map_err(|_| "O endereço não respondeu")?;
+            if !r.status().is_success() { return Err(format!("O endereço respondeu {}", r.status().as_u16())); }
+            let b = r.bytes().await.map_err(|_| "O download parou")?;
+            b.to_vec()
+        }
+        _ => return Err("Nenhuma imagem recebida".into()),
+    };
+    if bytes.len() > 40 * 1024 * 1024 { return Err("Imagem grande demais (máximo 40 MB)".into()); }
+    let dir = state.root.join("odin").join("recebidas");
+    fs::create_dir_all(&dir).map_err(|_| "Não foi possível guardar a imagem")?;
+    // As antigas (mais de um dia) saem.
+    if let Ok(lista) = fs::read_dir(&dir) {
+        for e in lista.flatten() { if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(86_400)) { let _ = fs::remove_file(e.path()); } }
+    }
+    let caminho = dir.join(format!("{}.img", novo_id("recebida")));
+    fs::write(&caminho, &bytes).map_err(|_| "Não foi possível guardar a imagem")?;
+    Ok(caminho.to_string_lossy().into_owned())
+}
+
+/// Antes do cartão: a imagem como vai sair (sem metadados, reduzida) e, com um modelo de visão
+/// local, se ela mostra rosto ou documento (aviso a mais no cartão). Nada sai do computador.
+#[tauri::command]
+pub async fn odin_reversa_conferir(state: tauri::State<'_, Core>, caminho: String) -> Result<Value, String> {
+    let origem = PathBuf::from(&caminho);
+    if !origem.is_file() { return Err("Imagem não encontrada".into()); }
+    let pronta = tauri::async_runtime::spawn_blocking(move || rev::preparar(&origem)).await.map_err(|_| "A conversão parou")??;
+    let previa = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&pronta.miniatura));
+    let prefs = state.prefs()?;
+    let visao = state.models().ok().and_then(|m| models::choose(&m, Capability::Vision, state.budget(&prefs), prefs.context_tokens, None).ok());
+    let mut conferida = Value::Null;
+    if let Some(m) = visao {
+        let token = CancellationToken::new();
+        let imagem = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&pronta.miniatura));
+        let mensagens = vec![json!({"role":"user","content":[
+            {"type":"text","text":"Responda só o JSON. rosto: a imagem mostra o rosto de uma pessoa real (foto, não desenho)? documento: mostra um documento pessoal, cartão, receita, tela com dados pessoais ou placa de carro?"},
+            {"type":"image_url","image_url":{"url":imagem}}]})];
+        let esquema = json!({"type":"object","properties":{"rosto":{"type":"boolean"},"documento":{"type":"boolean"}},"required":["rosto","documento"]});
+        if let Ok(_gate) = state.take_gate(&token, || {}).await {
+            if let Ok(raw) = tokio::time::timeout(Duration::from_secs(60), state.runtime.complete_json_sized(&m, &prefs, mensagens, esquema, 60, 0.0, &token)).await.unwrap_or(Err(String::new())) {
+                conferida = serde_json::from_str(&raw).unwrap_or(Value::Null);
+            }
+        }
+    }
+    Ok(json!({"previa":previa,"largura":pronta.largura,"altura":pronta.altura,"kb":pronta.jpeg.len() / 1024,"conferida":conferida,
+        "sites":Site::TODOS.iter().map(|s| json!({"id":s.id(),"nome":s.nome()})).collect::<Vec<_>>()}))
+}
+
+/// Envia a imagem aos sites marcados no cartão, todos ao mesmo tempo; cada resposta chega à tela
+/// quando fica pronta. Guarda a miniatura e os resultados no histórico.
+#[tauri::command]
+pub async fn odin_reversa(state: tauri::State<'_, Core>, request_id: String, caminho: String, sites: Vec<String>, confirmado: bool, events: Channel<Value>) -> Result<Value, String> {
+    if !confirmado { return Err("Confirme o envio da imagem no cartão".into()); }
+    let sites: Vec<Site> = sites.iter().filter_map(|s| Site::de(s)).collect();
+    if sites.is_empty() { return Err("Marque pelo menos um site".into()); }
+    let origem = PathBuf::from(&caminho);
+    if !origem.is_file() { return Err("Imagem não encontrada".into()); }
+    let token = state.job(&request_id)?;
+    let resultado = async {
+        let relogio = o::Relogio::default();
+        let (cpu0, ram0) = (o::cpu_segundos(), o::ram_mb());
+        let pronta = tauri::async_runtime::spawn_blocking(move || rev::preparar(&origem)).await.map_err(|_| "A conversão parou")??;
+        let preparo_ms = relogio.ms();
+        let client = o::cliente()?;
+        let (token, events) = (&token, &events);
+        let resultados: Vec<rev::Resultado> = futures_util::stream::iter(sites.clone()).map(|s| {
+            let (client, pronta) = (&client, &pronta);
+            async move {
+                let r = tokio::select! { _ = token.cancelled() => rev::Resultado { site: s.id().into(), nome: s.nome().into(), estado: "erro".into(), mensagem: "interrompida".into(), ..Default::default() }, r = rev::buscar(client, s, pronta) => r };
+                let _ = events.send(json!({"type":"site","resultado":r}));
+                r
+            }
+        }).buffer_unordered(sites.len()).collect().await;
+        let id = novo_id("reversa");
+        let dir = state.root.join("odin").join("imagens");
+        fs::create_dir_all(&dir).map_err(|_| "Não foi possível guardar a miniatura")?;
+        let _ = fs::write(dir.join(format!("{id}.jpg")), &pronta.miniatura);
+        let nome = PathBuf::from(&caminho).file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.ends_with(".img")).unwrap_or_else(|| "Imagem colada".into());
+        let ordem: Vec<rev::Resultado> = sites.iter().filter_map(|s| resultados.iter().find(|r| r.site == s.id()).cloned()).collect();
+        let total_ms = relogio.ms();
+        let item = json!({"id":id,"tipo":"reversa","titulo":format!("Busca reversa · {nome}"),"criada":store::now(),"estado":if token.is_cancelled() { "interrompida" } else { "pronta" },
+            "nome":nome,"miniatura":format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&pronta.miniatura)),
+            "resultados":ordem,"medidas":{"total_ms":total_ms,"preparo_ms":preparo_ms,"kb_enviados":pronta.jpeg.len() / 1024,"sites":sites.len(),
+                "cpu_s":((o::cpu_segundos() - cpu0) * 100.0).round() / 100.0,"ram_inicio_mb":ram0.round(),"ram_fim_mb":o::ram_mb().round()}});
+        guardar(&state, &item)?;
+        Ok::<Value, String>(item)
+    }.await;
+    state.finish(&request_id);
+    resultado
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plano_le_o_json_sem_repetir() {
+        let l = ler_plano("Claro: {\"consultas\": [\"café coado\", \"Café   Coado\", \"\", \"cafe coado temperatura\", \"pour over site:reddit.com\"]}", 3);
+        assert_eq!(l, vec!["café coado", "cafe coado temperatura", "pour over site:reddit.com"]);
+        assert!(ler_plano("sem json", 3).is_empty());
+    }
+
+    #[test]
+    fn motores_das_rodadas_numa_linha_so() {
+        let mut t = Vec::new();
+        somar_motores(&mut t, vec![json!({"motor":"Bing","ok":2,"falhas":0,"itens":10,"ms_medio":100,"erro":null}), json!({"motor":"Brave","ok":0,"falhas":2,"itens":0,"ms_medio":0,"erro":"bloqueou"})]);
+        somar_motores(&mut t, vec![json!({"motor":"Bing","ok":2,"falhas":1,"itens":4,"ms_medio":300,"erro":null}), json!({"motor":"Brave","ok":0,"falhas":0,"itens":0,"ms_medio":0,"erro":null})]);
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[0]["ok"].as_u64(), t[0]["falhas"].as_u64(), t[0]["itens"].as_u64(), t[0]["ms_medio"].as_u64()), (Some(4), Some(1), Some(14), Some(200)));
+        assert_eq!(t[1]["erro"], "bloqueou");
+    }
+
+    #[test]
+    fn contexto_numera_as_fontes() {
+        let p = Pagina { url: "https://a.com".into(), titulo: "A".into(), ..Default::default() };
+        let c = contexto_das_fontes(&[(1, &p, vec!["um".into(), "dois".into()])]);
+        assert_eq!(c, "[1] A — https://a.com\num\n…\ndois\n\n");
+    }
+
+    #[test]
+    fn historico_guarda_lista_e_apaga() {
+        let dir = std::env::temp_dir().join(format!("odin-hist-{}", std::process::id()));
+        let core = Core::open(dir.clone()).unwrap();
+        let item = json!({"id":"pesquisa-1-ab","tipo":"pesquisa","titulo":"Café","criada":10,"estado":"pronta","relatorio":"x"});
+        guardar(&core, &item).unwrap();
+        let db = banco(&core).unwrap();
+        let n: i64 = db.query_row("SELECT count(*) FROM itens", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        let dados: String = db.query_row("SELECT dados FROM itens WHERE id='pesquisa-1-ab'", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&dados).unwrap()["relatorio"], "x");
+        db.execute("DELETE FROM itens WHERE id=?1", ["pesquisa-1-ab"]).unwrap();
+        core.shutdown();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn canal() -> (Channel<Value>, Arc<Mutex<Vec<Value>>>) {
+        let eventos = Arc::new(Mutex::new(Vec::new()));
+        let guarda = eventos.clone();
+        let canal = Channel::new(move |corpo| {
+            if let tauri::ipc::InvokeResponseBody::Json(texto) = corpo { if let Ok(v) = serde_json::from_str::<Value>(&texto) { guarda.lock().unwrap().push(v); } }
+            Ok(())
+        });
+        (canal, eventos)
+    }
+
+    /// Pesquisa real na internet, num perfil descartável (100% local e sem modelos: o caminho sem
+    /// IA). Só uma consulta pública e fictícia. `AYLA_ODIN_NIVEL` escolhe o nível (padrão: rápida).
+    #[tokio::test]
+    #[ignore = "usa a internet (buscadores e páginas públicas)"]
+    async fn pesquisa_real_sem_ia() {
+        let dir = std::env::temp_dir().join(format!("odin-real-{}", store::id()));
+        let core = Core::open(dir.clone()).unwrap();
+        let (canal, eventos) = canal();
+        let nivel = Nivel::de(&std::env::var("AYLA_ODIN_NIVEL").unwrap_or_else(|_| "rapida".into()));
+        let pergunta = std::env::var("AYLA_ODIN_PERGUNTA").unwrap_or_else(|_| "temperatura ideal da água para café coado".into());
+        let item = pesquisar(&core, &pergunta, nivel, &canal, &CancellationToken::new()).await.unwrap();
+        println!("AVISOS {}", item["avisos"]);
+        let fontes = item["fontes"].as_array().unwrap();
+        println!("MEDIDAS {}", serde_json::to_string_pretty(&item["medidas"]).unwrap());
+        println!("CONSULTAS {}", item["consultas"]);
+        println!("ORIGEM {}", item["origem"]);
+        for f in fontes.iter().take(60) { println!("FONTE {} {} {} {}", f["n"], f["estado"], f["url"], f["motivo"]); }
+        println!("EXTRATO\n{}", item["extrato"].as_str().unwrap_or_default());
+        println!("EVENTOS {}", eventos.lock().unwrap().len());
+        assert_eq!(item["estado"], "pronta");
+        assert!(item["extrato"].as_str().unwrap().contains("[1]"));
+        core.shutdown();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Busca reversa real com uma imagem pública de domínio público (`AYLA_ODIN_IMAGEM`).
+    #[tokio::test]
+    #[ignore = "envia uma imagem de teste de domínio público aos sites de busca reversa"]
+    async fn reversa_real() {
+        let imagem = PathBuf::from(std::env::var("AYLA_ODIN_IMAGEM").expect("AYLA_ODIN_IMAGEM"));
+        let pronta = rev::preparar(&imagem).unwrap();
+        let client = o::cliente().unwrap();
+        let inicio = Instant::now();
+        let lista: Vec<rev::Resultado> = futures_util::future::join_all(Site::TODOS.iter().map(|s| rev::buscar(&client, *s, &pronta))).await;
+        println!("TOTAL {} ms, {} KB", inicio.elapsed().as_millis(), pronta.jpeg.len() / 1024);
+        for r in &lista {
+            println!("SITE {} {} {} ms {} itens · {} · abrir={:?}", r.nome, r.estado, r.ms, r.itens.len(), r.mensagem, r.abrir.as_deref().map(|a| a.chars().take(90).collect::<String>()));
+            for i in r.itens.iter().take(4) { println!("   - {} | {} | {:?}", i.titulo, i.url, i.semelhanca); }
+        }
+    }
+}

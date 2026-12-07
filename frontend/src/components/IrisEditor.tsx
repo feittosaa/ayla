@@ -172,10 +172,15 @@ export default function IrisEditor({ target, onDone, onClose }: { target: EditTa
       </>}
       <button className="icon-button tip-end" data-tip="Fechar o editor (Esc)" aria-label="Fechar o editor" disabled={busy} onClick={onClose}><CloseIcon size={18} /></button>
     </header>
-    {confirmReplace && <div className="iris-trash-confirm" role="group" aria-label="Confirmar substituição">
-      <span>Substituir “{target.name}” pela versão editada? O original não volta.</span>
-      <button className="ghost-button" autoFocus onClick={() => setConfirmReplace(false)}>Cancelar</button>
-      <button className="ghost-button" onClick={() => void save(true)}>Substituir</button>
+    {confirmReplace && <div className="iris-modal-backdrop" onClick={() => setConfirmReplace(false)}>
+      <div className="iris-modal" role="alertdialog" aria-modal="true" aria-label="Confirmar substituição" onClick={e => e.stopPropagation()}>
+        <b>Substituir original</b>
+        <p>Substituir “{target.name}” pela versão editada? O original não volta.</p>
+        <div className="iris-modal-actions">
+          <button className="ghost-button" autoFocus onClick={() => setConfirmReplace(false)}>Cancelar</button>
+          <button className="danger-action" onClick={() => void save(true)}>Substituir</button>
+        </div>
+      </div>
     </div>}
     <div className="iris-editor-body">
       <div className="iris-editor-main">

@@ -8,12 +8,15 @@ import athena3 from '../assets/marcas/athena_3.svg?raw';
 import athena4 from '../assets/marcas/athena_4.svg?raw';
 import iris from '../assets/marcas/iris.svg?raw';
 import hand from '../assets/marcas/hand.svg?raw';
+import odin1 from '../assets/marcas/odin_1.svg?raw';
+import odin2 from '../assets/marcas/odin_2.svg?raw';
+import odin3 from '../assets/marcas/odin_3.svg?raw';
 
 /** Marcas (SVG monocromáticos, em `currentColor`). O Hand é do futuro órgão. As da Athena são as
- * variantes 3 e 4 (as 1 e 2 saíram). */
-export const FIRST_VARIANT: Partial<Record<'ayla' | 'athena' | 'iris' | 'hand', number>> = { athena: 3 };
+ * variantes 3 e 4 (as 1 e 2 saíram); as do Odin, 1 a 3 (corvos). */
+export const FIRST_VARIANT: Partial<Record<'ayla' | 'athena' | 'iris' | 'hand' | 'odin', number>> = { athena: 3 };
 export const MARKS = {
-  ayla: [ayla1, ayla2, ayla3], athena: [athena3, athena4], iris: [iris], hand: [hand],
+  ayla: [ayla1, ayla2, ayla3], athena: [athena3, athena4], iris: [iris], hand: [hand], odin: [odin1, odin2, odin3],
 } as const;
 export type MarkName = keyof typeof MARKS;
 export const markUrl = (svg: string) => `data:image/svg+xml,${encodeURIComponent(svg)}`;

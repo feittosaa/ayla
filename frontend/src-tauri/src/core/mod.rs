@@ -38,6 +38,8 @@ pub mod design_doc;
 pub mod design_ai;
 pub mod memory;
 pub mod policy;
+pub mod odin;
+pub mod odin_reversa;
 pub mod research;
 pub mod reminders;
 pub mod rotinas;

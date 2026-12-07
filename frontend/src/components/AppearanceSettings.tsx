@@ -64,10 +64,14 @@ export default function AppearanceSettings({ saved, onPreview, onSaved }: {
         <div className="icon-choices" role="group" aria-label="Ícone da Athena"><span className="icon-choices-label">Athena</span>
           {[3, 4].map((n, i) => <button key={n} type="button" className="icon-choice" aria-label={`Ícone ${i + 1} da Athena`} aria-pressed={value.icon_athena === n} onClick={() => change({ icon_athena: n })}><BrandMark name="athena" variant={n} size={40} /></button>)}
         </div>
-        <div className="icon-choices" role="group" aria-label="Outros ícones"><span className="icon-choices-label">Iris</span>
+        <div className="icon-choices" role="group" aria-label="Ícone da Iris"><span className="icon-choices-label">Iris</span>
           <span className="icon-choice" aria-pressed="true"><BrandMark name="iris" size={40} /></span>
-          <span className="icon-choices-label">Hand</span>
-          <span className="icon-choice soon" title="Hand · órgão futuro"><BrandMark name="hand" size={40} /></span>
+        </div>
+        <div className="icon-choices" role="group" aria-label="Ícone do Hand"><span className="icon-choices-label">Hand</span>
+          <span className="icon-choice" aria-pressed="true"><BrandMark name="hand" size={40} /></span>
+        </div>
+        <div className="icon-choices" role="group" aria-label="Ícone do Odin"><span className="icon-choices-label">Odin</span>
+          {[1, 2, 3].map(n => <button key={n} type="button" className="icon-choice" aria-label={`Ícone ${n} do Odin`} aria-pressed={value.icon_odin === n} onClick={() => change({ icon_odin: n })}><BrandMark name="odin" variant={n} size={40} /></button>)}
         </div>
       </div>
       <div className="group-row">

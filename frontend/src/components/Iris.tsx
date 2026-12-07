@@ -15,6 +15,7 @@ import IrisDesigns from './IrisDesigns';
 import IrisFicha from './IrisFicha';
 import IrisBatch, { type PickedFolder } from './IrisBatch';
 import { OPEN_DESIGN_EVENT, hasPendingDesign, openDocumentInDesign } from '../services/Design';
+import { buscaReversa } from '../services/Odin';
 
 type Kind = 'image' | 'video' | 'pdf';
 type Source = 'athena' | 'chat' | 'gerada' | 'arquivos' | 'computer';
@@ -201,6 +202,8 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   const [confirmTrash, setConfirmTrash] = useState(false);
   const [trashing, setTrashing] = useState(false);
   const [trashError, setTrashError] = useState('');
+  // Depois de excluir, a vizinha entra deslizando (da direita; da esquerda quando era a última).
+  const [entering, setEntering] = useState<{ key: string; back: boolean } | null>(null);
   const [loading, setLoading] = useState(false);
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDE) !== '0');
   const [width, setWidth] = useState(() => clampSide(Number(localStorage.getItem(SIDE_WIDTH)) || sideWidth.initial));
@@ -545,6 +548,7 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     setUpscaling(false); setUpscaled('');
     setConfirmTrash(false);
     setTrashError('');
+    setEntering(null);
     setOpen(null);
     setOutside(null);
   }
@@ -558,10 +562,14 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
       if (outside) {
         const rest = outside.filter(i => i.key !== item.key);
         const at = outside.findIndex(i => i.key === item.key);
-        if (rest.length) { setConfirmTrash(false); setOutside(rest); setOpen(rest[Math.min(at, rest.length - 1)].key); return; }
+        if (rest.length) { const next = rest[Math.min(at, rest.length - 1)]; setConfirmTrash(false); setEntering({ key: next.key, back: at >= rest.length }); setOutside(rest); setOpen(next.key); return; }
         closeViewer(); return;
       }
-      closeViewer();
+      // Na biblioteca: segue para a próxima da lista aberta (ou a anterior, se era a última); sem nenhuma, fecha.
+      const at = list.findIndex(i => i.key === item.key);
+      const next = list[at + 1] ?? list[at - 1] ?? null;
+      if (next && next.key !== item.key) { setConfirmTrash(false); setUpscaled(''); setEntering({ key: next.key, back: !list[at + 1] }); setOpen(next.key); }
+      else closeViewer();
       await load();
     } catch (e) {
       setTrashError(errorText(e));
@@ -607,6 +615,8 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
   const copyItems = (item: Item) => [
     ...(item.kind === 'image' ? [{ label: 'Copiar imagem', icon: <CopyIcon size={15} />, onSelect: () => void copyImage(mediaOf(item)).catch(e => setError(`Não deu para copiar a imagem: ${errorText(e)}`)) }] : []),
     { label: 'Copiar caminho', icon: <FileIcon size={15} />, onSelect: () => void copyPath(mediaOf(item)).catch(e => setError(`Não deu para copiar o caminho: ${errorText(e)}`)) },
+    // Busca reversa: abre o cartão de confirmação no Odin (nada é enviado antes dele).
+    ...(item.kind === 'image' ? [{ label: 'Busca reversa no Odin', icon: <BrandMark name="odin" size={15} />, onSelect: () => void localPath(mediaOf(item)).then(buscaReversa).catch(e => setError(errorText(e))) }] : []),
   ];
   // Clique direito num arquivo da grade: as mesmas ações do visualizador.
   const editable = (item: Item) => item.kind === 'video' || (item.kind === 'image' && !/\.gif$/i.test(item.name));
@@ -737,8 +747,13 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
     {designing && <main className="iris-grid-area"><IrisDesigns active={active && designing} onCount={setDesignCount} onExported={() => void load()} onBack={problem => void backFromDesign(problem)} /></main>}
     <main className="iris-grid-area" ref={grid} hidden={designing} onPointerDown={startDrag} onClickCapture={event => { if (dragged.current) { event.preventDefault(); event.stopPropagation(); } }}>
       <div className="iris-controls">
+      <div className="iris-controls-start">
       <button className={picking ? 'ghost-button iris-pick-toggle active' : 'ghost-button iris-pick-toggle'} aria-pressed={picking}
         onClick={() => { if (picking) clearPicks(); else setPicking(true); }}>{picking ? 'Cancelar seleção' : 'Selecionar'}</button>
+      {/* As ações da seleção ficam ao lado do botão, não num rodapé. */}
+      {picking && !designing && <IrisBatch items={pickedItems} folders={[...pickedFolders.values()]} onClear={clearPicks}
+        onChanged={() => { setPicked(new Set()); setPickedFolders(new Map()); anchor.current = null; void load(); }} />}
+      </div>
       <label className="iris-order">Ordenar por <select aria-label="Ordenar por" value={order} onChange={event => {
         const value = event.target.value as Order;
         setOrder(value); setShown(PAGE); localStorage.setItem('ayla-iris-ordem', value);
@@ -765,18 +780,11 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
           </>}
       {box && <div className="iris-marquee" aria-hidden="true" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
     </main>
-    {picking && !designing && <IrisBatch items={pickedItems} folders={[...pickedFolders.values()]} onClear={clearPicks}
-      onChanged={() => { setPicked(new Set()); setPickedFolders(new Map()); anchor.current = null; void load(); }} />}
     </section>
     {menu.element}
     {current && <div className="iris-viewer" role="dialog" aria-modal="true" aria-label={current.name} onClick={() => { if (!confirmTrash) closeViewer(); }}>
       <header className="iris-viewer-bar" onClick={e => e.stopPropagation()}>
-        <span className="iris-viewer-title">{renaming !== null
-          ? <form className="iris-rename" onSubmit={e => { e.preventDefault(); void renameCurrent(current, renaming); }}>
-              <input autoFocus value={renaming} maxLength={200} aria-label={`Novo nome de ${current.name}`} title="Novo nome (a extensão fica)" onFocus={e => e.currentTarget.select()}
-                onChange={e => setRenaming(e.target.value)} onBlur={() => void renameCurrent(current, renaming)} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setRenaming(null); } }} />
-            </form>
-          : <b>{current.name}</b>}<small>{itemLocation(current)} · {day(current.date)} · {size(current.bytes)}</small></span>
+        <span className="iris-viewer-title"><b>{current.name}</b><small>{itemLocation(current)} · {day(current.date)} · {size(current.bytes)}</small></span>
         <span className="iris-viewer-count">{index + 1} de {list.length}</span>
         <button className="icon-button" data-tip="Renomear" aria-label="Renomear" onClick={() => setRenaming(current.name.replace(/\.[^.]+$/, ''))}><CursorTextIcon size={17} /></button>
         {onOpenInAyla && <button className="icon-button" data-tip="Abrir na Ayla" aria-label="Abrir na Ayla (conversa nova com este arquivo)" onClick={() => void openInAyla(current)}><BrandMark name="ayla" size={18} /></button>}
@@ -800,13 +808,32 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
         onChanged={() => void load()} onClose={() => setSheet(false)} />}
       {upscaling && <IrisUpscale key={current.key} target={{ file: current.file, root: current.root, path: current.path, name: current.name, src: `${url(current)}?v=${current.date}-${current.bytes}` }} onDone={result => void afterUpscale(result)} onClose={() => setUpscaling(false)} />}
       {upscaled && !upscaling && <div className="iris-upscale" role="status" onClick={e => e.stopPropagation()}><span>{upscaled}</span><button className="ghost-button" onClick={() => setUpscaled('')}>OK</button></div>}
-      {confirmTrash && <div className="iris-trash-confirm" role="group" aria-label="Confirmar exclusão" onClick={e => e.stopPropagation()}>
-        <span>Mover “{current.name}” para a lixeira do sistema?</span>
-        <button className="ghost-button" autoFocus disabled={trashing} onClick={() => { setConfirmTrash(false); setTrashError(''); }}>Cancelar</button>
-        <button className="ghost-button" disabled={trashing} onClick={() => void trashCurrent(current)}>Mover para a lixeira</button>
-        {trashError && <span role="alert">{trashError}</span>}
+      {confirmTrash && <div className="iris-modal-backdrop" onClick={e => { e.stopPropagation(); if (!trashing) { setConfirmTrash(false); setTrashError(''); } }}>
+        <div className="iris-modal" role="alertdialog" aria-modal="true" aria-label="Confirmar exclusão" onClick={e => e.stopPropagation()}>
+          <b>Excluir imagem</b>
+          <p>Mover “{current.name}” para a lixeira do sistema?</p>
+          {trashError && <p role="alert" className="iris-upscale-error">{trashError}</p>}
+          <div className="iris-modal-actions">
+            <button className="ghost-button" autoFocus disabled={trashing} onClick={() => { setConfirmTrash(false); setTrashError(''); }}>Cancelar</button>
+            <button className="danger-action" disabled={trashing} onClick={() => void trashCurrent(current)}>Mover para a lixeira</button>
+          </div>
+        </div>
       </div>}
-      <div className="iris-stage" onClick={e => e.stopPropagation()} onContextMenu={current.kind === 'image' && !editing ? viewerMenu(current) : undefined}>
+      {renaming !== null && <div className="iris-modal-backdrop" onClick={e => { e.stopPropagation(); setRenaming(null); }}>
+        <form className="iris-modal" role="dialog" aria-modal="true" aria-label="Renomear" onClick={e => e.stopPropagation()} onSubmit={e => { e.preventDefault(); void renameCurrent(current, renaming); }}>
+          <b>Renomear</b>
+          <label className="iris-modal-field">
+            <span>Novo nome (a extensão {current.name.match(/\.[^.]+$/)?.[0] ?? ''} fica)</span>
+            <input autoFocus value={renaming} maxLength={200} aria-label={`Novo nome de ${current.name}`} onFocus={e => e.currentTarget.select()}
+              onChange={e => setRenaming(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setRenaming(null); } }} />
+          </label>
+          <div className="iris-modal-actions">
+            <button type="button" className="ghost-button" onClick={() => setRenaming(null)}>Cancelar</button>
+            <button type="submit" className="primary-action" disabled={!renaming.trim()}>Renomear</button>
+          </div>
+        </form>
+      </div>}
+      <div className={entering?.key === current.key ? `iris-stage entering${entering.back ? ' back' : ''}` : 'iris-stage'} onAnimationEnd={() => setEntering(null)} onClick={e => e.stopPropagation()} onContextMenu={current.kind === 'image' && !editing ? viewerMenu(current) : undefined}>
         {/* Com o editor aberto, o vídeo do visualizador sai (um player a menos aberto). */}
         {!editing && <MediaView key={current.key + current.date + current.bytes} media={mediaOf(current)} name={current.name} kind={current.kind} version={`${current.date}-${current.bytes}`} autoPlay onError={setError} />}
       </div>
