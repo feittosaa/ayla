@@ -89,10 +89,12 @@ const localTarget = (value: string) => {
   catch { return value; }
 };
 // Markdown com GFM (como o modo Ver e o Obsidian): endereços soltos (https://… e www.…) viram
-// links clicáveis, além de tachado e caixas de tarefa.
+// links clicáveis, além de tachado e caixas de tarefa. Sem título sublinhado (texto + linha de
+// "-" ou "="): um hífen digitado sob o texto fica hífen, sem transformar a linha de cima em título.
 const language = markdown({
   base: markdownLanguage,
   extensions: {
+    remove: ['SetextHeading'],
     defineNodes: ['AthenaLink'],
     parseInline: [{
       name: 'AthenaLink',
@@ -324,7 +326,7 @@ function decorations(view: EditorView, options: { current: Props }) {
         hide(from, to);
         return false;
       }
-      if (name.startsWith('ATXHeading') || name.startsWith('SetextHeading')) {
+      if (name.startsWith('ATXHeading')) {
         ranges.push(Decoration.line({ class: `athena-heading athena-heading-${name.slice(-1)}` }).range(line.from));
       }
       if (styles[name]) ranges.push(Decoration.mark({ class: styles[name] }).range(from, to));
@@ -381,7 +383,7 @@ export default function AthenaEditor(props: Props) {
         keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap]),
         EditorView.lineWrapping, placeholder('Comece a escrever…'),
         EditorView.contentAttributes.of({ 'aria-label': 'Conteúdo da nota', spellcheck: 'true' }),
-        EditorView.inputHandler.of((view, from, to, text) => {
+        EditorView.inputHandler.of((view, _from, _to, text) => {
           if (view.state.readOnly || view.composing) return false;
           // ">" com texto selecionado vira citação nas linhas selecionadas (como no Obsidian), sem apagar o texto.
           if (text === '>' && view.state.selection.ranges.some(r => !r.empty)) {
@@ -397,14 +399,7 @@ export default function AthenaEditor(props: Props) {
             view.dispatch(view.state.update({ changes, userEvent: 'input.type' }));
             return true;
           }
-          if (text !== '-' || from !== to) return false;
-          const line = view.state.doc.lineAt(from);
-          if (line.number === 1 || line.length || !view.state.doc.line(line.number - 1).text.trim()) return false;
-          for (let node = syntaxTree(view.state).resolveInner(from, -1); node.parent; node = node.parent) {
-            if (node.name === 'FencedCode' || node.name === 'CodeBlock') return false;
-          }
-          view.dispatch({ changes: { from, insert: '\n-' }, selection: { anchor: from + 2 }, userEvent: 'input.type' });
-          return true;
+          return false;
         }),
         readOnly.current.of(EditorState.readOnly.of(initial.readOnly)),
         EditorView.domEventHandlers({
