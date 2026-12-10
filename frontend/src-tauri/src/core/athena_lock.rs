@@ -91,7 +91,16 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(bytes)
 }
 
+/// Teto dos parâmetros lidos do `.athena-lock.json` (que chega pelo Git): um valor absurdo
+/// esgotaria a memória ou travaria a Athena ao digitar a senha. Os usados são 64 MiB e 3 passagens.
+const MAX_MEMORY_KIB: u32 = 1024 * 1024;
+const MAX_ITERATIONS: u32 = 64;
+const MAX_PARALLELISM: u32 = 16;
+
 fn derive(password: &str, salt: &[u8], memory: u32, iterations: u32, parallelism: u32) -> Result<Zeroizing<[u8; 32]>, String> {
+    if memory > MAX_MEMORY_KIB || iterations > MAX_ITERATIONS || parallelism > MAX_PARALLELISM {
+        return Err("Proteção da pasta inválida".into());
+    }
     let params = Params::new(memory, iterations, parallelism, Some(32)).map_err(|_| "Proteção da pasta inválida")?;
     let mut out = Zeroizing::new([0u8; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
@@ -840,6 +849,14 @@ pub fn end_session(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parametros_absurdos_do_arquivo_sao_recusados_antes_de_derivar() {
+        assert!(derive("senha-longa", &[0u8; 16], 64 * 1024 * 1024, 3, 1).is_err(), "64 GiB");
+        assert!(derive("senha-longa", &[0u8; 16], 1024, 1_000_000, 1).is_err());
+        assert!(derive("senha-longa", &[0u8; 16], 1024, 1, 1000).is_err());
+        assert!(derive("senha-longa", &[0u8; 16], 1024, 1, 1).is_ok());
+    }
+
     use super::*;
 
     fn temp() -> PathBuf {
