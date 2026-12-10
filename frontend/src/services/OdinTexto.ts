@@ -15,10 +15,18 @@ export type Pesquisa = {
   id: string; tipo: 'pesquisa'; titulo: string; criada: number; pergunta: string; nivel: Nivel; estado: 'pronta' | 'interrompida' | 'sem_relatorio';
   relatorio: string; extrato?: string; origem: string; avisos?: string[]; consultas: string[]; fontes: Fonte[]; medidas: Medidas;
 };
-export type ItemReverso = { titulo: string; url: string; miniatura?: string | null; semelhanca?: number | null; detalhe: string };
-export type Resultado = { site: string; nome: string; estado: 'ok' | 'vazio' | 'abrir' | 'bloqueado' | 'erro'; mensagem: string; abrir?: string | null; itens: ItemReverso[]; ms: number };
-export type Reversa = { id: string; tipo: 'reversa'; titulo: string; criada: number; estado: string; nome: string; miniatura: string; resultados: Resultado[]; medidas: Record<string, number> };
-export type Resumo = { id: string; tipo: 'pesquisa' | 'reversa' | 'musica'; titulo: string; criada: number; estado: string };
+export type ItemReverso = { titulo: string; url: string; miniatura?: string | null; semelhanca?: number | null; detalhe: string; imagem?: string; largura?: number; altura?: number };
+/** Resumo da busca reversa: provável original, o que é e quem é (nomes citados nas páginas achadas). */
+export type ResumoReverso = {
+  original?: { imagem: string; largura: number; altura: number; pagina?: string | null; titulo?: string | null; site: string } | null;
+  o_que_e: string[];
+  nomes: { nome: string; tipo: 'perfil' | 'nome'; rede: string; url: string; sites: string[] }[];
+  pedidos: { titulo: string; url: string }[];
+  paginas_lidas: number; ms: number;
+};
+export type Resultado = { site: string; nome: string; estado: 'ok' | 'vazio' | 'abrir' | 'bloqueado' | 'erro'; mensagem: string; abrir?: string | null; itens: ItemReverso[]; ms: number; etiquetas?: string[] };
+export type Reversa = { id: string; tipo: 'reversa'; titulo: string; criada: number; estado: string; nome: string; miniatura: string; resultados: Resultado[]; resumo?: ResumoReverso; medidas: Record<string, number> };
+export type Resumo = { id: string; tipo: 'pesquisa' | 'reversa' | 'musica'; titulo: string; criada: number; estado: string; pergunta?: string | null };
 /** Busca de música. */
 export type Lembrado = { linhas: string[]; frase: string; pontos: number };
 export type Video = { id: string; titulo: string; canal: string; duracao: string; visualizacoes: number };

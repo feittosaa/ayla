@@ -199,7 +199,6 @@ mod tests {
 
 // Comandos da janela da Athena.
 use super::services::Core;
-use tauri_plugin_dialog::DialogExt;
 
 fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> impl std::future::Future<Output = Result<T, String>> {
     async move { tauri::async_runtime::spawn_blocking(work).await.map_err(|_| "Falha no editor".to_string()) }
@@ -214,10 +213,9 @@ fn openable(path: &Path) -> bool {
 
 #[tauri::command]
 pub async fn pad_open_dialog(app: tauri::AppHandle, pad: tauri::State<'_, Pad>) -> Result<Vec<String>, String> {
-    let dialog = app.clone();
     // Só textos e notas (.txt e .md) aparecem no seletor; o filtro se repete aqui por garantia.
-    let chosen = blocking(move || dialog.dialog().file().set_title("Abrir").add_filter("Textos e notas", OPEN_EXTENSIONS).blocking_pick_files()).await?.unwrap_or_default();
-    let paths: Vec<PathBuf> = chosen.into_iter().filter_map(|p| p.into_path().ok()).filter(|p| openable(p)).collect();
+    let chosen = crate::seletor::escolher(&app, crate::seletor::Pedido::arquivos().titulo("Abrir").filtro("Textos e notas", OPEN_EXTENSIONS)).await?;
+    let paths: Vec<PathBuf> = chosen.into_iter().filter(|p| openable(p)).collect();
     for path in &paths { pad.allow(path); }
     Ok(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
 }
@@ -225,13 +223,9 @@ pub async fn pad_open_dialog(app: tauri::AppHandle, pad: tauri::State<'_, Pad>) 
 /// "Salvar como": devolve o caminho escolhido (liberado) ou `None` se a pessoa cancelou.
 #[tauri::command]
 pub async fn pad_save_dialog(app: tauri::AppHandle, pad: tauri::State<'_, Pad>, name: String, folder: Option<String>) -> Result<Option<String>, String> {
-    let dialog = app.clone();
-    let chosen = blocking(move || {
-        let mut picker = dialog.dialog().file().set_title("Salvar como").set_file_name(&name);
-        if let Some(folder) = folder.filter(|f| Path::new(f).is_dir()) { picker = picker.set_directory(folder); }
-        picker.blocking_save_file()
-    }).await?;
-    let Some(path) = chosen.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let mut pedido = crate::seletor::Pedido::salvar(&name).titulo("Salvar como");
+    if let Some(folder) = folder.filter(|f| Path::new(f).is_dir()) { pedido = pedido.em(PathBuf::from(folder)); }
+    let Some(path) = crate::seletor::um(&app, pedido).await? else { return Ok(None) };
     pad.allow(&path);
     Ok(Some(path.to_string_lossy().into_owned()))
 }
