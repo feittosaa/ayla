@@ -7499,12 +7499,12 @@ pub fn memory_delete(state: tauri::State<'_, Core>, id: String) -> Result<(), St
 pub async fn reminder_tick(app: &tauri::AppHandle) {
     use tauri::{Emitter, Manager};
     let Some(state) = app.try_state::<Core>() else { return };
-    let Ok(prefs) = state.prefs() else { return };
     let now = reminders::to_unix(reminders::now_local());
     let Ok(due) = state.store.lock().map(|db| db.reminders(Some(now)).unwrap_or_default()) else { return };
     if due.is_empty() {
         return;
     }
+    let Ok(prefs) = state.prefs() else { return };
     let local_now = reminders::from_unix(now);
     for reminder in due {
         let repeat = reminders::Repeat::parse(&reminder.repeat);

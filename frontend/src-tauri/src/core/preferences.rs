@@ -354,15 +354,43 @@ impl Preferences {
 
 pub struct PreferenceStore {
     path: PathBuf,
+    /// Última leitura válida e a versão do arquivo (data e tamanho) de onde veio: quase todo
+    /// comando lê as preferências, e reler e validar o JSON a cada miniatura ou volta dos
+    /// lembretes é trabalho repetido. Uma edição de fora muda a data e invalida.
+    cache: std::sync::Mutex<Option<(FileVersion, Preferences)>>,
+}
+
+type FileVersion = (std::time::SystemTime, u64);
+
+fn version_of(meta: &fs::Metadata) -> Option<FileVersion> {
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 impl PreferenceStore {
     pub fn new(directory: &Path) -> Self {
         Self {
             path: directory.join("preferences.json"),
+            cache: std::sync::Mutex::new(None),
         }
     }
     pub fn load(&self) -> io::Result<Preferences> {
+        let version = match fs::metadata(&self.path) {
+            Ok(meta) => version_of(&meta),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Preferences::initial()),
+            Err(error) => return Err(error),
+        };
+        if let (Some(version), Ok(cache)) = (version, self.cache.lock()) {
+            if let Some((_, value)) = cache.as_ref().filter(|(cached, _)| *cached == version) {
+                return Ok(value.clone());
+            }
+        }
+        let value = self.read()?;
+        if let (Some(version), Ok(mut cache)) = (version, self.cache.lock()) {
+            *cache = Some((version, value.clone()));
+        }
+        Ok(value)
+    }
+    fn read(&self) -> io::Result<Preferences> {
         match fs::read(&self.path) {
             Ok(bytes) => {
                 let mut value: Preferences =
@@ -397,13 +425,36 @@ impl PreferenceStore {
             .open(&temporary)?;
         file.write_all(&serde_json::to_vec_pretty(value).map_err(io::Error::other)?)?;
         file.sync_all()?;
-        fs::rename(temporary, &self.path)
+        fs::rename(temporary, &self.path)?;
+        // A próxima leitura relê do disco (a data mudou), já com o que foi salvo.
+        if let Ok(mut cache) = self.cache.lock() { *cache = None; }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cached_load_follows_saves_and_outside_edits() {
+        let dir = std::env::temp_dir().join(format!("ayla-prefs-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = PreferenceStore::new(&dir);
+        assert_eq!(store.load().unwrap().personality, Preferences::initial().personality, "sem arquivo");
+        let mut prefs = store.load().unwrap();
+        prefs.personality = "primeira".into();
+        store.save(&prefs).unwrap();
+        assert_eq!(store.load().unwrap().personality, "primeira");
+        assert_eq!(store.load().unwrap().personality, "primeira", "do cache");
+        // Edição de fora (outro processo da Ayla, o usuário): a data muda e a leitura acompanha.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        prefs.personality = "de fora, mais longa".into();
+        fs::write(dir.join("preferences.json"), serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert_eq!(store.load().unwrap().personality, "de fora, mais longa");
+        fs::write(dir.join("preferences.json"), b"{quebrado").unwrap();
+        assert!(store.load().is_err(), "arquivo inválido não volta do cache");
+        fs::remove_dir_all(&dir).unwrap();
+    }
     #[test]
     fn response_source_is_kept_and_validated() {
         let mut prefs = Preferences::default();
