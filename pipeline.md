@@ -1,6 +1,6 @@
 # Ayla — Pipeline
 
-Atualizada em **10/12/2026** · Branch: `feature/hand-leitura`, criada da `development` (`da79e9e`).
+Atualizada em **10/12/2026** · Branch: `feature/auditoria-codigo`, criada da `development` (`3000358`).
 
 ## 1. Ideia e decisões confirmadas
 
@@ -797,6 +797,23 @@ A Ayla vai além de um chatbot: vai reunir projetos e produtos (como a Moneta) q
 - **Limites:** mover entre raízes (de um cofre para outro) ainda não; anexos que não são imagem aparecem como link; tags aninhadas aparecem como texto inteiro (`rpg/sessão`).
 - [x] **Exclusões sempre com confirmação (pedido de 21/11/2026).** Toda ação de apagar, remover, cancelar ou fechar com efeito persistente pede um segundo passo (componente `Confirm`), dizendo o que acontece com os dados: memórias (painel e "Desfazer" na conversa), lembretes, anexos na caixa de mensagem, sair/remover chave da nuvem, esquecer chave do provedor próprio, fechar cofre; conversas, projetos, arquivos, notas, modelos e órgãos já pediam.
 
+### Auditoria do código (branch `feature/auditoria-codigo`, 10/12/2026, pedido do usuário)
+
+Revisão de segurança, correção, desempenho e organização com as skills security-audit (Cloudflare, em modo de orientação, sem subagentes), ponytail-audit, impeccable, hallmark e as de engenharia do mattpocock, instaladas em `~/.claude/skills`. Commits separados por correção, cada um com teste de regressão que falha no código antigo.
+
+- [x] **Conflito de nota na mesma fração de segundo.** A versão da nota era a data em segundos e só valia se fosse maior: uma gravação de fora (Git, Obsidian) no mesmo segundo do último salvamento era sobrescrita. Agora é em milissegundos e qualquer diferença conta, como no bloco de texto. Conferido no app de teste: gravação de fora logo depois de salvar preservada, com o aviso de conflito.
+- [x] **Hand: abrir direto só o que não executa.** O plano pode vir da nuvem; `xdg-open`, `gio open` e `gtk-launch` rodavam sem confirmação com qualquer argumento (um `.exe` pelo Wine, `.jar`, AppImage ou um endereço com dados). Agora só pastas e imagem, vídeo, áudio, PDF ou documento abrem direto; `gtk-launch` só com o programa; `sort --compress-program` pede.
+- [x] **Hand: saída do comando com teto na leitura.** A saída inteira era juntada na memória antes do corte de 64 KiB; um `cat` de arquivo grande (leitura roda sem pedir) podia esgotar a RAM.
+- [x] **Posições de texto ao procurar em minúsculas.** Letras como İ, K (kelvin) e Ω mudam de tamanho em bytes em `to_lowercase()`: na anonimização, pânico ou senha ditada indo sem troca para a nuvem; no preço das rotinas, laço infinito (CPU a 100%); nas abas e fichas, trechos errados. Agora `to_ascii_lowercase()`.
+- [x] **Odin: endereço público.** `127.1`, `0x7f.1`, `0177.0.0.1` e `2130706433` passavam pela checagem, e um domínio que resolve para 127.0.0.1 ou a rede local também. Agora o host é lido como o cliente HTTP o lê (WHATWG) e os clientes do Odin e das abas usam um resolvedor que descarta IPs não públicos, também depois de redirecionar. Liga o recurso `net` do tokio (já dependência).
+- [x] **Pastas protegidas: teto nos parâmetros do Argon2** lidos do `.athena-lock.json` (chega pelo Git): até 1 GiB, 64 passagens e 16 linhas.
+- [x] **Desempenho, medido:** preferências em cache conferido pela data do arquivo (234 µs → 1,3 µs por leitura; mais de 120 chamadas, inclusive por miniatura e a cada 2 s); índice das notas numa transação (2.000 notas: 6,0 s → 55 ms, com o banco travado esse tempo todo antes); vetores das notas por lote; streaming da conversa sem reanalisar o Markdown de todas as mensagens a cada token (conversa de 40 mensagens: 206 ms → ~5 ms por atualização, uma vez por quadro). A busca semântica (15 mil trechos de 768 dimensões, ~50 ms por pedido) foi medida e ficou como está.
+- [x] **Organização:** `services.rs` (9.536 linhas) separado por assunto em `services/{notas,biblioteca,galeria,fichas_cmd,bases_cmd,nuvem,memoria,lembretes}.rs`, sem mudar comportamento; código morto removido; lint do cliente limpo; testes que capturam a tela real ou exigem o backend legado ficam ignorados por padrão.
+
+**Validação:** 406 testes Rust passam (os 2 ignorados de ambiente rodaram à parte: FFmpeg e backend legado com banco temporário), 21 Python, 80 do cliente, tipos, lint e build. No app de teste (release, perfil descartável, workspace 10): um comando de cada módulo novo pela IPC real e o conflito de nota de ponta a ponta. Release instalada e reaberta em segundo plano, como estava. Sem chamadas de rede, nuvem ou chaves.
+
+**Pendente de decisão do usuário:** remover o backend Python legado (a interface não chama mais `backend_connection`); passar as cores fixas (~270) e espaçamentos fora da escala para tokens (aponta a hallmark; muda pouco a aparência); auditoria de segurança completa da Cloudflare com ~113 subagentes (~2 h); dividir `chat()` (800 linhas) depois de um teste de integração com modelo simulado; versão das notas protegidas em milissegundos (exige migrar o índice cifrado).
+
 ### Depois
 
 Athena e outros órgãos → Biblioteca e retrospectivas. Mercúrio permanece como proposta de comparação de preços. Evolução de voz e multimodalidade será guiada pelos casos de uso e medições do P1. Instalação Linux por terminal entrou na rodada desktop acima. O port Windows e seu instalador .exe terão escopo próprio.
@@ -807,7 +824,7 @@ Athena e outros órgãos → Biblioteca e retrospectivas. Mercúrio permanece co
 - Backend: da raiz, `PYTHONPATH=backend .venv/bin/python -m unittest discover -s backend/tests -v`.
 - Cliente/build: em `frontend`, `npm test`, `npm run build` e `npm run lint`.
 - Tipos: em `frontend`, `tsc --noEmit --strict --jsx react-jsx --module esnext --moduleResolution bundler --target es2022 --lib es2022,dom --allowImportingTsExtensions --skipLibCheck src/App.tsx src/components/Chat.tsx src/services/Api.ts` (compilador disponível neste ambiente).
-- Desktop: em `frontend/src-tauri`, `cargo check --locked`; teste de processo com banco descartável inexistente: `AYLA_DB_PATH=/tmp/ayla-lifecycle-test.db AYLA_LOCAL_ENABLED=false AYLA_CLOUD_ENABLED=false cargo test --locked --lib`.
+- Desktop: em `frontend/src-tauri`, `AYLA_SEM_BRAVE=1 cargo test --locked` (testes com rede, modelos reais, tela real ou backend legado ficam ignorados por padrão). Teste de processo do backend legado com banco descartável inexistente: `AYLA_DB_PATH=/tmp/ayla-lifecycle-test.db AYLA_LOCAL_ENABLED=false AYLA_CLOUD_ENABLED=false cargo test --locked -- --ignored backend_lifecycle_without_ai`.
 - Backup: `python backend/backup.py`. Restauração: fechar a Ayla, preservar o banco atual e copiar o backup para o caminho do banco. `AYLA_DB_PATH` substitui o banco legado. O banco nativo fica no diretório de dados do Tauri; `AYLA_DATA_DIR` permite um diretório descartável em desenvolvimento. Use o backup nativo na tela de ajustes para os novos dados.
 
 As variáveis documentadas em `backend/.env.example` são recursos de desenvolvimento, não a experiência de instalação do produto. O arquivo não é carregado automaticamente. Neste ambiente, o Cargo foi validado com cache temporário em `/tmp/ayla-p0-cargo`; isso não é requisito do projeto.
