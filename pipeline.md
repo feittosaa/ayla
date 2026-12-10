@@ -814,13 +814,19 @@ Revisão de segurança, correção, desempenho e organização com as skills sec
 
 **Decisões aprovadas pelo usuário (10/12/2026), em andamento:** backend Python legado removido (feito); cores e espaçamentos em tokens; auditoria completa da Cloudflare com subagentes; dividir `chat()` depois de um teste de integração com modelo simulado; versão das notas protegidas em milissegundos.
 
+**Retomada da auditoria.** Na branch, a interface já usa os tokens de cor e espaçamento. A conversa ganhou teste com servidor de texto simulado antes da extração dos atalhos de `chat()`. Três regressões foram reconferidas no mesmo perfil descartável: montar migrações na raiz da base, preservar o livro quando o progresso não pode ser salvo e editar a nota protegida com a versão lida. As três passaram.
+- **Iris:** cada salvamento de documento guarda uma cópia distinta da versão anterior. O teste com duas edições seguidas conferiu as duas cópias, o documento final e a preservação de um arquivo vizinho.
+- **Rotinas propostas na conversa:** o modelo pode sugerir um comando, mas a aprovação, a permissão de nuvem e o histórico de execução vêm da Ayla. Passaram o teste de permissões, o de pedidos de rotina e o da conversa com modelo simulado. A política de aprovação entre computadores continua pendente de decisão.
+- **EPUB:** os dois renderizadores passaram a desativar scripts da publicação no próprio iframe. A checagem de sintaxe e o teste de política do livro passaram. Paginação, seleção e eventos no WebKit ainda precisam de validação nos dois layouts.
+- **Cobertura em aberto:** 33 de 52 unidades do plano original têm arquivo de resultado na revisão Cloudflare. Esses resultados ainda precisam ser confrontados com a árvore atual. Suíte completa, release local e relatório final na Athena ficam para o fechamento.
+
 ### Depois
 
 Athena e outros órgãos → Biblioteca e retrospectivas. Mercúrio permanece como proposta de comparação de preços. Evolução de voz e multimodalidade será guiada pelos casos de uso e medições do P1. Instalação Linux por terminal entrou na rodada desktop acima. O port Windows e seu instalador .exe terão escopo próprio.
 
 ## 5. Comandos de desenvolvimento e verificação
 
-- Desktop Linux: na pasta `frontend`, `npm run tauri -- dev`. Para testar sem baixar modelos de novo: `AYLA_MODEL_CACHE=/var/tmp/ayla-benchmark AYLA_DATA_DIR=<pasta descartável>`. Requer Rust/Cargo (mínimo declarado 1.89 pelas dependências Linux; validado em 1.99.1) e WebKitGTK. A `.venv` é necessária para o backend Python legado; a tela inicial nativa não depende dela. Nenhuma IA precisa estar instalada. `AYLA_PYTHON` permite apontar outro interpretador.
+- Desktop Linux: na pasta `frontend`, `npm run tauri -- dev`. Para testar sem baixar modelos de novo: `AYLA_MODEL_CACHE=/var/tmp/ayla-benchmark AYLA_DATA_DIR=<pasta descartável>`. Requer Rust/Cargo (mínimo declarado 1.89 pelas dependências Linux; validado em 1.99.1) e WebKitGTK. Nenhuma IA precisa estar instalada.
 - Cliente/build: em `frontend`, `npm test`, `npm run build` e `npm run lint`.
 - Tipos: em `frontend`, `tsc --noEmit --strict --jsx react-jsx --module esnext --moduleResolution bundler --target es2022 --lib es2022,dom --allowImportingTsExtensions --skipLibCheck src/App.tsx src/components/Chat.tsx src/services/Api.ts` (compilador disponível neste ambiente).
 - Desktop: em `frontend/src-tauri`, `AYLA_SEM_BRAVE=1 cargo test --locked` (testes com rede, modelos reais ou tela real ficam ignorados por padrão).
