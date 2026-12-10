@@ -342,8 +342,30 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 .note-banner-margin { box-sizing: border-box; min-height: 48px; max-width: 1080px; margin: 0 auto; padding: 6px 48px; }
 .note-banner-margin > button { opacity: 0; }
 .import-dialog h2, .lock-dialog h2 { display: flex; align-items: center; gap: 8px; }
+.import-dialog { width: min(560px, 100%); }
+.import-dialog.reviewing { width: min(760px, 100%); max-height: calc(100vh - 40px); }
+.import-dialog .import-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.import-dialog .import-place { display: inline-flex; align-items: center; gap: 6px; max-width: 50%; padding: 4px 10px; border-radius: 999px; background: var(--ayla-control); color: var(--ayla-text-soft); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.import-dialog .import-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.import-dialog .import-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 16px; border: 1px solid var(--ayla-border-soft); border-radius: calc(12px * var(--ayla-round, 1)); background: var(--ayla-control); color: var(--ayla-text); text-align: left; cursor: pointer; transition: border-color 120ms, background 120ms; }
+.import-dialog .import-choice:hover:not(:disabled), .import-dialog .import-choice:focus-visible { border-color: var(--ayla-accent); background: color-mix(in srgb, var(--ayla-accent) 10%, var(--ayla-control)); }
+.import-dialog .import-choice:disabled { opacity: .55; cursor: default; }
+.import-dialog .import-choice b { font-size: 14px; font-weight: 600; }
+.import-dialog .import-choice small { font-size: 12px; line-height: 1.45; color: var(--ayla-text-faint); }
+.import-dialog .import-choice-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: calc(10px * var(--ayla-round, 1)); background: color-mix(in srgb, var(--ayla-accent) 16%, transparent); color: var(--ayla-accent); }
 .import-dialog .import-hint { font-size: 12.5px; color: var(--ayla-text-faint); }
-.import-dialog .import-result { color: var(--ayla-text); }
+.import-dialog .import-summary { color: var(--ayla-text); font-size: 14px; }
+.import-dialog .import-summary span { color: var(--ayla-text-faint); }
+.import-dialog .import-summary .import-skipped { color: var(--ayla-warning, #e0a030); }
+.import-dialog .import-grid { list-style: none; margin: 0; padding: 2px; display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; overflow-y: auto; min-height: 0; max-height: 52vh; }
+.import-dialog .import-grid li { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.import-dialog .import-thumb { display: grid; place-items: center; aspect-ratio: 1; border-radius: calc(10px * var(--ayla-round, 1)); background: var(--ayla-control); color: var(--ayla-text-faint); overflow: hidden; }
+.import-dialog .import-more .import-thumb { font-size: 18px; font-weight: 600; color: var(--ayla-text-soft); }
+.import-dialog .import-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.import-dialog .import-name { font-size: 12.5px; color: var(--ayla-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.import-dialog .import-grid small { font-size: 11px; color: var(--ayla-text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.import-dialog .import-actions { display: flex; align-items: center; gap: 8px; }
+.import-dialog .import-spacer { flex: 1; }
 .text-file .text-editor { box-sizing: border-box; width: 100%; min-height: 60vh; padding: 12px 14px; border: 1px solid var(--ayla-border-soft); border-radius: calc(8px * var(--ayla-round, 1)); background: var(--ayla-control); color: var(--ayla-text); font: 14px/1.6 ui-monospace, monospace; resize: vertical; }
 .text-file .text-view { margin: 0; white-space: pre-wrap; word-break: break-word; font: 14px/1.6 ui-monospace, monospace; color: var(--ayla-text); }
 .lock-form { display: flex; flex-direction: column; gap: 12px; }

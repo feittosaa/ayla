@@ -1561,18 +1561,53 @@ pub async fn athena_set_banner(app: tauri::AppHandle, state: tauri::State<'_, Co
     Ok(json!({"content": content, "modified": modified}))
 }
 
-/// Importa para a pasta da raiz arquivos `.txt`/`.md` escolhidos, ou uma pasta inteira (com as
-/// subpastas), como notas `.md`. Os originais ficam onde estão.
+/// Miniatura (JPEG em data URL) de uma imagem de fora da Athena, para a revisão da importação.
+fn import_thumb(cache: &std::path::Path, source: &std::path::Path) -> Option<String> {
+    let thumb = media::thumbnail(cache, source, false)?;
+    fs::read(thumb).ok().map(|bytes| format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// Até quantas imagens ganham miniatura na revisão (as outras aparecem com o ícone).
+const IMPORT_THUMBS: usize = 60;
+
+/// Primeiro passo da importação: escolhe arquivos ou uma pasta e devolve o que entraria (nome,
+/// tipo, tamanho, miniatura), sem copiar nada. A cópia só acontece em `athena_import`, depois da
+/// confirmação na revisão.
 #[tauri::command]
-pub async fn athena_import(app: tauri::AppHandle, state: tauri::State<'_, Core>, root: String, folder: String, whole_folder: bool) -> Result<Value, String> {
-    use tauri::Emitter;
-    let dir = state.athena_path(&state.prefs()?, &root)?;
-    let pedido = if whole_folder { crate::seletor::Pedido::pasta() } else {
-        crate::seletor::Pedido::arquivos().filtro("Notas, imagens, PDFs e vídeos", &["md", "txt", "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "avif", "pdf", "mp4", "m4v", "webm", "mov", "ogv", "mkv"])
-    };
+pub async fn athena_import_pick(app: tauri::AppHandle, state: tauri::State<'_, Core>, whole_folder: bool, images: bool) -> Result<Value, String> {
+    let pedido = if whole_folder { crate::seletor::Pedido::pasta() }
+        else if images { crate::seletor::Pedido::arquivos().titulo("Importar imagens").filtro("Imagens", &["png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "avif"]) }
+        else { crate::seletor::Pedido::arquivos().filtro("Notas, imagens, PDFs e vídeos", &["md", "txt", "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "avif", "pdf", "mp4", "m4v", "webm", "mov", "ogv", "mkv"]) };
     let chosen: Vec<PathBuf> = crate::seletor::escolher(&app, pedido).await?;
     if chosen.is_empty() {
-        return Ok(json!({"imported": 0, "skipped": 0, "cancelled": true}));
+        return Ok(json!({"cancelled": true}));
+    }
+    let cache = thumbnails(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (notes, mut skipped) = athena::collect_imports(&chosen);
+        let (files, big) = athena::collect_files(&chosen);
+        skipped += big;
+        let mut items: Vec<Value> = notes.iter().map(|(relative, content)| json!({"name": format!("{relative}.md"), "kind": "note", "size": content.len()})).collect();
+        let mut thumbs = 0;
+        for (relative, source) in &files {
+            let mime = athena::attachment_mime(source).unwrap_or_default();
+            let kind = if mime.starts_with("image/") { "image" } else if mime == "application/pdf" { "pdf" } else { "video" };
+            let thumb = if kind == "image" && thumbs < IMPORT_THUMBS { thumbs += 1; import_thumb(&cache, source) } else { None };
+            items.push(json!({"name": relative, "kind": kind, "size": fs::metadata(source).map(|m| m.len()).unwrap_or(0), "thumb": thumb}));
+        }
+        json!({"paths": chosen, "items": items, "skipped": skipped})
+    }).await.map_err(|_| "Falha ao ler os arquivos escolhidos".into())
+}
+
+/// Importa para a pasta da raiz o que foi escolhido e revisado em `athena_import_pick`: notas
+/// `.txt`/`.md` (viram `.md`), imagens, PDFs e vídeos, com as subpastas. Os originais ficam onde estão.
+#[tauri::command]
+pub async fn athena_import(app: tauri::AppHandle, state: tauri::State<'_, Core>, root: String, folder: String, paths: Vec<String>) -> Result<Value, String> {
+    use tauri::Emitter;
+    let dir = state.athena_path(&state.prefs()?, &root)?;
+    let chosen: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_absolute()).collect();
+    if chosen.is_empty() {
+        return Err("Nada para importar".into());
     }
     let (imported, skipped) = tauri::async_runtime::spawn_blocking(move || {
         let (notes, mut skipped) = athena::collect_imports(&chosen);
@@ -1727,13 +1762,28 @@ pub fn library_remove_folder(state: tauri::State<'_, Core>, id: String) -> Resul
     store.save(&prefs).map_err(|_| "Não foi possível salvar".into())
 }
 
-/// Importa (copia) livros `.epub`/`.cbz`, escolhidos ou de uma pasta inteira, para os Importados.
+/// Primeiro passo da importação de livros `.epub`/`.cbz` (escolhidos ou de uma pasta inteira): o que
+/// entraria nos Importados, sem copiar nada.
 #[tauri::command]
-pub async fn library_import(app: tauri::AppHandle, state: tauri::State<'_, Core>, whole_folder: bool) -> Result<Value, String> {
+pub async fn library_import_pick(app: tauri::AppHandle, whole_folder: bool) -> Result<Value, String> {
     let pedido = if whole_folder { crate::seletor::Pedido::pasta() } else { crate::seletor::Pedido::arquivos().filtro("Livros e mangás", &library::KINDS) };
     let chosen: Vec<PathBuf> = crate::seletor::escolher(&app, pedido).await?;
     if chosen.is_empty() {
-        return Ok(json!({"imported": 0, "skipped": 0, "cancelled": true}));
+        return Ok(json!({"cancelled": true}));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (found, skipped) = library::collect(&chosen);
+        let items: Vec<Value> = found.iter().map(|(from, relative)| json!({"name": relative.to_string_lossy(), "kind": "book", "size": fs::metadata(from).map(|m| m.len()).unwrap_or(0)})).collect();
+        json!({"paths": chosen, "items": items, "skipped": skipped})
+    }).await.map_err(|_| "Falha ao ler os arquivos escolhidos".into())
+}
+
+/// Copia para os importados o que foi escolhido e revisado em `library_import_pick`.
+#[tauri::command]
+pub async fn library_import(state: tauri::State<'_, Core>, paths: Vec<String>) -> Result<Value, String> {
+    let chosen: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_absolute()).collect();
+    if chosen.is_empty() {
+        return Err("Nada para importar".into());
     }
     let target = state.root.join(library::IMPORTED);
     let (imported, skipped) = tauri::async_runtime::spawn_blocking(move || library::import(&target, &chosen))

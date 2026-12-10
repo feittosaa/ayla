@@ -760,12 +760,61 @@ pub fn mv_da_iris(comando: &str, home: &Path, dados: &Path) -> Option<(Vec<Strin
     (destino.is_dir() && !destino.starts_with(dados)).then(|| (ids, destino.clone()))
 }
 
+/// Programas que só leem: rodam sem pedir, sozinhos ou encadeados por `|`.
+const LEITURA: &[&str] = &["ls", "pwd", "du", "df", "cat", "head", "tail", "wc", "file", "stat", "date", "whoami", "uname", "free", "lsblk", "echo", "tree", "uptime", "hostname",
+    "find", "grep", "sort", "uniq", "cut", "tr", "nl", "locate", "plocate", "which", "realpath", "readlink", "basename", "dirname"];
+
+/// Busca ou leitura que não muda nada: programas de `LEITURA` ligados por `|`, com `2>/dev/null`
+/// ou `2>&1`. Curingas fora das aspas valem (só escolhem o que ler). Pede (como antes): `;`, `&&`,
+/// `$`, crases, outros redirecionamentos e as opções que escrevem ou executam (`find -exec`,
+/// `-delete`, `-fprint`…, `sort -o`, `tree -o`, `uniq` com arquivo de saída, `date -s`).
+fn somente_leitura(comando: &str) -> bool {
+    let limpo = comando.trim().replace("2>&1", " ").replace("2>/dev/null", " ").replace("2> /dev/null", " ");
+    let (mut segmentos, mut atual, mut palavra, mut aspas, mut tem) = (vec![], vec![], String::new(), None::<char>, false);
+    for c in limpo.chars() {
+        match (aspas, c) {
+            (Some(q), c) if c == q => aspas = None,
+            // Entre aspas duplas o bash ainda expande `$`, crases e `\`.
+            (Some('"'), '$' | '`' | '\\') => return false,
+            (Some(_), c) => palavra.push(c),
+            (None, '\'' | '"') => { aspas = Some(c); tem = true; }
+            (None, '|') => {
+                if tem || !palavra.is_empty() { atual.push(std::mem::take(&mut palavra)); }
+                tem = false;
+                if atual.is_empty() { return false; }
+                segmentos.push(std::mem::take(&mut atual));
+            }
+            (None, c) if ";&<>$`(){}!#\\\n\r".contains(c) => return false,
+            (None, c) if c.is_whitespace() => { if tem || !palavra.is_empty() { atual.push(std::mem::take(&mut palavra)); } tem = false; }
+            (None, c) => palavra.push(c),
+        }
+    }
+    if aspas.is_some() { return false; }
+    if tem || !palavra.is_empty() { atual.push(palavra); }
+    if atual.is_empty() { return false; }
+    segmentos.push(atual);
+    segmentos.iter().all(|w| {
+        let (programa, args) = (w[0].as_str(), &w[1..]);
+        let tem_opcao = |lista: &[&str]| args.iter().any(|a| lista.iter().any(|o| a == o || (o.starts_with("--") && a.starts_with(&format!("{o}=")))));
+        LEITURA.contains(&programa) && match programa {
+            "find" => !tem_opcao(&["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]),
+            "sort" => !tem_opcao(&["--output"]) && !args.iter().any(|a| a.starts_with("-o") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))),
+            "tree" => !args.iter().any(|a| a.starts_with("-o")),
+            "uniq" => args.iter().filter(|a| !a.starts_with('-')).count() <= 1,
+            "date" => !args.iter().any(|a| a.starts_with("-s") || a.starts_with("--set")),
+            "hostname" => args.iter().all(|a| a.starts_with('-')),
+            "file" => !tem_opcao(&["-C", "--compile"]),
+            _ => true,
+        }
+    })
+}
+
 /// Comando que roda sem pedir confirmação, ou `None` (pede, como antes). `dados`: pasta da Ayla.
 pub fn comando_direto(comando: &str, allowed: &[PathBuf], home: &Path, dados: &Path) -> Option<Direto> {
+    if somente_leitura(comando) { return Some(Direto::Rodar); }
     let w = palavras(comando.trim())?;
     let (programa, args) = (w[0].as_str(), &w[1..]);
-    const LEITURA: &[&str] = &["ls", "pwd", "du", "df", "cat", "head", "tail", "wc", "file", "stat", "date", "whoami", "uname", "free", "lsblk", "echo", "tree", "uptime", "hostname"];
-    if LEITURA.contains(&programa) || programa == "xdg-open" || programa == "gtk-launch" || (programa == "gio" && args.first().is_some_and(|a| a == "open")) {
+    if programa == "xdg-open" || programa == "gtk-launch" || (programa == "gio" && args.first().is_some_and(|a| a == "open")) {
         return Some(Direto::Rodar);
     }
     let (opcoes, nomes): (Vec<&String>, Vec<&String>) = args.iter().filter(|a| a.as_str() != "--").partition(|a| a.starts_with('-'));
@@ -1379,6 +1428,16 @@ mod tests {
         assert_eq!(d("mv ~/Downloads ~/Velho"), None, "pasta liberada não se move");
         for c in ["rm ~/Downloads/a.pdf", "sudo mv a b", "dnf install vlc", "pip install x", "flatpak install x", "mv ~/Downloads/*.pdf ~/Downloads/Fotos",
             "ls; rm -rf ~", "cat a > b", "echo $(rm x)", "ls | sh", "mv -f ~/Downloads/a.pdf ~/Downloads/Fotos/", "cp ~/.bashrc ~/Downloads/x", "chmod 777 ~/Downloads", "find ~ -delete"] {
+            assert_eq!(d(c), None, "{c}");
+        }
+        // Buscas e leituras encadeadas rodam direto (o caso do relato: find com 2>/dev/null | head).
+        for c in ["find /home/feit -type d -iname '*fritchii*' 2>/dev/null | head -n 5", "find ~ -name *.pdf", "grep -ril \"senha\" ~/Documentos | sort | uniq -c",
+            "du -sh ~/Downloads/* 2>&1 | sort -h | tail -n 3", "plocate -i wallpaper | head", "ls ~/Downloads | wc -l"] {
+            assert_eq!(d(c), Some(Direto::Rodar), "{c}");
+        }
+        for c in ["find ~ -name a -exec rm {} +", "find ~ -name '*.tmp' -delete", "find ~ -fprint /tmp/x", "sort -o ~/a.txt ~/b.txt", "sort -ro x y", "sort --output=x y",
+            "tree -o ~/arvore.txt", "uniq a.txt b.txt", "date -s 2020-01-01", "hostname outro", "find ~ | xargs rm", "find ~ | sh", "grep \"$(whoami)\" a",
+            "ls && rm x", "ls > lista.txt", "ls 2>erros.txt", "ls | ", "| ls", "find ~ -name x; rm y", "FOO=1 ls", "ls 'aberto"] {
             assert_eq!(d(c), None, "{c}");
         }
         // Muitos itens: pede.
