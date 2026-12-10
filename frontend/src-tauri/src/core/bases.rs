@@ -926,6 +926,14 @@ mod tests {
         assert!(schema(&db).unwrap().contains("produto"));
         let source = archive(&dir, &[("V1__config.sql", "PRAGMA application_id = 42")]);
         assert!(build(&base, &source, &db).is_err());
+        // Uma migração de fora não cria nem altera arquivos fora da base.
+        let fora = dir.join("fora.db");
+        let sql = format!("ATTACH DATABASE '{}' AS f; CREATE TABLE f.x(a);", fora.display());
+        let source = archive(&dir, &[("V1__fora.sql", sql.as_str())]);
+        assert!(build(&base, &source, &db).is_err());
+        assert!(!fora.exists(), "ATTACH barrado");
+        let source = archive(&dir, &[("V1__ext.sql", "SELECT load_extension('/tmp/x.so')")]);
+        assert!(build(&base, &source, &db).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
