@@ -133,11 +133,9 @@ pub async fn design_documento_gravar(state: tauri::State<'_, Core>, file: Option
 /// Grava por um temporário, depois de guardar uma cópia do que havia nos backups.
 fn gravar_com_backup(source: &std::path::Path, name: &str, atual: &[u8], novo: &[u8], backups: &std::path::Path) -> Result<(), String> {
     fs::create_dir_all(backups).map_err(|_| "Não foi possível guardar o backup")?;
-    let copia = backups.join(format!("{}-{name}", store::now()));
-    fs::write(&copia, atual).map_err(|_| "Não foi possível guardar o backup")?;
-    let tmp = source.with_extension(format!("{}.ayla-tmp", extensao(name)));
-    fs::write(&tmp, novo).map_err(|_| "Não foi possível gravar o arquivo")?;
-    fs::rename(&tmp, source).map_err(|_| { let _ = fs::remove_file(&tmp); "Não foi possível gravar o arquivo".to_string() })
+    let copia = backups.join(format!("{}-{name}", store::id()));
+    crate::core::atomic_file::write(&copia, atual).map_err(|_| "Não foi possível guardar o backup")?;
+    crate::core::atomic_file::write(source, novo).map_err(|_| "Não foi possível gravar o arquivo".into())
 }
 
 /// Uma página a mais da imagem: regrava o arquivo dela se ainda estiver como a Ayla deixou;
@@ -206,4 +204,31 @@ pub async fn design_documento_exportar(app: tauri::AppHandle, state: tauri::Stat
         super::super::design_doc::montar(&base, folhas.as_deref(), camadas)
     }).await.map_err(|_| "A exportação parou")??;
     super::deliver_export(&app, &state, vec![(super::super::design::export_name(&name, "pdf"), pdf)], &target).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edicoes_seguidas_preservam_cada_backup_e_os_arquivos_vizinhos() {
+        let root = std::env::temp_dir().join(format!("ayla-edicoes-{}", store::id()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("foto.png");
+        let vizinho = root.join("foto.png.ayla-tmp");
+        let backups = root.join("backups");
+        fs::write(&source, b"inicial").unwrap();
+        fs::write(&vizinho, b"rascunho").unwrap();
+
+        gravar_com_backup(&source, "foto.png", b"inicial", b"segunda", &backups).unwrap();
+        gravar_com_backup(&source, "foto.png", b"segunda", b"final", &backups).unwrap();
+
+        let mut versoes: Vec<_> = fs::read_dir(&backups).unwrap()
+            .map(|entry| fs::read(entry.unwrap().path()).unwrap()).collect();
+        versoes.sort();
+        assert_eq!(versoes, [b"inicial".to_vec(), b"segunda".to_vec()]);
+        assert_eq!(fs::read(&source).unwrap(), b"final");
+        assert_eq!(fs::read(&vizinho).unwrap(), b"rascunho");
+        fs::remove_dir_all(root).unwrap();
+    }
 }
