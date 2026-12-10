@@ -24,11 +24,12 @@ pub fn parse_range(value: &str, size: u64) -> Option<(u64, u64)> {
         // Últimos N bytes.
         ("", suffix) => {
             let n: u64 = suffix.parse().ok()?;
-            (size.saturating_sub(n.max(1)), size - 1)
+            if n == 0 { return None; }
+            (size.saturating_sub(n), size - 1)
         }
         (start, "") => {
             let start: u64 = start.parse().ok()?;
-            (start, (start + MAX_CHUNK - 1).min(size - 1))
+            (start, start.saturating_add(MAX_CHUNK - 1).min(size - 1))
         }
         (start, end) => (start.parse().ok()?, end.parse::<u64>().ok()?.min(size - 1)),
     };
@@ -64,7 +65,11 @@ fn serve_from(mut file: impl Read + Seek, size: u64, mime: &str, range: Option<&
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "tauri://localhost")
         .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Range, Accept-Ranges, Content-Length");
     if let Some((start, end)) = range.and_then(|r| parse_range(r, size)) {
-        let mut bytes = vec![0; (end - start + 1) as usize];
+        let len = end - start + 1;
+        if len > 16 << 20 {
+            return fail(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        let mut bytes = vec![0; len as usize];
         if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut bytes).is_err() {
             return fail(StatusCode::NOT_FOUND);
         }
@@ -77,7 +82,8 @@ fn serve_from(mut file: impl Read + Seek, size: u64, mime: &str, range: Option<&
         return fail(StatusCode::PAYLOAD_TOO_LARGE);
     }
     let mut bytes = Vec::with_capacity(size as usize);
-    match file.read_to_end(&mut bytes) {
+    match file.take(MAX_WHOLE + 1).read_to_end(&mut bytes) {
+        Ok(_) if bytes.len() as u64 > MAX_WHOLE => fail(StatusCode::PAYLOAD_TOO_LARGE),
         Ok(_) => base().status(StatusCode::OK).header(header::CONTENT_LENGTH, bytes.len()).body(bytes).unwrap_or_default(),
         Err(_) => fail(StatusCode::NOT_FOUND),
     }
@@ -217,6 +223,10 @@ mod tests {
         assert_eq!(parse_range("bytes=-100", 1000), Some((900, 999)));
         assert_eq!(parse_range("bytes=0-5000", 1000), Some((0, 999)));
         assert_eq!(parse_range("bytes=1000-", 1000), None);
+        assert_eq!(parse_range("bytes=-0", 1000), None);
+        assert_eq!(parse_range(&format!("bytes={}-", u64::MAX), 1000), None);
+        let reader = std::io::Cursor::new([]);
+        assert_eq!(serve_from(reader, 20 << 20, "video/mp4", Some("bytes=0-20000000")).status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(parse_range("bytes=5-2", 1000), None);
         assert_eq!(parse_range("linhas=0-1", 1000), None);
     }

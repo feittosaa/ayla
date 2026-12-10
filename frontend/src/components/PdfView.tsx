@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { EventBus, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import { readRange } from '../services/Download';
 import { pdfjs } from '../services/PdfJs';
 import { ColumnsIcon, CursorTextIcon, FitPageIcon, FitWidthIcon, HandIcon } from './Icons';
 
@@ -9,10 +10,9 @@ import { ColumnsIcon, CursorTextIcon, FitPageIcon, FitWidthIcon, HandIcon } from
 const CHUNK = 1024 * 1024;
 
 /** Lê `bytes=início-fim` (fim exclusivo) pelo endereço da Ayla. */
-async function part(src: string, begin: number, end: number, signal: AbortSignal) {
-  const response = await fetch(src, { headers: { Range: `bytes=${begin}-${end - 1}` }, signal });
-  if (!response.ok) throw new Error('indisponível');
-  return { total: Number(response.headers.get('Content-Range')?.split('/')[1] ?? 0), bytes: new Uint8Array(await response.arrayBuffer()) };
+async function part(src: string, begin: number, end: number, signal: AbortSignal, expectedTotal?: number) {
+  const { total, blob } = await readRange(src, begin, end, signal, expectedTotal);
+  return { total, bytes: new Uint8Array(await blob.arrayBuffer()) };
 }
 const SPREAD = 'ayla-pdf-dupla';
 const TOOL = 'ayla-pdf-ferramenta';
@@ -55,7 +55,7 @@ export default function PdfView({ src, actions, onSystem }: { src: string; actio
         bus.on('scalechanging', (e: { scale: number; presetValue?: string }) => setScale(e.scale));
         const range = new pdf.PDFDataRangeTransport(first.total, first.bytes);
         range.requestDataRange = (begin: number, end: number) => {
-          part(src, begin, end, abort.signal).then(({ bytes }) => range.onDataRange(begin, bytes), () => { if (!abort.signal.aborted) setState({ src, error: true }); });
+          part(src, begin, end, abort.signal, first.total).then(({ bytes }) => range.onDataRange(begin, bytes), () => { if (!abort.signal.aborted) setState({ src, error: true }); });
         };
         const loadingTask = pdf.getDocument({ range, rangeChunkSize: CHUNK, disableAutoFetch: true, disableStream: true, cMapUrl: `${ASSETS}cmaps/`, cMapPacked: true, standardFontDataUrl: `${ASSETS}standard_fonts/`, wasmUrl: `${ASSETS}wasm/`, worker });
         task = loadingTask;
