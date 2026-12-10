@@ -162,7 +162,7 @@ arquivos (perguntar sobre ou mexer no conteúdo de fotos, vídeos, PDFs, planilh
 financas (gastos, saldo, contas, orçamento ou planilha de gastos dela); \
 memoria (pedir para lembrar ou esquecer um fato sobre ela: \"lembra que eu sou alérgico a camarão\"); \
 estilo (aprender ou atualizar o jeito de escrever dela, inclusive refazer a nota do estilo). \
-Desempate: uma foto, vídeo, PDF ou planilha dela ou já enviada (\"essa foto\", \"esse vídeo\", \"minhas fotos\", \"o vídeo que eu salvei\", \"a planilha que te mandei\") é arquivos, mesmo para editar, ampliar, girar, clarear, comparar, resumir ou perguntar onde foi tirada; não é imagens, design, computador, nota nem financas. GIFs, wallpapers animados, live ou em vídeo e a foto de um produto específico não são imagens: são conversa com pesquisa_publica.";
+Desempate: uma foto, vídeo, PDF ou planilha dela ou já enviada (\"essa foto\", \"esse vídeo\", \"minhas fotos\", \"o vídeo que eu salvei\", \"a planilha que te mandei\") é arquivos, mesmo para editar, ampliar, girar, clarear, comparar, resumir ou perguntar onde foi tirada; não é imagens, design, computador, nota nem financas. Mas escrever um texto para ela postar sobre uma foto (\"faz uma legenda pro post da foto da praia\") é conversa com por_mim true: o arquivo não é aberto. GIFs, wallpapers animados, live ou em vídeo e a foto de um produto específico não são imagens: são conversa com pesquisa_publica.";
 
 /// Os dados pessoais saem no computador antes do envio (anonimizar.rs).
 const MARCADORES: &str = "Trechos como [PESSOA_1], [LUGAR_1], [EMAIL_1], [TELEFONE_1], [ENDERECO_1], [DOCUMENTO_1] ou [SENHA_1] são dados \
