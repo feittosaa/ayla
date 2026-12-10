@@ -100,7 +100,7 @@ def chosen_icon(entry, base):
     """Ícone escolhido em Aparência (`…/<base>-<hash>.png`), mantido ao atualizar se ainda existir."""
     try:
         found = re.search(r"^Icon=(.+)$", entry.read_text(), re.M)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return base
     path = Path(found.group(1)) if found else Path()
     if path.parent == icon.parent and re.fullmatch(re.escape(base) + r"-[0-9a-f]{8}\.png", path.name) and path.is_file():
