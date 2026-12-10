@@ -764,14 +764,26 @@ pub fn mv_da_iris(comando: &str, home: &Path, dados: &Path) -> Option<(Vec<Strin
 const LEITURA: &[&str] = &["ls", "pwd", "du", "df", "cat", "head", "tail", "wc", "file", "stat", "date", "whoami", "uname", "free", "lsblk", "echo", "tree", "uptime", "hostname",
     "find", "grep", "sort", "uniq", "cut", "tr", "nl", "locate", "plocate", "which", "realpath", "readlink", "basename", "dirname"];
 
-/// Busca ou leitura que não muda nada: programas de `LEITURA` ligados por `|`, com `2>/dev/null`
-/// ou `2>&1`. Curingas fora das aspas valem (só escolhem o que ler). Pede (como antes): `;`, `&&`,
-/// `$`, crases, outros redirecionamentos e as opções que escrevem ou executam (`find -exec`,
-/// `-delete`, `-fprint`…, `sort -o`, `tree -o`, `uniq` com arquivo de saída, `date -s`).
+/// Só aceita redirecionamentos conhecidos do stderr como palavras completas.
+fn redirecionamento_leitura(texto: &str) -> Option<usize> {
+    ["2>&1", "2>/dev/null", "2> /dev/null"].into_iter().find_map(|r| {
+        let resto = texto.strip_prefix(r)?;
+        (resto.is_empty() || resto.starts_with([' ', '\t', '|'])).then_some(r.len())
+    })
+}
+
+/// Busca ou leitura que não muda nada: cada programa e suas opções são conferidos antes
+/// de liberar o encadeamento. O shell só separa argumentos por espaço e tabulação.
 fn somente_leitura(comando: &str) -> bool {
-    let limpo = comando.trim().replace("2>&1", " ").replace("2>/dev/null", " ").replace("2> /dev/null", " ");
     let (mut segmentos, mut atual, mut palavra, mut aspas, mut tem) = (vec![], vec![], String::new(), None::<char>, false);
-    for c in limpo.chars() {
+    let mut chars = comando.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '2' && aspas.is_none() && !tem && palavra.is_empty() {
+            if let Some(len) = redirecionamento_leitura(&comando[i..]) {
+                while chars.next_if(|(j, _)| *j < i + len).is_some() {}
+                continue;
+            }
+        }
         match (aspas, c) {
             (Some(q), c) if c == q => aspas = None,
             // Entre aspas duplas o bash ainda expande `$`, crases e `\`.
@@ -785,7 +797,9 @@ fn somente_leitura(comando: &str) -> bool {
                 segmentos.push(std::mem::take(&mut atual));
             }
             (None, c) if ";&<>$`(){}!#\\\n\r".contains(c) => return false,
-            (None, c) if c.is_whitespace() => { if tem || !palavra.is_empty() { atual.push(std::mem::take(&mut palavra)); } tem = false; }
+            // Um curinga sem pasta fixa pode virar uma opção. Em uniq pode ainda virar dois operandos.
+            (None, '*' | '?' | '[') if !palavra.contains('/') || palavra.starts_with('-') || atual.first().is_some_and(|p| p == "uniq") => return false,
+            (None, ' ' | '\t') => { if tem || !palavra.is_empty() { atual.push(std::mem::take(&mut palavra)); } tem = false; }
             (None, c) => palavra.push(c),
         }
     }
@@ -795,16 +809,27 @@ fn somente_leitura(comando: &str) -> bool {
     segmentos.push(atual);
     segmentos.iter().all(|w| {
         let (programa, args) = (w[0].as_str(), &w[1..]);
-        let tem_opcao = |lista: &[&str]| args.iter().any(|a| lista.iter().any(|o| a == o || (o.starts_with("--") && a.starts_with(&format!("{o}=")))));
+        let opcoes = |curtas: &str, longas: &[&str]| args.iter().all(|a| {
+            !a.starts_with('-') || a == "-" || a == "--" || longas.contains(&a.as_str())
+                || a.strip_prefix('-').is_some_and(|flags| !flags.is_empty() && flags.chars().all(|f| curtas.contains(f)))
+        });
         LEITURA.contains(&programa) && match programa {
-            "find" => !tem_opcao(&["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]),
-            // `--compress-program` roda outro programa.
-            "sort" => !tem_opcao(&["--output", "--compress-program"]) && !args.iter().any(|a| a.starts_with("-o") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))),
-            "tree" => !args.iter().any(|a| a.starts_with("-o")),
-            "uniq" => args.iter().filter(|a| !a.starts_with('-')).count() <= 1,
-            "date" => !args.iter().any(|a| a.starts_with("-s") || a.starts_with("--set")),
-            "hostname" => args.iter().all(|a| a.starts_with('-')),
-            "file" => !tem_opcao(&["-C", "--compile"]),
+            "find" => args.iter().all(|a| !a.starts_with('-') || ["-name", "-iname", "-type", "-maxdepth",
+                "-mindepth", "-mtime", "-size", "-path", "-ipath", "-print", "-print0", "-empty", "-o", "-a"].contains(&a.as_str())),
+            "sort" => opcoes("bdfghiMnrRsuVz", &["--reverse", "--unique", "--numeric-sort", "--human-numeric-sort", "--version-sort"]),
+            "tree" => opcoes("adfhiLpqsu", &["--dirsfirst", "--noreport"]),
+            "uniq" => {
+                let mut fim = false;
+                opcoes("cdiuz", &["--count", "--repeated", "--unique"]) && args.iter().filter(|a| {
+                    if fim { return true; }
+                    if a.as_str() == "--" { fim = true; return false; }
+                    a.as_str() == "-" || !a.starts_with('-')
+                }).count() <= 1
+            }
+            "date" => args.iter().all(|a| a.starts_with('+') || ["-u", "--utc", "--universal", "-R",
+                "--rfc-email", "--iso-8601", "--iso-8601=date", "--iso-8601=seconds"].contains(&a.as_str())),
+            "hostname" => args.iter().all(|a| ["-s", "-f", "-d", "-i", "-I", "--short", "--fqdn", "--domain"].contains(&a.as_str())),
+            "file" => opcoes("bhiLN0", &["--brief", "--mime", "--mime-type", "--mime-encoding"]),
             _ => true,
         }
     })
@@ -1480,8 +1505,14 @@ mod tests {
             "ls; rm -rf ~", "cat a > b", "echo $(rm x)", "ls | sh", "mv -f ~/Downloads/a.pdf ~/Downloads/Fotos/", "cp ~/.bashrc ~/Downloads/x", "chmod 777 ~/Downloads", "find ~ -delete"] {
             assert_eq!(d(c), None, "{c}");
         }
+        // Opção fora do conjunto revisado, segundo operando de uniq e curinga sem pasta
+        // definida exigem revisão. Nenhum desses comandos é executado pelo teste.
+        for c in ["sort --opcao-desconhecida", "uniq - entrada", "uniq -- - entrada",
+            "uniq ~/Downloads/*", "find ~ -name *.pdf", "date 01010000", "ls 2>/dev/nullx"] {
+            assert_eq!(d(c), None, "{c}");
+        }
         // Buscas e leituras encadeadas rodam direto (o caso do relato: find com 2>/dev/null | head).
-        for c in ["find /home/feit -type d -iname '*fritchii*' 2>/dev/null | head -n 5", "find ~ -name *.pdf", "grep -ril \"senha\" ~/Documentos | sort | uniq -c",
+        for c in ["find /home/feit -type d -iname '*fritchii*' 2>/dev/null | head -n 5", "find ~ -name '*.pdf'", "grep -ril \"senha\" ~/Documentos | sort | uniq -c",
             "du -sh ~/Downloads/* 2>&1 | sort -h | tail -n 3", "plocate -i wallpaper | head", "ls ~/Downloads | wc -l"] {
             assert_eq!(d(c), Some(Direto::Rodar), "{c}");
         }
