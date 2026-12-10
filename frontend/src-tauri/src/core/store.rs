@@ -858,6 +858,7 @@ impl Store {
     pub fn note_stamps(&self) -> rusqlite::Result<std::collections::HashMap<String, (i64, i64)>> {
         self.conn.prepare("SELECT note,modified,bytes FROM note_index")?.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect()
     }
+    #[cfg(test)]
     pub fn index_note(&self, note: &str, modified: i64, bytes: i64, chunks: &[String]) -> rusqlite::Result<()> {
         self.index_notes(&[(note.to_string(), modified, bytes, chunks.to_vec())], &[])
     }
@@ -883,6 +884,7 @@ impl Store {
         }
         tx.commit()
     }
+    #[cfg(test)]
     pub fn forget_note(&self, note: &str) -> rusqlite::Result<()> {
         self.index_notes(&[], &[note.to_string()])
     }
@@ -931,6 +933,7 @@ impl Store {
             .query_map(params![model, root], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
     }
+    #[cfg(test)]
     pub fn set_note_vector(&self, chunk: i64, model: &str, vector: &[f32]) -> rusqlite::Result<()> {
         self.set_note_vectors(model, &[(chunk, vector.to_vec())])
     }

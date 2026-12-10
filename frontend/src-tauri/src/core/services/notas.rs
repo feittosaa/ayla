@@ -95,7 +95,7 @@ pub async fn athena_read(state: tauri::State<'_, Core>, root: String, path: Stri
     let dir = state.athena_path(&state.prefs()?, &root)?;
     if let Some(opened) = open_file(&dir, &path) {
         let (target, key) = opened?;
-        let bytes = tauri::async_runtime::spawn_blocking(move || athena_lock::file_read(&target, &key).map(|b| (b, athena_lock::file_modified(&target))))
+        let bytes = tauri::async_runtime::spawn_blocking(move || athena_lock::file_read(&target, &key).map(|b| (b, athena_lock::file_version(&target))))
             .await.map_err(|_| "Falha ao ler a nota")??;
         return Ok(json!({"content": String::from_utf8_lossy(&bytes.0), "modified": bytes.1}));
     }
@@ -103,7 +103,7 @@ pub async fn athena_read(state: tauri::State<'_, Core>, root: String, path: Stri
         let key = unlocked(&place)?;
         let (bytes, entry) = tauri::async_runtime::spawn_blocking(move || athena_lock::read(&place.dir, &key, &place.inner))
             .await.map_err(|_| "Falha ao ler a nota")??;
-        return Ok(json!({"content": String::from_utf8_lossy(&bytes), "modified": entry.modified}));
+        return Ok(json!({"content": String::from_utf8_lossy(&bytes), "modified": entry.stamp()}));
     }
     let (content, modified) = athena::read(&dir, &path)?;
     Ok(json!({"content": content, "modified": modified}))
@@ -132,7 +132,7 @@ pub(super) async fn athena_write_to(state: &Core, root: &str, path: &str, conten
     if let Some(place) = protected(&dir, &path) {
         let key = unlocked(&place)?;
         protected_note(&place.inner)?;
-        return tauri::async_runtime::spawn_blocking(move || athena_lock::write(&place.dir, &key, &place.inner, content.as_bytes(), expected).map(|e| e.modified))
+        return tauri::async_runtime::spawn_blocking(move || athena_lock::write(&place.dir, &key, &place.inner, content.as_bytes(), expected).map(|e| e.stamp()))
             .await.map_err(|_| "Falha ao salvar a nota")?;
     }
     athena::write(&dir, &path, &content, expected)
@@ -733,7 +733,7 @@ pub(super) fn protected_paste(place: &Protected, before: &str, after: &str, expe
     let target = if title.contains(['[', ']', '#', '|']) { name } else { format!("{}/{image}", place.folder) };
     let content = format!("{before}![[{target}]]{after}");
     match athena_lock::write(&place.dir, &key, &place.inner, content.as_bytes(), Some(expected)) {
-        Ok(entry) => Ok((target, entry.modified)),
+        Ok(entry) => Ok((target, entry.stamp())),
         Err(error) => {
             let _ = athena_lock::remove(&place.dir, &key, &image);
             Err(error)
@@ -752,7 +752,7 @@ pub(super) fn protected_banner(root: &std::path::Path, place: &Protected, conten
     }
     let updated = athena::with_banner(content, image.trim_matches('/'));
     let entry = athena_lock::write(&place.dir, &key, &place.inner, updated.as_bytes(), Some(expected))?;
-    Ok((updated, entry.modified))
+    Ok((updated, entry.stamp()))
 }
 
 /// Move uma nota ou anexo entre lugares comuns e pastas protegidas (ou dentro de uma). O destino é
