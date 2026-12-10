@@ -1,4 +1,6 @@
 //! Serviços nativos compartilhados pelo desktop e, posteriormente, pelos adaptadores.
+mod atomic_file;
+mod http_body;
 pub mod academic;
 pub mod athena;
 #[cfg(test)]

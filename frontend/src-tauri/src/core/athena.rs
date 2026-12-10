@@ -482,17 +482,7 @@ pub fn write(root: &Path, relative: &str, content: &str, expected: Option<i64>) 
     }
     let dir = path.parent().ok_or("Nota inválida")?;
     fs::create_dir_all(dir).map_err(|_| "Não foi possível criar a pasta da nota")?;
-    let temporary = dir.join(format!(".{}.ayla-tmp", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&temporary, &path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-        return Err("Não foi possível salvar a nota".into());
-    }
+    super::atomic_file::write(&path, content.as_bytes()).map_err(|_| "Não foi possível salvar a nota")?;
     fs::metadata(&path).map(|m| stamp(&m)).map_err(|_| "Não foi possível salvar a nota".into())
 }
 
@@ -1427,6 +1417,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ayla-athena-{}", super::super::store::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn salvar_preserva_arquivos_vizinhos_e_permissoes() {
+        let dir = temp();
+        let vizinho = dir.join(".Teste.md.ayla-tmp");
+        fs::write(&vizinho, "rascunho").unwrap();
+        write(&dir, "Teste.md", "inicial", None).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("Teste.md");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+            write(&dir, "Teste.md", "alterado", None).unwrap();
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o640);
+        }
+        assert_eq!(fs::read_to_string(vizinho).unwrap(), "rascunho");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

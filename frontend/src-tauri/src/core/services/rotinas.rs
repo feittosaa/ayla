@@ -168,8 +168,8 @@ async fn baixar_pagina(url: &str) -> Result<String, String> {
         .connect_timeout(std::time::Duration::from_secs(10)).timeout(std::time::Duration::from_secs(25)).build().map_err(|_| "Falha ao preparar o acesso")?;
     let response = client.get(url).header("Accept-Language", "pt-BR,pt;q=0.9").send().await.map_err(|_| "A loja não respondeu")?;
     if !response.status().is_success() { return Err(format!("A loja recusou o acesso (HTTP {})", response.status().as_u16())); }
-    let bytes = response.bytes().await.map_err(|_| "A página não terminou de carregar")?;
-    Ok(String::from_utf8_lossy(&bytes[..bytes.len().min(4 << 20)]).into_owned())
+    let bytes = crate::core::http_body::prefix(response, 4 << 20).await.map_err(|_| "A página não terminou de carregar")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Pesquisa da nuvem (só o link ou o nome do produto vão; nada da pessoa).

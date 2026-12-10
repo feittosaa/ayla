@@ -8,7 +8,6 @@
 //! livro; e o modo de leitura escolhido para cada série.
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -281,10 +280,8 @@ pub fn load_reading(file: &Path) -> Reading {
 }
 
 fn save_reading(file: &Path, reading: &Reading) -> Result<(), String> {
-    let temporary = file.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(reading).map_err(|_| "Falha ao salvar o progresso")?;
-    let saved = fs::File::create(&temporary).and_then(|mut f| { f.write_all(&bytes)?; f.sync_all() }).and_then(|_| fs::rename(&temporary, file));
-    saved.map_err(|_| { let _ = fs::remove_file(&temporary); "Não foi possível salvar o progresso".into() })
+    super::atomic_file::write(file, &bytes).map_err(|_| "Não foi possível salvar o progresso".into())
 }
 
 /// Altera o progresso guardado (uma alteração por vez).
@@ -345,6 +342,7 @@ mod tests {
         assert_eq!(names, ["Capitulo_002.cbz", "Capitulo_9.cbz", "Capitulo_10.cbz", "capitulo_010b.cbz", "Capitulo_100.cbz"]);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn livro_fica_na_origem_se_o_progresso_nao_puder_ser_salvo() {
         let root = temp();
@@ -355,9 +353,12 @@ mod tests {
         update_reading(&reading, |state| {
             state.books.insert(original.clone(), Progress { position: "cfi".into(), ..Progress::default() });
         }).unwrap();
-        fs::create_dir(reading.with_extension("json.tmp")).unwrap();
+        // A cópia de teste pode ser lida pelo descritor, mas não substituída em /proc.
+        use std::os::fd::AsRawFd;
+        let ledger = fs::File::open(&reading).unwrap();
+        let read_only = PathBuf::from(format!("/proc/self/fd/{}", ledger.as_raw_fd()));
 
-        assert!(move_book(&root, &reading, "ayla", "Livro.epub", "Destino").is_err());
+        assert!(move_book(&root, &read_only, "ayla", "Livro.epub", "Destino").is_err());
         assert_eq!(fs::read(root.join("Livro.epub")).unwrap(), b"livro");
         assert!(!root.join("Destino/Livro.epub").exists());
         assert_eq!(load_reading(&reading).books[&original].position, "cfi");

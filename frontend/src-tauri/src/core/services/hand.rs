@@ -1291,17 +1291,14 @@ fn cliente_abas() -> Result<reqwest::Client, String> {
 
 /// Página da aba: o texto (até 5 MB), para achar o vídeo.
 async fn pagina_da_aba(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    let mut resposta = client.get(url).timeout(std::time::Duration::from_secs(25)).send().await.map_err(|_| "A página não respondeu")?;
+    let resposta = client.get(url).timeout(std::time::Duration::from_secs(25)).send().await.map_err(|_| "A página não respondeu")?;
     if !resposta.status().is_success() {
         let codigo = resposta.status().as_u16();
-        let corpo = resposta.text().await.unwrap_or_default();
+        let bytes = crate::core::http_body::prefix(resposta, 5 << 20).await.unwrap_or_default();
+        let corpo = String::from_utf8_lossy(&bytes);
         return Err(if hand_abas::teste_de_navegador(codigo, &corpo) { BLOQUEIO.to_string() } else { format!("A página respondeu {codigo}") });
     }
-    let mut bytes: Vec<u8> = Vec::new();
-    while let Some(parte) = resposta.chunk().await.map_err(|_| "A página parou de responder")? {
-        bytes.extend_from_slice(&parte);
-        if bytes.len() > 5 * 1024 * 1024 { break; }
-    }
+    let bytes = crate::core::http_body::prefix(resposta, 5 << 20).await.map_err(|_| "A página parou de responder")?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 

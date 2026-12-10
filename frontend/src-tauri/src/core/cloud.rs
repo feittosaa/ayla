@@ -713,9 +713,12 @@ pub async fn generate_image(provider: &Provider, key: &str, model: &str, prompt:
     let response = request.send().await.map_err(|_| "Não foi possível falar com a plataforma")?;
     if !response.status().is_success() {
         let status = response.status().as_u16();
-        return Err(http_error(status, &response.text().await.unwrap_or_default().chars().take(4000).collect::<String>()));
+        let bytes = super::http_body::prefix(response, 16_000).await.unwrap_or_default();
+        return Err(http_error(status, &String::from_utf8_lossy(&bytes).chars().take(4000).collect::<String>()));
     }
-    let body: Value = response.json().await.map_err(|_| "Resposta de imagem inválida")?;
+    // 25 MiB de imagem em base64 e espaço para os metadados da plataforma.
+    let body = super::http_body::complete(response, 35 << 20, "Resposta de imagem grande demais", "Resposta de imagem inválida").await?;
+    let body: Value = serde_json::from_slice(&body).map_err(|_| "Resposta de imagem inválida")?;
     let bytes = match image_payload(api, &body)? {
         ImageOut::Bytes(bytes) => bytes,
         ImageOut::Url(url) => {
@@ -724,10 +727,10 @@ pub async fn generate_image(provider: &Provider, key: &str, model: &str, prompt:
                 return Err("Endereço de imagem inválido".into());
             }
             let download = client.get(link).send().await.map_err(|_| "Não foi possível baixar a imagem")?;
-            if !download.status().is_success() || download.content_length().unwrap_or(0) > 25 * 1024 * 1024 {
+            if !download.status().is_success() {
                 return Err("Não foi possível baixar a imagem".into());
             }
-            download.bytes().await.map_err(|_| "Não foi possível baixar a imagem")?.to_vec()
+            super::http_body::complete(download, 25 << 20, "Imagem grande demais", "Não foi possível baixar a imagem").await?
         }
     };
     let extension = image_extension(&bytes).ok_or("A plataforma não devolveu uma imagem válida")?;

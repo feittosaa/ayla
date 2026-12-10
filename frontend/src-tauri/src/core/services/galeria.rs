@@ -700,9 +700,7 @@ pub(super) async fn fetch_design_image(state: &Core, item: &Value) -> Result<Val
     };
     let response = client.get(&full).timeout(std::time::Duration::from_secs(90)).send().await.map_err(|_| "Não foi possível baixar a imagem")?
         .error_for_status().map_err(|_| "A fonte não entregou a imagem")?;
-    if response.content_length().is_some_and(|l| l > 25 << 20) { return Err("Imagem grande demais para o design (até 25 MB)".into()); }
-    let bytes = response.bytes().await.map_err(|_| "Download interrompido")?;
-    if bytes.len() > 25 << 20 { return Err("Imagem grande demais para o design (até 25 MB)".into()); }
+    let bytes = crate::core::http_body::complete(response, 25 << 20, "Imagem grande demais para o design (até 25 MB)", "Download interrompido").await?;
     let mime = match images::image_extension(&bytes).ok_or("O arquivo baixado não é uma imagem")? { "png" => "image/png", "webp" => "image/webp", _ => "image/jpeg" };
     Ok(json!({"url": format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)), "credit": images::credit(item)}))
 }

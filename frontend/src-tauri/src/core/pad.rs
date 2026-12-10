@@ -7,7 +7,6 @@ use serde_json::Value;
 use std::{
     collections::HashSet,
     fs,
-    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
     time::UNIX_EPOCH,
@@ -98,22 +97,7 @@ pub fn write(path: &Path, text: &str, encoding: &str, eol: &str, expected: Optio
     }
     let eol = if eol == "\r\n" { "\r\n" } else { "\n" };
     let bytes = encode(&text.replace("\r\n", "\n").replace('\n', eol), encoding)?;
-    let dir = path.parent().ok_or("Caminho inválido")?;
-    let name = path.file_name().ok_or("Caminho inválido")?.to_string_lossy().into_owned();
-    let temp = dir.join(format!(".{name}.athena-{}", std::process::id()));
-    let result = (|| {
-        let mut file = fs::File::create(&temp).map_err(|_| "Sem permissão para salvar nesta pasta")?;
-        file.write_all(&bytes).map_err(|_| "Não foi possível salvar o arquivo")?;
-        file.sync_all().map_err(|_| "Não foi possível salvar o arquivo")?;
-        if let Ok(meta) = fs::metadata(path) {
-            let _ = fs::set_permissions(&temp, meta.permissions());
-        }
-        fs::rename(&temp, path).map_err(|_| "Não foi possível salvar o arquivo".to_string())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result?;
+    super::atomic_file::write(path, &bytes).map_err(|_| "Não foi possível salvar o arquivo")?;
     modified(path).ok_or_else(|| "Arquivo salvo, mas não foi possível conferir a data".into())
 }
 
@@ -273,7 +257,6 @@ pub async fn pad_session_save(core: tauri::State<'_, Core>, session: Value) -> R
     blocking(move || {
         let dir = path.parent().ok_or("Caminho inválido")?;
         fs::create_dir_all(dir).map_err(|_| "Não foi possível guardar a sessão")?;
-        let temp = dir.join("sessao.json.part");
-        fs::write(&temp, bytes).and_then(|_| fs::rename(&temp, &path)).map_err(|_| "Não foi possível guardar a sessão".to_string())
+        super::atomic_file::write(&path, &bytes).map_err(|_| "Não foi possível guardar a sessão".to_string())
     }).await?
 }

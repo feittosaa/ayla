@@ -572,8 +572,7 @@ pub async fn odin_imagem_recebida(state: tauri::State<'_, Core>, dados: Option<S
             if !crate::core::hand_abas::endereco_publico(u) { return Err("Use um endereço público (http ou https)".into()); }
             let r = o::cliente()?.get(u).send().await.map_err(|_| "O endereço não respondeu")?;
             if !r.status().is_success() { return Err(format!("O endereço respondeu {}", r.status().as_u16())); }
-            let b = r.bytes().await.map_err(|_| "O download parou")?;
-            b.to_vec()
+            crate::core::http_body::complete(r, 40 << 20, "Imagem grande demais (máximo 40 MB)", "O download parou").await?
         }
         _ => return Err("Nenhuma imagem recebida".into()),
     };

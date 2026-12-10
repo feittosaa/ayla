@@ -12,7 +12,7 @@
 //! como dado associado, para um cabeçalho ou conteúdo não ser trocado de arquivo.
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -194,18 +194,7 @@ fn file_of(dir: &Path, id: &str) -> PathBuf {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let temporary = path.with_file_name(format!(".{}.tmp", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-        return Err("Não foi possível gravar na pasta protegida".into());
-    }
-    Ok(())
+    super::atomic_file::write(path, bytes).map_err(|_| "Não foi possível gravar na pasta protegida".into())
 }
 
 fn encode(key: &Key, id: &str, entry: &Entry, body: &[u8]) -> Result<Vec<u8>, String> {
