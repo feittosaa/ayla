@@ -41,6 +41,7 @@ pub mod policy;
 pub mod odin;
 pub mod shazam;
 pub mod musica;
+pub mod odin_resumo;
 pub mod odin_reversa;
 pub mod research;
 pub mod reminders;

@@ -81,6 +81,26 @@ pub struct Achada {
     #[serde(skip)] visitas: u64, #[serde(skip)] visualizacoes: u64, #[serde(skip)] ordem: f64,
 }
 
+/// Encaixe a partir do qual o Odin dá a música por achada (o mesmo das que "encaixaram bem").
+const ACERTO: u32 = 70;
+
+/// "Música – Artista" quando a primeira achada é certa (Shazam ou encaixe alto); senão, nada.
+fn nome_da_musica(a: &Achada) -> Option<String> {
+    nome_achado(&a.titulo, &a.artista, a.pontos, a.shazam.is_some())
+}
+
+/// O mesmo, pelo resultado guardado no histórico (itens de antes desta regra).
+pub(super) fn nome_guardado(item: &Value) -> Option<String> {
+    let a = item["resultados"].get(0)?;
+    nome_achado(a["titulo"].as_str()?, a["artista"].as_str().unwrap_or_default(), a["pontos"].as_u64().unwrap_or(0) as u32, a["shazam"].is_string())
+}
+
+fn nome_achado(titulo: &str, artista: &str, pontos: u32, shazam: bool) -> Option<String> {
+    let (titulo, artista) = (titulo.trim(), artista.trim());
+    if titulo.is_empty() || (!shazam && pontos < ACERTO) { return None; }
+    Some(titulo_de(&if artista.is_empty() { titulo.to_string() } else { format!("{titulo} – {artista}") }))
+}
+
 /// Do texto (ou das transcrições) às músicas: buscas nas letras, letras completas das mais
 /// prováveis, nota de cada uma pelo melhor encaixe das frases e o trecho lembrado.
 pub async fn por_frases(client: &reqwest::Client, chave: Option<&str>, frases: &[String], titulos: bool, mut extras: Vec<Candidata>, letras_extras: Mapa<String, String>,
@@ -575,7 +595,7 @@ async fn buscar(state: &Core, texto: Option<String>, audio: Option<String>, arqu
     // Nada encaixou bem: um modelo local (se houver) dá palpites de músicas que soam parecido;
     // cada palpite só entra se a letra real da música tiver a frase citada.
     let mut palpites_ms = 0;
-    if reconhecida.is_none() && !frases.is_empty() && !token.is_cancelled() && achadas.first().is_none_or(|a| a.pontos < 70) {
+    if reconhecida.is_none() && !frases.is_empty() && !token.is_cancelled() && achadas.first().is_none_or(|a| a.pontos < ACERTO) {
         let t0 = Instant::now();
         let novas = palpites(state, &prefs, &client, &frases, events, token).await;
         palpites_ms = t0.elapsed().as_millis() as u64;
@@ -586,7 +606,7 @@ async fn buscar(state: &Core, texto: Option<String>, audio: Option<String>, arqu
             let extras: Vec<(Option<m::Video>, Option<m::Deezer>)> = futures_util::stream::iter(futuros).buffered(3).collect().await;
             for (a, (v, d)) in novas.iter_mut().zip(extras) { a.youtube = v; if a.capa.is_none() { a.capa = d.as_ref().and_then(|d| d.capa.clone()); } a.deezer = d; }
             // Antes das fracas, depois das que encaixaram bem.
-            let fortes = achadas.iter().take_while(|a| a.pontos >= 70).count();
+            let fortes = achadas.iter().take_while(|a| a.pontos >= ACERTO).count();
             for (i, n) in novas.into_iter().enumerate() { achadas.insert(fortes + i, n); }
             achadas.truncate(8);
         }
@@ -606,9 +626,10 @@ async fn buscar(state: &Core, texto: Option<String>, audio: Option<String>, arqu
     if achadas.is_empty() && !token.is_cancelled() {
         avisos.push(if com_audio && transcricoes.is_empty() { "Nenhuma música encontrada.".into() } else { "Nenhuma música encaixou bem. Tente outro trecho da letra, mais palavras ou grave cantando por mais tempo.".into() });
     }
-    let titulo = match (&texto, &reconhecida, &nome_arquivo) {
-        (Some(t), _, _) => titulo_de(t),
-        (None, Some(r), _) => format!("{} – {}", r.titulo, r.artista),
+    // Acertou (Shazam ou encaixe de 70% ou mais): a busca leva o nome da música.
+    let titulo = match (achadas.first().and_then(nome_da_musica), &texto, &nome_arquivo) {
+        (Some(nome), _, _) => nome,
+        (None, Some(t), _) => titulo_de(t),
         (None, None, Some(n)) => titulo_de(n),
         _ => format!("Gravação de {}:{:02}", duracao_s as u64 / 60, duracao_s as u64 % 60),
     };
@@ -626,11 +647,8 @@ async fn buscar(state: &Core, texto: Option<String>, audio: Option<String>, arqu
 /// Escolher um arquivo de áudio (ou vídeo) do computador.
 #[tauri::command]
 pub async fn odin_escolher_audio(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    let handle = app.clone();
-    crate::desktop::panel_dialog(&handle, move || {
-        app.dialog().file().add_filter("Áudio", &["mp3", "m4a", "aac", "ogg", "opus", "oga", "flac", "wav", "webm", "mp4", "mkv", "mov", "wma", "aiff", "aif"]).blocking_pick_file()
-            .and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
-    }).await
+    let p = crate::seletor::Pedido::arquivo().titulo("Escolher áudio").filtro("Áudio", &["mp3", "m4a", "aac", "ogg", "opus", "oga", "flac", "wav", "webm", "mp4", "mkv", "mov", "wma", "aiff", "aif"]);
+    Ok(crate::seletor::um(&app, p).await?.map(|p| p.to_string_lossy().into_owned()))
 }
 
 #[cfg(test)]
@@ -646,6 +664,17 @@ mod tests {
         assert_eq!(limpar_transcricao("*risos* tudo bem"), "tudo bem");
         assert_eq!(limpar_transcricao("BOOM BOOM BOOM LA LA LA LA LA BOOM BOOM"), "");
         assert_eq!(limpar_transcricao("na na na hey hey goodbye"), "na na na hey hey goodbye");
+    }
+
+    #[test]
+    fn busca_leva_o_nome_da_musica_so_quando_acerta() {
+        let item = |pontos: u64, shazam: Option<&str>| json!({"resultados":[{"titulo":"Lose Yourself","artista":"Eminem","pontos":pontos,"shazam":shazam}]});
+        assert_eq!(nome_guardado(&item(82, None)).as_deref(), Some("Lose Yourself – Eminem"));
+        assert_eq!(nome_guardado(&item(70, None)).as_deref(), Some("Lose Yourself – Eminem"));
+        assert_eq!(nome_guardado(&item(69, None)), None);
+        assert_eq!(nome_guardado(&item(0, Some("https://www.shazam.com/track/1"))).as_deref(), Some("Lose Yourself – Eminem"));
+        assert_eq!(nome_guardado(&json!({"resultados":[]})), None);
+        assert_eq!(nome_achado("Hino", "", 90, false).as_deref(), Some("Hino"));
     }
 
     #[test]

@@ -23,7 +23,28 @@ pub(super) fn banco(state: &Core) -> Result<rusqlite::Connection, String> {
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;
         CREATE TABLE IF NOT EXISTS itens(id TEXT PRIMARY KEY, tipo TEXT NOT NULL, titulo TEXT NOT NULL, criada INTEGER NOT NULL, estado TEXT NOT NULL, dados TEXT NOT NULL);")
         .map_err(|_| "Não foi possível preparar o histórico do Odin")?;
+    let versao: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
+    if versao < 1 { nomear_musicas_antigas(&db, &dir); }
     Ok(db)
+}
+
+/// Versão 1 (09/12/2026): buscas de música que acertaram passam a ter o nome da música. Antes de
+/// mexer, uma cópia do histórico fica em `odin/odin-antes-v1.db`. Só o título muda.
+fn nomear_musicas_antigas(db: &rusqlite::Connection, dir: &std::path::Path) {
+    let copia = dir.join("odin-antes-v1.db");
+    if !copia.exists() && db.execute("VACUUM INTO ?1", [copia.to_string_lossy()]).is_err() { return; }
+    let Ok(mut q) = db.prepare("SELECT id,titulo,dados FROM itens WHERE tipo='musica'") else { return };
+    let linhas: Vec<(String, String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map(|l| l.filter_map(Result::ok).collect()).unwrap_or_default();
+    drop(q);
+    for (id, titulo, dados) in linhas {
+        let Ok(mut item) = serde_json::from_str::<Value>(&dados) else { continue };
+        let Some(nome) = super::musica::nome_guardado(&item) else { continue };
+        if nome == titulo { continue; }
+        item["titulo"] = json!(nome);
+        let _ = db.execute("UPDATE itens SET titulo=?1, dados=?2 WHERE id=?3", rusqlite::params![nome, item.to_string(), id]);
+    }
+    let _ = db.execute_batch("PRAGMA user_version=1");
 }
 
 pub(super) fn guardar(state: &Core, item: &Value) -> Result<(), String> {
@@ -48,8 +69,9 @@ pub(super) fn titulo_de(texto: &str) -> String {
 #[tauri::command]
 pub fn odin_lista(state: tauri::State<'_, Core>) -> Result<Vec<Value>, String> {
     let db = banco(&state)?;
-    let mut q = db.prepare("SELECT id,tipo,titulo,criada,estado FROM itens ORDER BY criada DESC LIMIT 500").map_err(|_| "Histórico ilegível")?;
-    let lista = q.query_map([], |r| Ok(json!({"id":r.get::<_, String>(0)?,"tipo":r.get::<_, String>(1)?,"titulo":r.get::<_, String>(2)?,"criada":r.get::<_, i64>(3)?,"estado":r.get::<_, String>(4)?})))
+    // `pergunta`: o que foi digitado, para a busca no histórico achar a música renomeada pelo trecho.
+    let mut q = db.prepare("SELECT id,tipo,titulo,criada,estado,json_extract(dados,'$.pergunta') FROM itens ORDER BY criada DESC LIMIT 500").map_err(|_| "Histórico ilegível")?;
+    let lista = q.query_map([], |r| Ok(json!({"id":r.get::<_, String>(0)?,"tipo":r.get::<_, String>(1)?,"titulo":r.get::<_, String>(2)?,"criada":r.get::<_, i64>(3)?,"estado":r.get::<_, String>(4)?,"pergunta":r.get::<_, Option<String>>(5).ok().flatten()})))
         .map_err(|_| "Histórico ilegível")?.filter_map(Result::ok).collect();
     Ok(lista)
 }
@@ -536,11 +558,8 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
 /// Escolher uma imagem do computador.
 #[tauri::command]
 pub async fn odin_escolher_imagem(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    let handle = app.clone();
-    crate::desktop::panel_dialog(&handle, move || {
-        app.dialog().file().add_filter("Imagens", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "tif", "tiff"]).blocking_pick_file()
-            .and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
-    }).await
+    let p = crate::seletor::Pedido::arquivo().titulo("Escolher imagem").filtro("Imagens", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "tif", "tiff"]);
+    Ok(crate::seletor::um(&app, p).await?.map(|p| p.to_string_lossy().into_owned()))
 }
 
 /// Imagem colada ou arrastada (base64) ou de um endereço público: vira um arquivo temporário do Odin.
@@ -623,6 +642,10 @@ pub async fn odin_reversa(state: tauri::State<'_, Core>, request_id: String, cam
                 r
             }
         }).buffer_unordered(sites.len()).collect().await;
+        // Resumo: provável original, o que é e quem é (lendo as páginas achadas, sem enviar a imagem).
+        let _ = events.send(json!({"type":"fase","texto":"Lendo as páginas achadas…"}));
+        let resumo = crate::core::odin_resumo::montar(&client, &resultados, token).await;
+        let _ = events.send(json!({"type":"resumo","resumo":resumo}));
         let id = novo_id("reversa");
         let dir = state.root.join("odin").join("imagens");
         fs::create_dir_all(&dir).map_err(|_| "Não foi possível guardar a miniatura")?;
@@ -632,7 +655,7 @@ pub async fn odin_reversa(state: tauri::State<'_, Core>, request_id: String, cam
         let total_ms = relogio.ms();
         let item = json!({"id":id,"tipo":"reversa","titulo":format!("Busca reversa · {nome}"),"criada":store::now(),"estado":if token.is_cancelled() { "interrompida" } else { "pronta" },
             "nome":nome,"miniatura":format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&pronta.miniatura)),
-            "resultados":ordem,"medidas":{"total_ms":total_ms,"preparo_ms":preparo_ms,"kb_enviados":pronta.jpeg.len() / 1024,"sites":sites.len(),
+            "resultados":ordem,"resumo":resumo,"medidas":{"total_ms":total_ms,"preparo_ms":preparo_ms,"resumo_ms":resumo.ms,"paginas_lidas":resumo.paginas_lidas,"kb_enviados":pronta.jpeg.len() / 1024,"sites":sites.len(),
                 "cpu_s":((o::cpu_segundos() - cpu0) * 100.0).round() / 100.0,"ram_inicio_mb":ram0.round(),"ram_fim_mb":o::ram_mb().round()}});
         guardar(&state, &item)?;
         Ok::<Value, String>(item)
@@ -644,6 +667,30 @@ pub async fn odin_reversa(state: tauri::State<'_, Core>, request_id: String, cam
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn musicas_antigas_ganham_o_nome_com_copia_antes() {
+        let dir = std::env::temp_dir().join(format!("odin-v1-{}", store::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let db = rusqlite::Connection::open(dir.join("odin.db")).unwrap();
+        db.execute_batch("CREATE TABLE itens(id TEXT PRIMARY KEY, tipo TEXT NOT NULL, titulo TEXT NOT NULL, criada INTEGER NOT NULL, estado TEXT NOT NULL, dados TEXT NOT NULL);").unwrap();
+        let por = |id: &str, tipo: &str, titulo: &str, pontos: u64| {
+            let dados = json!({"id":id,"tipo":tipo,"titulo":titulo,"pergunta":"snap back to reality","resultados":[{"titulo":"Lose Yourself","artista":"Eminem","pontos":pontos,"shazam":null}]});
+            db.execute("INSERT INTO itens VALUES(?1,?2,?3,1,'pronta',?4)", rusqlite::params![id, tipo, titulo, dados.to_string()]).unwrap();
+        };
+        por("certa", "musica", "Gravação de 0:04", 82);
+        por("fraca", "musica", "Gravação de 0:08", 40);
+        por("outra", "pesquisa", "Gravação de 0:04", 90);
+        nomear_musicas_antigas(&db, &dir);
+        let titulo = |id: &str| db.query_row("SELECT titulo, json_extract(dados,'$.titulo') FROM itens WHERE id=?1", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
+        assert_eq!(titulo("certa"), ("Lose Yourself – Eminem".into(), "Lose Yourself – Eminem".into()));
+        assert_eq!(titulo("fraca").0, "Gravação de 0:04".replace("4", "8"));
+        assert_eq!(titulo("outra").0, "Gravação de 0:04");
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        let copia = rusqlite::Connection::open(dir.join("odin-antes-v1.db")).unwrap();
+        assert_eq!(copia.query_row("SELECT titulo FROM itens WHERE id='certa'", [], |r| r.get::<_, String>(0)).unwrap(), "Gravação de 0:04");
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn plano_le_o_json_sem_repetir() {

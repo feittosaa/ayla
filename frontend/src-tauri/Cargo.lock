@@ -157,6 +157,7 @@ dependencies = [
  "tokio-util",
  "webkit2gtk",
  "x25519-dalek",
+ "zbus 5.19.0",
  "zeroize",
 ]
 

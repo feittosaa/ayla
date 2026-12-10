@@ -34,7 +34,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::ipc::Channel;
-use tauri_plugin_dialog::DialogExt;
 use tokio_util::sync::CancellationToken;
 use super::understand::{understand, Understanding};
 
@@ -697,28 +696,14 @@ pub async fn import_model(
     if capability == Capability::Speech {
         return Err("A Ayla responde em texto; modelos de voz não são mais usados".into());
     }
-    let selected = tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_file())
-    .await
-    .map_err(|_| "Não foi possível abrir seleção de arquivo")?;
-    let Some(selected) = selected else {
+    let Some(source) = crate::seletor::um(&app, crate::seletor::Pedido::arquivo().titulo("Escolher o modelo")).await? else {
         return Ok(None);
     };
-    let source = selected.into_path().map_err(|_| "Arquivo local inválido")?;
     let companion = if capability == Capability::Vision {
-        let a = projector_app;
-        let chosen = tauri::async_runtime::spawn_blocking(move || {
-            a.dialog()
-                .file()
-                .set_title("Escolha o projetor multimodal compatível")
-                .add_filter("GGUF", &["gguf"])
-                .blocking_pick_file()
-        })
-        .await
-        .map_err(|_| "Falha ao escolher projetor")?;
-        let Some(chosen) = chosen else {
+        let Some(chosen) = crate::seletor::um(&projector_app, crate::seletor::Pedido::arquivo().titulo("Escolha o projetor multimodal compatível").filtro("GGUF", &["gguf"])).await? else {
             return Ok(None);
         };
-        Some(chosen.into_path().map_err(|_| "Projetor inválido")?)
+        Some(chosen)
     } else {
         None
     };
@@ -1490,11 +1475,7 @@ pub fn athena_remove_vault(state: tauri::State<'_, Core>, path: String) -> Resul
 /// Escolher uma pasta (para abrir como cofre). Só devolve o caminho.
 #[tauri::command]
 pub async fn athena_pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    let handle = app.clone();
-    crate::desktop::panel_dialog(&handle, move || {
-        app.dialog().file().blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
-    })
-    .await
+    Ok(crate::seletor::um(&app, crate::seletor::Pedido::pasta()).await?.map(|p| p.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -1586,16 +1567,10 @@ pub async fn athena_set_banner(app: tauri::AppHandle, state: tauri::State<'_, Co
 pub async fn athena_import(app: tauri::AppHandle, state: tauri::State<'_, Core>, root: String, folder: String, whole_folder: bool) -> Result<Value, String> {
     use tauri::Emitter;
     let dir = state.athena_path(&state.prefs()?, &root)?;
-    let picker = app.clone();
-    let chosen: Vec<PathBuf> = crate::desktop::panel_dialog(&app, move || {
-        let dialog = picker.dialog().file();
-        if whole_folder {
-            dialog.blocking_pick_folder().and_then(|p| p.into_path().ok()).into_iter().collect()
-        } else {
-            dialog.add_filter("Notas, imagens, PDFs e vídeos", &["md", "txt", "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "avif", "pdf", "mp4", "m4v", "webm", "mov", "ogv", "mkv"]).blocking_pick_files()
-                .map(|files| files.into_iter().filter_map(|f| f.into_path().ok()).collect()).unwrap_or_default()
-        }
-    }).await?;
+    let pedido = if whole_folder { crate::seletor::Pedido::pasta() } else {
+        crate::seletor::Pedido::arquivos().filtro("Notas, imagens, PDFs e vídeos", &["md", "txt", "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "avif", "pdf", "mp4", "m4v", "webm", "mov", "ogv", "mkv"])
+    };
+    let chosen: Vec<PathBuf> = crate::seletor::escolher(&app, pedido).await?;
     if chosen.is_empty() {
         return Ok(json!({"imported": 0, "skipped": 0, "cancelled": true}));
     }
@@ -1755,16 +1730,8 @@ pub fn library_remove_folder(state: tauri::State<'_, Core>, id: String) -> Resul
 /// Importa (copia) livros `.epub`/`.cbz`, escolhidos ou de uma pasta inteira, para os Importados.
 #[tauri::command]
 pub async fn library_import(app: tauri::AppHandle, state: tauri::State<'_, Core>, whole_folder: bool) -> Result<Value, String> {
-    let picker = app.clone();
-    let chosen: Vec<PathBuf> = crate::desktop::panel_dialog(&app, move || {
-        let dialog = picker.dialog().file();
-        if whole_folder {
-            dialog.blocking_pick_folder().and_then(|p| p.into_path().ok()).into_iter().collect()
-        } else {
-            dialog.add_filter("Livros e mangás", &library::KINDS).blocking_pick_files()
-                .map(|files| files.into_iter().filter_map(|f| f.into_path().ok()).collect()).unwrap_or_default()
-        }
-    }).await?;
+    let pedido = if whole_folder { crate::seletor::Pedido::pasta() } else { crate::seletor::Pedido::arquivos().filtro("Livros e mangás", &library::KINDS) };
+    let chosen: Vec<PathBuf> = crate::seletor::escolher(&app, pedido).await?;
     if chosen.is_empty() {
         return Ok(json!({"imported": 0, "skipped": 0, "cancelled": true}));
     }
@@ -3478,20 +3445,14 @@ pub async fn design_export(app: tauri::AppHandle, state: tauri::State<'_, Core>,
 /// diálogo de salvar; vários, numa pasta escolhida, sem sobrescrever o que já existe lá).
 pub(crate) async fn deliver_export(app: &tauri::AppHandle, state: &Core, files: Vec<(String, Vec<u8>)>, target: &str) -> Result<Value, String> {
     if target == "computer" {
-        let dialog = app.clone();
         if files.len() == 1 {
             let (file_name, bytes) = files.into_iter().next().ok_or("Nada para exportar")?;
-            let suggested = file_name.clone();
-            let chosen = tauri::async_runtime::spawn_blocking(move || dialog.dialog().file().set_title("Salvar design").set_file_name(&suggested).blocking_save_file())
-                .await.map_err(|_| "Falha ao abrir o diálogo")?;
-            let Some(path) = chosen.and_then(|p| p.into_path().ok()) else { return Ok(json!({"cancelled": true})) };
+            let Some(path) = crate::seletor::um(app, crate::seletor::Pedido::salvar(&file_name).titulo("Salvar design")).await? else { return Ok(json!({"cancelled": true})) };
             fs::write(&path, &bytes).map_err(|_| "Não foi possível salvar o arquivo")?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
             return Ok(json!({"path": path, "name": name, "names": [name], "count": 1}));
         }
-        let chosen = tauri::async_runtime::spawn_blocking(move || dialog.dialog().file().set_title("Pasta para as páginas do design").blocking_pick_folder())
-            .await.map_err(|_| "Falha ao abrir o diálogo")?;
-        let Some(dir) = chosen.and_then(|p| p.into_path().ok()) else { return Ok(json!({"cancelled": true})) };
+        let Some(dir) = crate::seletor::um(app, crate::seletor::Pedido::pasta().titulo("Pasta para as páginas do design")).await? else { return Ok(json!({"cancelled": true})) };
         let mut names = Vec::new();
         for (file_name, bytes) in files {
             let path = free_path(&dir, &file_name);
@@ -6740,12 +6701,8 @@ impl Core {
 #[tauri::command]
 pub async fn pick_files(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     let all: Vec<&'static str> = [files::IMAGE, files::TEXT, files::AUDIO, files::VIDEO, &["pdf", "gif"]].concat();
-    let handle = app.clone();
-    crate::desktop::panel_dialog(&handle, move || {
-        app.dialog().file().add_filter("Arquivos suportados", &all).blocking_pick_files()
-            .unwrap_or_default().into_iter().filter_map(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned()).collect()
-    })
-    .await
+    let pedido = crate::seletor::Pedido::arquivos().titulo("Anexar arquivos").filtro("Arquivos suportados", &all);
+    Ok(crate::seletor::escolher(&app, pedido).await?.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
 }
 /// Guarda uma cópia de um arquivo do computador (o original não é alterado).
 /// `keep`: adicionado direto em Arquivos do projeto; senão, anexo da caixa de mensagem.
@@ -7107,10 +7064,7 @@ pub async fn export_file(app: tauri::AppHandle, state: tauri::State<'_, Core>, i
     let file = state.store.lock().map_err(|_| "Dados ocupados")?.file(&id).ok().flatten().ok_or("Arquivo não encontrado")?;
     let source = state.root.join(&file.path);
     let name = file.name.clone();
-    let handle = app.clone();
-    let target = crate::desktop::panel_dialog(&handle, move || app.dialog().file().set_file_name(&name).blocking_save_file()).await?;
-    let Some(target) = target else { return Ok(false) };
-    let target = target.into_path().map_err(|_| "Local inválido")?;
+    let Some(target) = crate::seletor::um(&app, crate::seletor::Pedido::salvar(&name)).await? else { return Ok(false) };
     tauri::async_runtime::spawn_blocking(move || fs::copy(&source, &target)).await.map_err(|_| "Falha ao salvar")?.map_err(|_| "Não foi possível salvar o arquivo")?;
     Ok(true)
 }
@@ -7678,10 +7632,7 @@ pub async fn voice_task(
                 .map_err(|_| "Não foi possível preparar gravação")?;
             path
         } else {
-            let selected = tauri::async_runtime::spawn_blocking(move || app.dialog().file().add_filter("Áudio WAV", &["wav"]).blocking_pick_file())
-                .await
-                .map_err(|_| "Não foi possível escolher áudio")?;
-            selected.ok_or("Seleção de áudio cancelada")?.into_path().map_err(|_| "Arquivo inválido")?
+            crate::seletor::um(&app, crate::seletor::Pedido::arquivo().filtro("Áudio WAV", &["wav"])).await?.ok_or("Seleção de áudio cancelada")?
         };
         let input = work.join("input.wav");
         let normalized = input.clone();
@@ -7709,19 +7660,12 @@ pub async fn import_legacy(
         .gate
         .try_lock()
         .map_err(|_| "Interrompa a tarefa atual antes de importar dados")?;
-    let selected = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .add_filter("Banco SQLite", &["db", "sqlite", "sqlite3"])
-            .set_title("Importar uma cópia do histórico anterior da Ayla")
-            .blocking_pick_file()
-    })
-    .await
-    .map_err(|_| "Não foi possível escolher banco")?;
+    let selected = crate::seletor::um(&app, crate::seletor::Pedido::arquivo().filtro("Banco SQLite", &["db", "sqlite", "sqlite3"])
+        .titulo("Importar uma cópia do histórico anterior da Ayla")).await?;
     let Some(file) = selected else {
         return Ok(None);
     };
-    let source = file.into_path().map_err(|_| "Banco inválido")?;
+    let source = file;
     let backup = state
         .root
         .join("backups")

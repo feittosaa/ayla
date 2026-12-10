@@ -1,6 +1,6 @@
 import { Channel } from '@tauri-apps/api/core';
 import { native } from './Desktop';
-import type { Conferida, EventoMusica, Fonte, Medidas, Motor, EstadoFonte, Musica, Nivel, Pesquisa, Resultado, Resumo, Reversa } from './OdinTexto';
+import type { Conferida, EventoMusica, Fonte, Medidas, Motor, EstadoFonte, Musica, Nivel, Pesquisa, Resultado, Resumo, ResumoReverso, Reversa } from './OdinTexto';
 
 export * from './OdinTexto';
 
@@ -30,8 +30,9 @@ export function pesquisar(requestId: string, pergunta: string, nivel: Nivel, onE
 export const escolherImagem = () => native<string | null>('odin_escolher_imagem');
 export const imagemRecebida = (arg: { dados?: string; url?: string }) => native<string>('odin_imagem_recebida', arg);
 export const conferir = (caminho: string) => native<Conferida>('odin_reversa_conferir', { caminho });
-export function reversa(requestId: string, caminho: string, sites: string[], onResultado: (r: Resultado) => void) {
-  const events = new Channel<{ type: 'site'; resultado: Resultado }>(); events.onmessage = e => onResultado(e.resultado);
+export function reversa(requestId: string, caminho: string, sites: string[], onResultado: (r: Resultado) => void, onResumo?: (r: ResumoReverso) => void, onFase?: (texto: string) => void) {
+  const events = new Channel<{ type: 'site'; resultado: Resultado } | { type: 'resumo'; resumo: ResumoReverso } | { type: 'fase'; texto: string }>();
+  events.onmessage = e => { if (e.type === 'site') onResultado(e.resultado); else if (e.type === 'resumo') onResumo?.(e.resumo); else onFase?.(e.texto); };
   return native<Reversa>('odin_reversa', { requestId, caminho, sites, confirmado: true, events });
 }
 

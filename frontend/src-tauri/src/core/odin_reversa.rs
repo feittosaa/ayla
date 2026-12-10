@@ -24,11 +24,22 @@ impl Site {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
-pub struct Item { pub titulo: String, pub url: String, pub miniatura: Option<String>, pub semelhanca: Option<f64>, pub detalhe: String }
+pub struct Item { pub titulo: String, pub url: String, pub miniatura: Option<String>, pub semelhanca: Option<f64>, pub detalhe: String,
+    /// A cópia da imagem nessa página e o tamanho dela (Yandex), quando o site informa.
+    #[serde(skip_serializing_if = "Option::is_none")] pub imagem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub largura: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub altura: Option<u32> }
+
+/// Outra cópia da mesma imagem, com o tamanho (Yandex › Outros tamanhos).
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Tamanho { pub url: String, pub largura: u32, pub altura: u32 }
 
 /// Resposta de um site. `estado`: ok, vazio, abrir (resultado só no navegador), bloqueado ou erro.
 #[derive(Clone, Debug, Default, Serialize)]
-pub struct Resultado { pub site: String, pub nome: String, pub estado: String, pub mensagem: String, pub abrir: Option<String>, pub itens: Vec<Item>, pub ms: u64 }
+pub struct Resultado { pub site: String, pub nome: String, pub estado: String, pub mensagem: String, pub abrir: Option<String>, pub itens: Vec<Item>, pub ms: u64,
+    /// O que o site diz que a imagem mostra (etiquetas do Yandex).
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub etiquetas: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub tamanhos: Vec<Tamanho> }
 
 /// Imagem pronta para enviar: JPEG sem metadados, no máximo 2000 px no lado maior (os sites
 /// recusam arquivos grandes), e uma miniatura para o histórico.
@@ -104,7 +115,8 @@ async fn yandex(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, Stri
     let (codigo, url) = (sites.status().as_u16(), sites.url().to_string());
     let html = sites.text().await.map_err(falha)?;
     if bloqueado(codigo, &html, &url) { return Ok(Resultado { estado: "abrir".into(), mensagem: "O Yandex pediu um teste de navegador; o resultado abre no navegador".into(), abrir: Some(abrir), ..Default::default() }); }
-    Ok(Resultado { estado: "ok".into(), itens: yandex_itens(&html), abrir: Some(abrir), ..Default::default() })
+    let (etiquetas, tamanhos) = yandex_extras(&html);
+    Ok(Resultado { estado: "ok".into(), itens: yandex_itens(&html), abrir: Some(abrir), etiquetas, tamanhos, ..Default::default() })
 }
 
 /// Endereço da página de resultados: o formato antigo traz `url` pronto; o atual, `cbirId` e o
@@ -128,7 +140,42 @@ pub fn yandex_itens(html: &str) -> Vec<Item> {
     let mut vistos = std::collections::HashSet::new();
     itens.retain(|i| !super::hand_abas::host(&i.url).contains("yandex") && vistos.insert(super::odin::chave(&i.url)));
     itens.truncate(30);
+    // Maior resolução primeiro (a provável original); as sem tamanho ficam na ordem do Yandex.
+    itens.sort_by_key(|i| std::cmp::Reverse(i.largura.zip(i.altura).map(|(w, h)| w as u64 * h as u64).unwrap_or(0)));
     itens
+}
+
+/// Etiquetas ("o que é") e outros tamanhos da mesma imagem, no estado da página do Yandex.
+pub fn yandex_extras(html: &str) -> (Vec<String>, Vec<Tamanho>) {
+    for (i, _) in html.match_indices("data-state=\"") {
+        let resto = &html[i + 12..];
+        let Some(fim) = resto.find('"') else { continue };
+        let trecho = &resto[..fim];
+        if !trecho.contains("cbirTags") && !trecho.contains("cbirOtherSizes") { continue; }
+        let Ok(v) = serde_json::from_str::<Value>(&entidades(trecho)) else { continue };
+        let estado = &v["initialState"];
+        let mut etiquetas: Vec<String> = Vec::new();
+        for t in estado["cbirTags"]["tags"].as_array().into_iter().flatten() {
+            if let Some(t) = t["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) { if !etiquetas.iter().any(|e| e.eq_ignore_ascii_case(t)) { etiquetas.push(t.to_string()); } }
+        }
+        let mut tamanhos: Vec<Tamanho> = Vec::new();
+        for grupo in estado["cbirOtherSizes"]["items"].as_object().into_iter().flat_map(|o| o.values()) {
+            for t in grupo.as_array().into_iter().flatten() {
+                let (Some(url), Some((w, h))) = (t["url"].as_str().filter(|u| u.starts_with("http")), t["text"].as_str().and_then(dimensoes)) else { continue };
+                if !tamanhos.iter().any(|x| x.url == url) { tamanhos.push(Tamanho { url: url.into(), largura: w, altura: h }); }
+            }
+        }
+        tamanhos.sort_by_key(|t| std::cmp::Reverse(t.largura as u64 * t.altura as u64));
+        tamanhos.truncate(12);
+        return (etiquetas, tamanhos);
+    }
+    (Vec::new(), Vec::new())
+}
+
+/// "2316×3088" (ou com x) em largura e altura.
+fn dimensoes(texto: &str) -> Option<(u32, u32)> {
+    let (w, h) = texto.split_once(['×', 'x', 'X'])?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
 }
 
 fn coletar(v: &Value, itens: &mut Vec<Item>) {
@@ -140,7 +187,10 @@ fn coletar(v: &Value, itens: &mut Vec<Item>) {
                 let miniatura = o.get("thumb").and_then(|t| t.get("url").or(Some(t))).and_then(Value::as_str)
                     .map(|m| if m.starts_with("//") { format!("https:{m}") } else { m.to_string() });
                 let detalhe = o.get("description").and_then(Value::as_str).or_else(|| o.get("domain").and_then(Value::as_str)).unwrap_or_default();
-                itens.push(Item { titulo: entidades(titulo), url: url.into(), miniatura, semelhanca: None, detalhe: entidades(detalhe) });
+                let original = o.get("originalImage");
+                let imagem = original.and_then(|x| x["url"].as_str()).filter(|u| u.starts_with("http")).map(str::to_string);
+                let (largura, altura) = (original.and_then(|x| x["width"].as_u64()).map(|n| n as u32), original.and_then(|x| x["height"].as_u64()).map(|n| n as u32));
+                itens.push(Item { titulo: entidades(titulo), url: url.into(), miniatura, semelhanca: None, detalhe: entidades(detalhe), imagem, largura, altura });
             }
             for filho in o.values() { coletar(filho, itens); }
         }
@@ -210,7 +260,7 @@ pub fn saucenao_html(html: &str) -> Vec<Item> {
         let url = col.and_then(|c| c.select(&link).next()).or_else(|| r.select(&link).next())?.value().attr("href")?.to_string();
         let miniatura = r.select(&img).next().and_then(|i| i.value().attr("data-src").or(i.value().attr("src"))).filter(|s| s.starts_with("http")).map(str::to_string);
         let detalhe = col.map(texto).unwrap_or_default().chars().take(140).collect();
-        Some(Item { titulo: r.select(&titulo).next().map(texto).filter(|t| !t.is_empty()).unwrap_or_else(|| super::hand_abas::host(&url)), url, miniatura, semelhanca: Some(semelhanca), detalhe })
+        Some(Item { titulo: r.select(&titulo).next().map(texto).filter(|t| !t.is_empty()).unwrap_or_else(|| super::hand_abas::host(&url)), url, miniatura, semelhanca: Some(semelhanca), detalhe, ..Default::default() })
     }).collect()
 }
 
@@ -246,7 +296,7 @@ pub fn iqdb_itens(html: &str) -> Vec<Item> {
         let semelhanca = textos.iter().find_map(|s| s.strip_suffix("% similarity").and_then(|n| n.trim().parse::<f64>().ok()));
         if semelhanca.is_some_and(|s| s < 60.0) { return None; }
         Some(Item { titulo: format!("{} ({})", super::hand_abas::host(&url), cabeca.trim()), url, miniatura, semelhanca,
-            detalhe: textos.iter().filter(|s| !s.contains("similarity")).cloned().collect::<Vec<_>>().join(" · ") })
+            detalhe: textos.iter().filter(|s| !s.contains("similarity")).cloned().collect::<Vec<_>>().join(" · "), ..Default::default() })
     }).collect()
 }
 
@@ -272,7 +322,7 @@ pub fn tracemoe_itens(json: &Value) -> Vec<Item> {
         let segundos = r["from"].as_f64().unwrap_or(0.0) as u64;
         let episodio = r["episode"].as_i64().map(|e| format!("episódio {e}, ")).unwrap_or_default();
         Some(Item { titulo, url: format!("https://anilist.co/anime/{}", a["id"].as_i64()?), miniatura: r["image"].as_str().map(str::to_string),
-            semelhanca: Some((semelhanca * 10.0).round() / 10.0), detalhe: format!("{episodio}{}:{:02}", segundos / 60, segundos % 60) })
+            semelhanca: Some((semelhanca * 10.0).round() / 10.0), detalhe: format!("{episodio}{}:{:02}", segundos / 60, segundos % 60), ..Default::default() })
     }).take(5).collect()
 }
 
