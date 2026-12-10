@@ -129,13 +129,51 @@ pub fn baixados_das_abas(abas: &[Aba], arquivos: &[PathBuf]) -> Vec<PathBuf> {
     }).cloned().collect()
 }
 
-/// Só endereços públicos: o download nunca mira o próprio computador nem a rede local.
+/// IP da internet pública: nem este computador, nem a rede local (nem CGNAT, link-local ou reservados).
+pub fn ip_publico(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast()
+                || ip.is_documentation() || ip.is_multicast() || a == 0 || a >= 240 || (a == 100 && (b & 0xc0) == 64))
+        }
+        std::net::IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => ip_publico(v4.into()),
+            None => {
+                let first = ip.segments()[0];
+                !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80)
+            }
+        },
+    }
+}
+
+/// Só endereços públicos: o download nunca mira o próprio computador nem a rede local. O host é
+/// lido como o cliente HTTP o lê (WHATWG): `127.1` e `0x7f.1` também são 127.0.0.1. Um nome que
+/// resolve para um IP local é barrado na conexão, por `SoPublico`.
 pub fn endereco_publico(url: &str) -> bool {
-    if !(url.starts_with("http://") || url.starts_with("https://")) { return false; }
-    let h = host(url);
-    if h.is_empty() || h == "localhost" || h.ends_with(".local") || h.ends_with(".internal") || h.starts_with('[') { return false; }
-    if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() { return !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast()); }
-    h.contains('.')
+    let Ok(parsed) = reqwest::Url::parse(url) else { return false };
+    if !matches!(parsed.scheme(), "http" | "https") { return false; }
+    let Some(h) = parsed.host_str() else { return false };
+    // IPv6 literal fica de fora (como antes): página pública usa nome.
+    if h.starts_with('[') { return false; }
+    if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() { return ip_publico(ip.into()); }
+    let h = h.trim_end_matches('.');
+    !(h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".internal")) && h.contains('.')
+}
+
+/// Resolvedor de nomes que descarta IPs que não são públicos: um domínio que aponta para
+/// 127.0.0.1 ou para a rede local não conecta (nem depois de um redirecionamento).
+pub struct SoPublico;
+
+impl reqwest::dns::Resolve for SoPublico {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.filter(|a| ip_publico(a.ip())).collect();
+            if addrs.is_empty() { return Err("endereço fora da internet pública".into()); }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 /// Endereços de vídeo que a página mostra (`<video>`, `<source>`, `og:video` e links .mp4/.webm/…),
@@ -231,7 +269,11 @@ mod tests {
         assert!(do_site(abas, "").is_empty(), "sem site não lista nada");
         assert_eq!(host("https://user@www.Exemplo.com:8080/a?b"), "exemplo.com");
         assert!(endereco_publico("https://media.desktophut.com/a.mp4"));
-        for ruim in ["http://localhost/a.mp4", "http://127.0.0.1/a", "http://192.168.0.2/a", "http://10.0.0.1/a", "http://169.254.169.254/x", "file:///etc/passwd", "https://intranet/a", "http://[::1]/a"] {
+        assert!(endereco_publico("http://8.8.8.8/a") && endereco_publico("https://exemplo.com.br:8443/x?y=1"));
+        assert!(ip_publico("2001:4860:4860::8888".parse().unwrap()) && !ip_publico("::ffff:127.0.0.1".parse().unwrap()) && !ip_publico("fd00::1".parse().unwrap()));
+        for ruim in ["http://localhost/a.mp4", "http://127.0.0.1/a", "http://192.168.0.2/a", "http://10.0.0.1/a", "http://169.254.169.254/x", "file:///etc/passwd", "https://intranet/a", "http://[::1]/a",
+            // Formas que o cliente HTTP lê como 127.0.0.1 ou rede local.
+            "http://127.1/a", "http://0x7f.1/a", "http://0177.0.0.1/a", "http://2130706433/a", "http://192.168.1/a", "http://user@127.0.0.1/a", "http://app.localhost/a", "http://localhost./a", "http://100.64.0.1/a", "ftp://exemplo.com/a"] {
             assert!(!endereco_publico(ruim), "{ruim}");
         }
     }
@@ -262,5 +304,17 @@ mod tests {
         assert_eq!(v, ["https://media.desktophut.com/previews/x-player.mp4", "https://www.desktophut.com/files/123.mp4", "https://www.desktophut.com/rel/clip.webm?t=1&u=2"]);
         assert_eq!(nome_do_arquivo("https://www.desktophut.com/lucy-sunlit?x=1", "https://m.com/files/1.mp4"), "lucy-sunlit.mp4");
         assert_eq!(nome_do_arquivo("https://a.com/", "https://m.com/a.webm?x=1"), "video.webm");
+    }
+
+    #[tokio::test]
+    async fn resolvedor_barra_nome_que_aponta_para_este_computador() {
+        use reqwest::dns::Resolve;
+        let erro = SoPublico.resolve("localhost".parse().unwrap()).await.err().map(|e| e.to_string());
+        assert_eq!(erro.as_deref(), Some("endereço fora da internet pública"));
+        // Cliente com o resolvedor: nem chega a conectar num servidor local.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let client = reqwest::Client::builder().no_proxy().dns_resolver(SoPublico).build().unwrap();
+        assert!(client.get(format!("http://localhost:{port}/")).send().await.is_err());
     }
 }

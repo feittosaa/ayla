@@ -469,6 +469,7 @@ pub fn cliente() -> Result<reqwest::Client, String> {
             h
         })
         .redirect(reqwest::redirect::Policy::custom(|a| if a.previous().len() < 6 && endereco_publico(a.url().as_str()) { a.follow() } else { a.stop() }))
+        .dns_resolver(super::hand_abas::SoPublico)
         .build().map_err(|_| "Não consegui preparar a conexão".to_string())
 }
 

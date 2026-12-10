@@ -687,7 +687,7 @@ pub(super) async fn fetch_design_image(state: &Core, item: &Value) -> Result<Val
         let data: Value = client.get(format!("https://api.openverse.org/v1/images/{id}/")).send().await.map_err(|_| "O Openverse não respondeu")?
             .error_for_status().map_err(|_| "O Openverse não encontrou a imagem")?.json().await.map_err(|_| "Resposta inválida do Openverse")?;
         if images::openverse_license(data["license"].as_str().unwrap_or("")).is_none() { return Err("A licença desta imagem não permite usá-la num design".into()); }
-        data["url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://")).ok_or("A imagem não tem endereço")?.to_string()
+        data["url"].as_str().filter(|u| crate::core::hand_abas::endereco_publico(u)).ok_or("A imagem não tem endereço público")?.to_string()
     } else {
         let full = item["full"].as_str().unwrap_or("");
         if !images::PROVIDERS.contains(&provider) || !images::allowed_download(provider, full) { return Err("Endereço de imagem não reconhecido".into()); }

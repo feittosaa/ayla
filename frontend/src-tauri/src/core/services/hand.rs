@@ -1285,6 +1285,7 @@ const NAVEGADOR: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/2010010
 fn cliente_abas() -> Result<reqwest::Client, String> {
     reqwest::Client::builder().user_agent(NAVEGADOR).connect_timeout(std::time::Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::custom(|a| if a.previous().len() < 5 && hand_abas::endereco_publico(a.url().as_str()) { a.follow() } else { a.stop() }))
+        .dns_resolver(hand_abas::SoPublico)
         .build().map_err(|_| "Não consegui preparar o download".to_string())
 }
 
