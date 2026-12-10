@@ -626,7 +626,7 @@ fn click_away(window: &WebviewWindow, armed: bool) -> Result<(), String> {
     Ok(())
 }
 
-async fn dialog_focus(app: &AppHandle, opening: bool) -> Result<(), String> {
+pub(crate) async fn dialog_focus(app: &AppHandle, opening: bool) -> Result<(), String> {
     let handle = app.clone();
     let (done, finished) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
@@ -641,15 +641,6 @@ async fn dialog_focus(app: &AppHandle, opening: bool) -> Result<(), String> {
         let _ = done.send(());
     }).map_err(|e| e.to_string())?;
     finished.await.map_err(|_| "Janela indisponível".to_string())
-}
-
-pub async fn panel_dialog<T: Send + 'static>(
-    app: &AppHandle, work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, String> {
-    dialog_focus(app, true).await?;
-    let result = tauri::async_runtime::spawn_blocking(work).await;
-    dialog_focus(app, false).await?;
-    result.map_err(|_| "Não foi possível abrir o seletor de arquivos".into())
 }
 
 fn material_palette(path: &Path) -> Value {

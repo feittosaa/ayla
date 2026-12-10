@@ -113,9 +113,7 @@ fn import_database(path: &std::path::Path, dest: &std::path::Path) -> Result<(),
 #[tauri::command]
 pub async fn project_import_database(app: tauri::AppHandle, state: tauri::State<'_, Core>, project: String) -> Result<(), String> {
     saved(&state, &project)?;
-    let handle = app.clone();
-    let file = crate::desktop::panel_dialog(&handle, move || app.dialog().file().add_filter("CSV ou SQLite", &["csv","db","sqlite","sqlite3"])
-        .blocking_pick_file().and_then(|p| p.into_path().ok())).await?;
+    let file = crate::seletor::um(&app, crate::seletor::Pedido::arquivo().filtro("CSV ou SQLite", &["csv","db","sqlite","sqlite3"])).await?;
     let Some(path) = file else { return Ok(()) };
     let id = store::id();
     let mut item = source("database", "", &id, &path.file_name().unwrap_or_default().to_string_lossy());

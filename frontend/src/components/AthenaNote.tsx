@@ -242,6 +242,7 @@ export default function AthenaNote(props: Props) {
   const [choosingBanner, setChoosingBanner] = useState(false);
   const [backlinks, setBacklinks] = useState<{ path: string; title: string }[]>([]);
   const [renaming, setRenaming] = useState<string | null>(() => props.askTitle ? titleOf(props.tab.path) : null);
+  const askedTitle = useRef(!!props.askTitle);
   /** Evita gravar o nome duas vezes (Enter seguido do blur do campo). */
   const renamingNow = useRef(false);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
@@ -283,7 +284,10 @@ export default function AthenaNote(props: Props) {
   }, [positionKey]);
   useEffect(() => {
     const box = scroller.current; if (!box || !loaded) return;
-    if (allPositions().has(positionKey)) { restoring.current = { until: performance.now() + 3000, caretSet: false }; requestAnimationFrame(settle); }
+    // Nota recém-criada: o caminho ("Nova nota") pode ter a posição de uma nota anterior com o mesmo
+    // nome; restaurá-la levaria o cursor ao texto e tiraria o foco do título.
+    if (askedTitle.current) { askedTitle.current = false; allPositions().delete(positionKey); }
+    else if (allPositions().has(positionKey)) { restoring.current = { until: performance.now() + 3000, caretSet: false }; requestAnimationFrame(settle); }
     let pending: ReturnType<typeof setTimeout> | null = null;
     const userMoved = () => { restoring.current = null; };
     const onScroll = () => { if (restoring.current) return; if (pending) clearTimeout(pending); pending = setTimeout(remember, 200); };

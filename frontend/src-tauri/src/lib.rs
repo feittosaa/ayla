@@ -1,5 +1,6 @@
 mod core;
 mod desktop;
+mod seletor;
 use core::services::Core;
 use std::fs::File;
 use std::io::{self, Read};
