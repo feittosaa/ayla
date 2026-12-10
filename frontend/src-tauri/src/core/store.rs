@@ -932,8 +932,18 @@ impl Store {
             .collect()
     }
     pub fn set_note_vector(&self, chunk: i64, model: &str, vector: &[f32]) -> rusqlite::Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO note_vectors VALUES(?1,?2,?3)", params![chunk, model, memory::encode(vector)])?;
-        Ok(())
+        self.set_note_vectors(model, &[(chunk, vector.to_vec())])
+    }
+    /// Vetores de vários trechos numa transação (uma gravação em disco por lote, não por trecho).
+    pub fn set_note_vectors(&self, model: &str, vectors: &[(i64, Vec<f32>)]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut insert = tx.prepare_cached("INSERT OR REPLACE INTO note_vectors VALUES(?1,?2,?3)")?;
+            for (chunk, vector) in vectors {
+                insert.execute(params![chunk, model, memory::encode(vector)])?;
+            }
+        }
+        tx.commit()
     }
     /// Vetores dos trechos de uma raiz com a nota de cada um: (trecho, nota, vetor).
     pub fn note_vectors_by_note(&self, model: &str, root: &str) -> rusqlite::Result<Vec<(i64, String, Vec<f32>)>> {

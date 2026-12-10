@@ -449,7 +449,7 @@ impl Core {
                     let texts: Vec<String> = pending.iter().map(|(_, t)| memory::document_text(t)).collect();
                     if let Ok(vectors) = self.runtime.embed_many(model, prefs, &texts, cancel).await {
                         let db = self.store.lock().map_err(|_| "Dados ocupados")?;
-                        for ((id, _), vector) in pending.iter().zip(vectors) { let _ = db.set_note_vector(*id, &model.id, &vector); }
+                        let _ = db.set_note_vectors(&model.id, &pending.iter().map(|(id, _)| *id).zip(vectors).collect::<Vec<_>>());
                     }
                 }
             }
