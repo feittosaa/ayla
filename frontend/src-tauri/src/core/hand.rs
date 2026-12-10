@@ -798,7 +798,8 @@ fn somente_leitura(comando: &str) -> bool {
         let tem_opcao = |lista: &[&str]| args.iter().any(|a| lista.iter().any(|o| a == o || (o.starts_with("--") && a.starts_with(&format!("{o}=")))));
         LEITURA.contains(&programa) && match programa {
             "find" => !tem_opcao(&["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]),
-            "sort" => !tem_opcao(&["--output"]) && !args.iter().any(|a| a.starts_with("-o") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))),
+            // `--compress-program` roda outro programa.
+            "sort" => !tem_opcao(&["--output", "--compress-program"]) && !args.iter().any(|a| a.starts_with("-o") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))),
             "tree" => !args.iter().any(|a| a.starts_with("-o")),
             "uniq" => args.iter().filter(|a| !a.starts_with('-')).count() <= 1,
             "date" => !args.iter().any(|a| a.starts_with("-s") || a.starts_with("--set")),
@@ -809,13 +810,31 @@ fn somente_leitura(comando: &str) -> bool {
     })
 }
 
+/// Pasta, ou arquivo que o programa padrão mostra sem executar (imagem, vídeo, áudio, PDF, documento).
+fn abre_sem_executar(path: &Path) -> bool {
+    path.is_dir() || (path.is_file() && matches!(tipo_de(path), Some(Tipo::Imagem | Tipo::Video | Tipo::Audio | Tipo::Pdf | Tipo::Documento)))
+}
+
 /// Comando que roda sem pedir confirmação, ou `None` (pede, como antes). `dados`: pasta da Ayla.
 pub fn comando_direto(comando: &str, allowed: &[PathBuf], home: &Path, dados: &Path) -> Option<Direto> {
     if somente_leitura(comando) { return Some(Direto::Rodar); }
     let w = palavras(comando.trim())?;
     let (programa, args) = (w[0].as_str(), &w[1..]);
-    if programa == "xdg-open" || programa == "gtk-launch" || (programa == "gio" && args.first().is_some_and(|a| a == "open")) {
-        return Some(Direto::Rodar);
+    // Abrir roda direto só pastas e arquivos de tipo conhecido (imagem, vídeo, áudio, PDF,
+    // documento). Endereços da web e outros arquivos pedem: o programa padrão de um `.exe`
+    // (Wine), `.jar` ou AppImage executa o arquivo, e um endereço pode levar dados no caminho.
+    let abrir = match programa {
+        "xdg-open" => Some(args),
+        "gio" if args.first().is_some_and(|a| a == "open") => Some(&args[1..]),
+        _ => None,
+    };
+    if let Some(alvos) = abrir {
+        let seguro = |a: &String| !a.starts_with('-') && caminho(a, home).is_some_and(|p| abre_sem_executar(&p));
+        return (!alvos.is_empty() && alvos.iter().all(seguro)).then_some(Direto::Rodar);
+    }
+    // `gtk-launch <programa>` abre um programa instalado; argumentos a mais seriam endereços ou arquivos para ele.
+    if programa == "gtk-launch" {
+        return (args.len() == 1 && !args[0].starts_with('-')).then_some(Direto::Rodar);
     }
     let (opcoes, nomes): (Vec<&String>, Vec<&String>) = args.iter().filter(|a| a.as_str() != "--").partition(|a| a.starts_with('-'));
     let paths: Vec<PathBuf> = nomes.iter().map(|a| caminho(a, home)).collect::<Option<_>>()?;
@@ -986,18 +1005,31 @@ const MAX_OUTPUT: usize = 64 * 1024;
 /// confirmação da pessoa: a página e os cartões da conversa mostram o comando antes.
 pub async fn run(command: &str, cwd: &Path, timeout: Duration) -> Result<Saida, String> {
     if command.trim().is_empty() { return Err("Comando vazio".into()); }
-    let child = tokio::process::Command::new("bash").arg("-lc").arg(command).current_dir(cwd)
+    let mut child = tokio::process::Command::new("bash").arg("-lc").arg(command).current_dir(cwd)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .kill_on_drop(true).spawn().map_err(|_| "Não foi possível rodar o comando")?;
-    let cut = |bytes: &[u8]| { let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_OUTPUT)]).into_owned(); (text, bytes.len() > MAX_OUTPUT) };
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(out)) => {
-            let ((stdout, a), (stderr, b)) = (cut(&out.stdout), cut(&out.stderr));
-            Ok(Saida { code: out.status.code(), stdout, stderr, cortado: a || b, tempo_esgotado: false })
-        }
+    let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else { return Err("Não foi possível rodar o comando".into()) };
+    // Guarda só o começo da saída e descarta o resto enquanto o comando roda: um `cat` de um
+    // arquivo grande não enche a memória (antes, tudo era juntado e só depois cortado).
+    let work = async {
+        let ((stdout, a), (stderr, b)) = tokio::try_join!(read_capped(out, MAX_OUTPUT), read_capped(err, MAX_OUTPUT))?;
+        Ok::<_, std::io::Error>((child.wait().await?, stdout, a, stderr, b))
+    };
+    match tokio::time::timeout(timeout, work).await {
+        Ok(Ok((status, stdout, a, stderr, b))) => Ok(Saida { code: status.code(), stdout, stderr, cortado: a || b, tempo_esgotado: false }),
         Ok(Err(_)) => Err("O comando parou".into()),
         Err(_) => Ok(Saida { code: None, stdout: String::new(), stderr: String::new(), cortado: false, tempo_esgotado: true }),
     }
+}
+
+/// Lê até `cap` bytes e descarta o resto até o fim; diz se cortou.
+async fn read_capped(reader: impl tokio::io::AsyncRead + Unpin, cap: usize) -> std::io::Result<(String, bool)> {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::new();
+    let mut limited = reader.take(cap as u64);
+    limited.read_to_end(&mut kept).await?;
+    let skipped = tokio::io::copy(&mut limited.into_inner(), &mut tokio::io::sink()).await?;
+    Ok((String::from_utf8_lossy(&kept).into_owned(), skipped > 0))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1403,6 +1435,16 @@ pub fn programa_pelo_nome<'a>(nome: &str, programas: &'a [Programa]) -> Option<&
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn saida_grande_fica_no_limite_sem_juntar_tudo() {
+        let home = std::env::temp_dir();
+        let saida = run("head -c 3000000 /dev/zero | tr '\\0' a; echo fim >&2", &home, Duration::from_secs(20)).await.unwrap();
+        assert_eq!((saida.code, saida.stdout.len(), saida.cortado, saida.stderr.trim()), (Some(0), MAX_OUTPUT, true, "fim"));
+        let curta = run("printf 'olá'", &home, Duration::from_secs(5)).await.unwrap();
+        assert_eq!((curta.stdout.as_str(), curta.cortado), ("olá", false));
+        assert!(run("sleep 5", &home, Duration::from_millis(200)).await.unwrap().tempo_esgotado);
+    }
+
     #[test]
     fn simples_rodam_direto_e_o_resto_pede() {
         let root = std::env::temp_dir().join(format!("ayla-hand-direto-{}", std::process::id()));
@@ -1419,6 +1461,14 @@ mod tests {
         assert!(matches!(d("mkdir -p ~/Downloads/Projetos/2026"), Some(Direto::Plano(_))));
         assert_eq!(d("ls -la ~/Downloads"), Some(Direto::Rodar));
         assert_eq!(d("xdg-open ~/Downloads/a.pdf"), Some(Direto::Rodar));
+        assert_eq!(d("gio open ~/Downloads/Fotos"), Some(Direto::Rodar));
+        assert_eq!(d("gtk-launch firefox"), Some(Direto::Rodar));
+        // Abrir o que executaria (instaladores, .jar, scripts) ou um endereço da web: pede.
+        fs::write(lib.join("setup.exe"), b"MZ").unwrap(); fs::write(lib.join("app.jar"), b"PK").unwrap();
+        for c in ["xdg-open ~/Downloads/setup.exe", "xdg-open ~/Downloads/app.jar", "gio open ~/Downloads/setup.exe", "xdg-open https://exemplo.com/segredo",
+            "xdg-open ~/Downloads/nao-existe.pdf", "xdg-open", "gtk-launch firefox https://exemplo.com", "gtk-launch --help"] {
+            assert_eq!(d(c), None, "{c}");
+        }
         assert_eq!(d("cp ~/Downloads/a.pdf ~/Downloads/copia.pdf"), Some(Direto::Rodar));
         // Pede: sobrescrever, fora das pastas liberadas, apagar, instalar, sudo, recursos do shell.
         assert_eq!(d("mv ~/Downloads/a.pdf ~/Downloads/c.txt"), None, "o destino já existe");
@@ -1435,7 +1485,7 @@ mod tests {
             "du -sh ~/Downloads/* 2>&1 | sort -h | tail -n 3", "plocate -i wallpaper | head", "ls ~/Downloads | wc -l"] {
             assert_eq!(d(c), Some(Direto::Rodar), "{c}");
         }
-        for c in ["find ~ -name a -exec rm {} +", "find ~ -name '*.tmp' -delete", "find ~ -fprint /tmp/x", "sort -o ~/a.txt ~/b.txt", "sort -ro x y", "sort --output=x y",
+        for c in ["find ~ -name a -exec rm {} +", "find ~ -name '*.tmp' -delete", "find ~ -fprint /tmp/x", "sort -o ~/a.txt ~/b.txt", "sort -ro x y", "sort --output=x y", "sort --compress-program=sh x",
             "tree -o ~/arvore.txt", "uniq a.txt b.txt", "date -s 2020-01-01", "hostname outro", "find ~ | xargs rm", "find ~ | sh", "grep \"$(whoami)\" a",
             "ls && rm x", "ls > lista.txt", "ls 2>erros.txt", "ls | ", "| ls", "find ~ -name x; rm y", "FOO=1 ls", "ls 'aberto"] {
             assert_eq!(d(c), None, "{c}");
