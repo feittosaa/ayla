@@ -8064,6 +8064,18 @@ mod tests {
         assert!(core.nota_citada(&prefs, "como funciona o Sistema do Barco nas regras?", "", None).await.is_some_and(|n| n.certa), "nome e pasta citados");
         assert!(core.nota_citada(&prefs, "qual a capital do Peru?", "", None).await.is_none());
         assert!(core.nota_citada(&prefs, "o que eu tenho marcado pra amanhã?", "", None).await.is_none(), "agenda sem nota citada continua sem notas");
+        // Entendimento marcou agenda, mas o pedido cita uma nota com clareza: ela vale.
+        let mut agenda = super::super::understand::Understanding::unknown();
+        (agenda.agenda, agenda.consult, agenda.intencao) = (true, false, "agenda".into());
+        let titulos_da_oferta = |o: super::super::note_offer::Offer| match o {
+            super::super::note_offer::Offer::Notes(n, _) => n.iter().map(|o| o.title.clone()).collect::<Vec<_>>(),
+            super::super::note_offer::Offer::Kept { title, .. } => vec![title],
+            super::super::note_offer::Offer::None => vec![],
+        };
+        let oferta = super::super::note_offer::offer(&core, &prefs, "como funciona o Sistema do Barco nas regras?", "", &agenda, None, &[], &cancel).await;
+        assert!(titulos_da_oferta(oferta).iter().any(|t| t == "Sistema do Barco"), "nota citada vale com agenda");
+        let oferta = super::super::note_offer::offer(&core, &prefs, "o que eu tenho marcado pra amanhã?", "", &agenda, None, &[], &cancel).await;
+        assert!(titulos_da_oferta(oferta).is_empty(), "agenda de verdade continua sem notas");
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }
