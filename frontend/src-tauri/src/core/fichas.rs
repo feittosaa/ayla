@@ -172,6 +172,46 @@ pub fn todas(pdf: &Path, ate: u32) -> Result<Vec<Pagina>, String> {
     Ok(starts.iter().enumerate().filter_map(|(k, &i)| parse_bbox(&html[i..starts.get(k + 1).copied().unwrap_or(html.len())])).collect())
 }
 
+/// Nome escrito ao lado do rótulo "NOME" da página (na mesma linha, à direita, até o próximo
+/// rótulo ou um espaço grande): "NOME  BARTHOLOMEW ROBERTS   VIGOR 20/" → "BARTHOLOMEW ROBERTS".
+pub fn nome_da_pagina(pagina: &Pagina) -> Option<String> {
+    let rotulo = pagina.palavras.iter().find(|w| w.texto.trim_end_matches(':').eq_ignore_ascii_case("nome"))?;
+    let (meio, alto) = ((rotulo.caixa[1] + rotulo.caixa[3]) / 2.0, rotulo.caixa[3] - rotulo.caixa[1]);
+    let mut linha: Vec<&Palavra> = pagina.palavras.iter()
+        .filter(|w| w.caixa[0] > rotulo.caixa[2] && ((w.caixa[1] + w.caixa[3]) / 2.0 - meio).abs() < alto.max(4.0)).collect();
+    linha.sort_by(|a, b| a.caixa[0].total_cmp(&b.caixa[0]));
+    let (mut nome, mut fim) = (Vec::new(), None::<f64>);
+    for w in linha {
+        let vao = fim.map_or(0.0, |f| w.caixa[0] - f);
+        if vao > alto * 6.0 || ["vigor", "vida", "nivel", "nível", "idade", "jogador"].contains(&w.texto.to_lowercase().trim_end_matches(':')) { break; }
+        nome.push(w.texto.as_str()); fim = Some(w.caixa[2]);
+    }
+    let nome = nome.join(" ");
+    nome.chars().any(char::is_alphabetic).then_some(nome)
+}
+
+/// Texto das páginas `primeira..=ultima` na ordem de leitura, sem as linhas de traços e com no
+/// máximo uma linha em branco seguida.
+pub fn texto(pdf: &Path, primeira: u32, ultima: u32) -> Result<String, String> {
+    let mut command = Command::new("pdftotext");
+    command.args(["-enc", "UTF-8", "-f", &primeira.to_string(), "-l", &ultima.to_string()]).arg(pdf).arg("-");
+    let saida = command.output().map_err(|_| "Não foi possível ler o PDF")?;
+    if !saida.status.success() { return Err("Não foi possível ler o PDF".into()); }
+    Ok(limpar_texto(&String::from_utf8_lossy(&saida.stdout)))
+}
+
+fn limpar_texto(bruto: &str) -> String {
+    let mut out = String::new();
+    let mut vazias = 0;
+    for linha in bruto.lines().map(str::trim_end) {
+        let so_traco = !linha.trim().is_empty() && linha.trim().chars().all(|c| matches!(c, '-' | '_' | '—' | '\u{c}'));
+        if so_traco { continue; }
+        if linha.trim().is_empty() { vazias += 1; if vazias > 1 { continue; } } else { vazias = 0; }
+        out.push_str(linha.trim_start_matches('\u{c}')); out.push('\n');
+    }
+    out.trim().to_string()
+}
+
 /// Imagem RGB da página, `escala` pixels por ponto.
 pub struct Imagem {
     pub largura: usize,
@@ -1813,6 +1853,17 @@ pub fn aplicar(original: &Path, destino: &Path, fichas: &[Ficha]) -> Result<(), 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn nome_ao_lado_do_rotulo() {
+        let w = |t: &str, x0: f64, x1: f64| Palavra { texto: t.into(), caixa: [x0, 10.0, x1, 20.0] };
+        let p = Pagina { largura: 800.0, altura: 600.0, palavras: vec![w("NOME", 10.0, 40.0), w("BARTHOLOMEW", 90.0, 160.0), w("ROBERTS", 165.0, 210.0), w("VIGOR", 600.0, 640.0), w("20/", 700.0, 720.0),
+            Palavra { texto: "TRAÇOS".into(), caixa: [90.0, 60.0, 130.0, 70.0] }] };
+        assert_eq!(nome_da_pagina(&p).as_deref(), Some("BARTHOLOMEW ROBERTS"));
+        let sem = Pagina { largura: 800.0, altura: 600.0, palavras: vec![w("TRAÇOS", 10.0, 40.0)] };
+        assert_eq!(nome_da_pagina(&sem), None);
+        assert_eq!(limpar_texto("NOME\n\n\n\nBARTH\n-----\nTRAÇOS\n\u{c}"), "NOME\n\nBARTH\nTRAÇOS");
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ayla-fichas-{name}-{}", super::super::store::id()));

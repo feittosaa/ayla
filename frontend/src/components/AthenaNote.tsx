@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import Markdown from './Markdown';
 import type { EditorView } from '@codemirror/view';
 import MediaView from './MediaView';
@@ -88,22 +88,41 @@ function NoteAliases({ aliases, onChange }: { aliases: string[]; onChange: (next
   </div>;
 }
 
-/** Ctrl+F na nota: caixa no canto superior direito com o total, anterior/próxima e fechar. */
-function NoteFind({ query, count, current, input, onQuery, onStep, onClose }: {
+/** Ctrl+F na nota: caixa no canto superior direito com o total, anterior/próxima e fechar. Ctrl+H (ou a
+ * seta à esquerda) abre embaixo a linha de substituir: a atual ou todas, de uma vez (um Ctrl+Z desfaz). */
+function NoteFind({ query, count, current, input, onQuery, onStep, onClose, replaceInput, replace }: {
   query: string; count: number; current: number; input: { current: HTMLInputElement | null };
   onQuery: (value: string) => void; onStep: (delta: number) => void; onClose: () => void;
+  replaceInput: { current: HTMLInputElement | null };
+  replace: { open: boolean; text: string; onToggle: () => void; onText: (value: string) => void; onReplace: (all: boolean) => void };
 }) {
-  return <div className="note-find-anchor"><div className="note-find" role="search" aria-label="Buscar nesta nota">
-    <input ref={input} type="search" value={query} placeholder="Buscar na nota" aria-label="Buscar na nota" autoFocus
-      onChange={event => onQuery(event.target.value)}
-      onKeyDown={event => {
-        if (event.key === 'Enter') { event.preventDefault(); onStep(event.shiftKey ? -1 : 1); }
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }
-      }} />
-    <span className="note-find-count" role="status">{query.trim() ? count ? `${current + 1} de ${count}` : 'Nada' : ''}</span>
-    <button type="button" className="icon-button" aria-label="Anterior" title="Anterior (Shift+Enter)" disabled={!count} onClick={() => onStep(-1)}>↑</button>
-    <button type="button" className="icon-button" aria-label="Próxima" title="Próxima (Enter)" disabled={!count} onClick={() => onStep(1)}>↓</button>
-    <button type="button" className="icon-button" aria-label="Fechar a busca" title="Fechar (Esc)" onClick={onClose}>×</button>
+  const escape = (event: ReactKeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); } };
+  return <div className="note-find-anchor"><div className={`note-find${replace.open ? ' replacing' : ''}`} role="search" aria-label="Buscar nesta nota">
+    <button type="button" className="icon-button note-find-toggle" aria-expanded={replace.open} aria-label={replace.open ? 'Esconder substituir' : 'Substituir'} title="Substituir (Ctrl+H)" onClick={replace.onToggle}>›</button>
+    <div className="note-find-rows">
+      <div className="note-find-row">
+        <input ref={input} type="search" value={query} placeholder="Buscar na nota" aria-label="Buscar na nota" autoFocus
+          onChange={event => onQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter') { event.preventDefault(); onStep(event.shiftKey ? -1 : 1); }
+            escape(event);
+          }} />
+        <span className="note-find-count" role="status">{query.trim() ? count ? `${current + 1} de ${count}` : 'Nada' : ''}</span>
+        <button type="button" className="icon-button" aria-label="Anterior" title="Anterior (Shift+Enter)" disabled={!count} onClick={() => onStep(-1)}>↑</button>
+        <button type="button" className="icon-button" aria-label="Próxima" title="Próxima (Enter)" disabled={!count} onClick={() => onStep(1)}>↓</button>
+        <button type="button" className="icon-button" aria-label="Fechar a busca" title="Fechar (Esc)" onClick={onClose}>×</button>
+      </div>
+      {replace.open && <div className="note-find-row">
+        <input ref={replaceInput} type="text" value={replace.text} placeholder="Substituir por" aria-label="Substituir por"
+          onChange={event => replace.onText(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter') { event.preventDefault(); replace.onReplace(event.ctrlKey || event.metaKey); }
+            escape(event);
+          }} />
+        <button type="button" className="note-find-action" disabled={!count} title="Substituir esta (Enter)" onClick={() => replace.onReplace(false)}>Substituir</button>
+        <button type="button" className="note-find-action" disabled={!count} title="Substituir todas (Ctrl+Enter)" onClick={() => replace.onReplace(true)}>Todas</button>
+      </div>}
+    </div>
   </div></div>;
 }
 
@@ -251,8 +270,12 @@ export default function AthenaNote(props: Props) {
   const editor = useRef<EditorView | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const positionKey = `${tab.root}|${tab.path}`;
-  const [finding, setFinding] = useState<{ query: string; current: number; step: number } | null>(null);
+  const [finding, setFinding] = useState<{ query: string; current: number; step: number; replace?: boolean } | null>(null);
   const findInput = useRef<HTMLInputElement>(null);
+  const [replacement, setReplacement] = useState('');
+  const lastFinding = useRef(finding);
+  useEffect(() => { lastFinding.current = finding; });
+  const replaceInput = useRef<HTMLInputElement>(null);
   const [viewMatches, setViewMatches] = useState<Range[]>([]);
   const loaded = content !== null;
   /** Guarda a tela e o cursor desta nota (com o cursor, também onde ele aparecia na tela). */
@@ -528,6 +551,18 @@ export default function AthenaNote(props: Props) {
   const editorFind = useMemo(() => tab.editing && finding && editMatches.length ? { matches: editMatches, current: findCurrent, step: finding.step } : null,
     [tab.editing, finding, editMatches, findCurrent]);
   function closeFind() { setFinding(null); if (tab.editing) editor.current?.focus(); }
+  /** Substitui a ocorrência atual ou todas no editor, numa transação só (um Ctrl+Z desfaz). Fora da
+   * edição, a nota passa a ser editada e as ocorrências aparecem; aí o clique substitui. */
+  function replaceFind(all: boolean) {
+    const view = editor.current;
+    if (!tab.editing || !view) { events.current.onEditing(true); return; }
+    const matches = findAll(view.state.doc.toString(), findQuery);
+    if (!matches.length) return;
+    const chosen = all ? matches : [matches[Math.min(findCurrent, matches.length - 1)]];
+    view.dispatch({ changes: chosen.map(([from, to]) => ({ from, to, insert: replacement })), userEvent: 'input.replace' });
+    // Depois de trocar a atual, a próxima ocupa o lugar dela (o índice fica, a lista encolhe).
+    setFinding(state => state && { ...state, current: all ? 0 : state.current, step: state.step + 1 });
+  }
   function stepFind(delta: number) {
     setFinding(state => state && findCount ? { ...state, current: (Math.min(state.current, findCount - 1) + delta + findCount) % findCount, step: state.step + 1 } : state);
   }
@@ -536,7 +571,7 @@ export default function AthenaNote(props: Props) {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       const letter = event.key.toLowerCase();
-      if (letter !== 'f' && letter !== 'a') return;
+      if (letter !== 'f' && letter !== 'a' && letter !== 'h') return;
       const box = scroller.current; if (!box || !box.offsetParent) return;
       const focused = document.activeElement;
       const owner = focused instanceof HTMLElement ? focused.closest('.note-scroll') : null;
@@ -557,8 +592,12 @@ export default function AthenaNote(props: Props) {
       const picked = tab.editing ? (() => { const v = editor.current; if (!v) return ''; const r = v.state.selection.main; return v.state.sliceDoc(r.from, r.to); })()
         : (window.getSelection()?.toString() ?? '');
       const seed = picked && !picked.includes('\n') && picked.length <= 80 ? picked : '';
-      setFinding(state => ({ query: seed || state?.query || '', current: 0, step: (state?.step ?? 0) + 1 }));
-      requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select(); });
+      // Ctrl+H: a mesma caixa com a linha de substituir aberta; a nota passa a ser editada.
+      const replace = letter === 'h';
+      if (replace && !tab.editing) events.current.onEditing(true);
+      const query = seed || lastFinding.current?.query || '';
+      setFinding(state => ({ query, current: 0, step: (state?.step ?? 0) + 1, replace: replace || state?.replace }));
+      requestAnimationFrame(() => { const target = replace && query ? replaceInput.current : findInput.current; target?.focus(); target?.select(); });
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -625,7 +664,9 @@ export default function AthenaNote(props: Props) {
   if (content === null) return <div className="note-scroll" aria-busy="true" />;
   return <div className="note-scroll" ref={scroller} onPointerDown={event => { lastNote = event.currentTarget; }} onDoubleClick={() => { if (!tab.editing) props.onEditing(true); }}>
     {finding && <NoteFind query={finding.query} count={findCount} current={findCurrent} input={findInput}
-      onQuery={value => setFinding(state => ({ query: value, current: 0, step: (state?.step ?? 0) + 1 }))} onStep={stepFind} onClose={closeFind} />}
+      onQuery={value => setFinding(state => ({ ...state, query: value, current: 0, step: (state?.step ?? 0) + 1 }))} onStep={stepFind} onClose={closeFind}
+      replaceInput={replaceInput} replace={{ open: !!finding.replace, text: replacement, onText: setReplacement, onReplace: replaceFind,
+        onToggle: () => { const open = !finding.replace; if (open && !tab.editing) props.onEditing(true); setFinding(state => state && { ...state, replace: open }); if (open) requestAnimationFrame(() => replaceInput.current?.focus()); } }} />}
     {note.banner ? <Banner key={note.banner.target} url={attachmentUrl(tab.root, note.banner.target)} settings={note.banner.height || !props.bannerHeight ? note.banner : { ...note.banner, height: props.bannerHeight }}
       onChange={tab.editing && !pasting ? (key, value) => change(changeBanner(latest.current, key, value)) : undefined}
       onReplace={tab.editing && !pasting ? () => setChoosingBanner(true) : undefined}

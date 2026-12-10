@@ -136,10 +136,8 @@ pub fn scan(root: &Path) -> Vec<Book> {
     out
 }
 
-/// Copia livros (arquivos ou pastas inteiras, mantendo as subpastas como séries) para a pasta de
-/// importados, sem sobrescrever. Devolve quantos entraram e quantos ficaram de fora.
-pub fn import(target: &Path, sources: &[PathBuf]) -> Result<(usize, usize), String> {
-    fs::create_dir_all(target).map_err(|_| "Não foi possível criar a Biblioteca")?;
+/// Livros que entrariam (origem, caminho relativo de destino) e quantos ficam de fora, sem copiar.
+pub fn collect(sources: &[PathBuf]) -> (Vec<(PathBuf, PathBuf)>, usize) {
     let mut found: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut skipped = 0;
     for source in sources {
@@ -171,6 +169,15 @@ pub fn import(target: &Path, sources: &[PathBuf]) -> Result<(usize, usize), Stri
             }
         }
     }
+    found.sort_by(|a, b| natural(&a.1.to_string_lossy(), &b.1.to_string_lossy()));
+    (found, skipped)
+}
+
+/// Copia livros (arquivos ou pastas inteiras, mantendo as subpastas como séries) para a pasta de
+/// importados, sem sobrescrever. Devolve quantos entraram e quantos ficaram de fora.
+pub fn import(target: &Path, sources: &[PathBuf]) -> Result<(usize, usize), String> {
+    fs::create_dir_all(target).map_err(|_| "Não foi possível criar a Biblioteca")?;
+    let (found, mut skipped) = collect(sources);
     let mut count = 0;
     for (from, relative) in found {
         let mut to = target.join(&relative);
@@ -374,6 +381,12 @@ mod tests {
         assert_eq!((books[1].series.as_str(), books[1].title.as_str(), books[0].kind.as_str()), ("One Piece", "Capitulo 9", "epub"));
         assert!(safe_book("../x.cbz").is_none() && safe_book("a/.b/x.cbz").is_none() && safe_book("x.zip").is_none() && safe_book("a/x.cbz").is_some());
 
+        // Revisão: lista o que entraria, sem copiar nada.
+        let (found, skipped) = collect(&[source.join("One Piece"), source.join("Duna.epub"), source.join("ausente.epub")]);
+        let listed: Vec<String> = found.iter().map(|(_, r)| r.to_string_lossy().into_owned()).collect();
+        assert_eq!(listed, ["Duna.epub", "One Piece/Capitulo_9.cbz", "One Piece/Capitulo_10.cbz", "One Piece/OnePieceManga_Capitulo_355.cbz"]);
+        assert_eq!(skipped, 1);
+        assert_eq!(fs::read_dir(&target).map(|d| d.count()).unwrap_or(0), 0, "revisar não copia");
         // Importar: pasta inteira vira série; arquivo solto vai para a raiz; nada é sobrescrito.
         let (count, skipped) = import(&target, &[source.join("One Piece"), source.join("Duna.epub"), source.join("ausente.epub")]).unwrap();
         assert_eq!((count, skipped), (4, 1));

@@ -53,6 +53,7 @@ pub mod organs;
 pub mod pad;
 pub mod notify;
 pub mod note_offer;
+pub mod recuperacao;
 pub mod runtime;
 pub mod services;
 pub mod store;

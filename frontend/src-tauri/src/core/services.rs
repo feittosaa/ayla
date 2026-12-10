@@ -255,7 +255,7 @@ impl Core {
         Ok(items)
     }
     /// Pasta de uma raiz, criada se for da Ayla (notas ou projeto); cofres precisam existir.
-    fn athena_path(&self, prefs: &Preferences, id: &str) -> Result<PathBuf, String> {
+    pub(super) fn athena_path(&self, prefs: &Preferences, id: &str) -> Result<PathBuf, String> {
         if id.starts_with(super::external::PREFIX) {
             return Err("Arquivo aberto de fora da Athena: dá para ler e editar o texto, sem anexos nem links. Para o resto, importe-o para um cofre.".into());
         }
@@ -300,25 +300,104 @@ impl Core {
         }
         Ok(key)
     }
+    /// A nota que o pedido cita com clareza (título, apelido ou nome raro): (título, começo do texto).
+    /// O entendimento não sabe o que há nas notas da pessoa; o computador sabe. Sem modelo nenhum.
+    pub(super) async fn nota_citada(&self, prefs: &Preferences, pedido: &str, recente: &str, project: Option<&str>) -> Option<NotaCitada> {
+        let roots = self.note_roots(prefs, project).await;
+        let db = self.store.lock().ok()?;
+        let (candidatas, primeiro, _) = candidatas_das_notas(&db, &roots, pedido, recente);
+        let pontos = citacoes_do_pedido(&db, &candidatas, pedido, recente, "");
+        if std::env::var("AYLA_AVAL_DEPURAR").is_ok() {
+            let mut top: Vec<(usize, f64)> = pontos.iter().copied().enumerate().filter(|(_, p)| *p > 0.0).collect();
+            top.sort_by(|a, b| b.1.total_cmp(&a.1));
+            eprintln!("  citações: {:?}", top.iter().take(5).map(|(i, p)| (&candidatas[*i].titulo, (p * 100.0).round() / 100.0)).collect::<Vec<_>>());
+        }
+        let (i, _) = pontos.iter().enumerate().filter(|(_, p)| **p >= super::recuperacao::CITACAO_FORTE).max_by(|a, b| a.1.total_cmp(b.1))?;
+        let c = &candidatas[i];
+        let texto: String = db.note_chunks_by_ids(&[primeiro[i]]).ok()?.into_iter().next().map(|(_, t)| t).unwrap_or_default().chars().take(500).collect();
+        // Contexto para o desempate: onde a nota fica e as vizinhas da mesma pasta.
+        let pasta: Vec<&str> = c.pastas.iter().rev().map(String::as_str).collect();
+        let vizinhas: Vec<&str> = candidatas.iter().filter(|o| o.raiz == c.raiz && o.pastas == c.pastas && o.nota != c.nota).map(|o| o.titulo.as_str()).take(8).collect();
+        let mut contexto = String::new();
+        if !pasta.is_empty() { contexto.push_str(&format!("Pasta: {}.", pasta.join(" › "))); }
+        if !vizinhas.is_empty() { contexto.push_str(&format!(" Outras notas na mesma pasta: {}.", vizinhas.join(", "))); }
+        // O pedido cita o nome E a pasta ("a Hydra primordial" → Feras › Primordiais): é dela, sem dúvida.
+        let ditas = super::recuperacao::palavras(pedido);
+        let nome = super::recuperacao::palavras(&c.titulo);
+        let pasta_dita = c.pastas.iter().flat_map(|p| super::recuperacao::palavras(p)).any(|w| !nome.contains(&w) && ditas.iter().any(|d| super::recuperacao::cita(d, &w)));
+        let nome_dito = nome.iter().any(|w| ditas.iter().any(|d| super::recuperacao::cita(d, w)));
+        Some(NotaCitada { titulo: c.titulo.clone(), inicio: texto, contexto, certa: pasta_dita && nome_dito })
+    }
+    /// Raízes de notas que a conversa enxerga, já indexadas: (chave, nome).
+    async fn note_roots(&self, prefs: &Preferences, project: Option<&str>) -> Vec<(String, String)> {
+        let mut roots = Vec::new();
+        for root in self.athena_roots(prefs) {
+            let visible = match root.kind { "project" => project.is_some_and(|p| root.id == format!("project:{p}")), _ => true };
+            if !visible || (root.kind == "vault" && !root.available) { continue; }
+            if root.kind != "vault" && !root.path.is_dir() { continue; }
+            if let Ok(key) = self.sync_notes(&root.path).await { roots.push((key, root.name)); }
+        }
+        roots
+    }
+    /// Notas do pedido (RAG, `recuperacao`): citação de título/apelido/pasta, semelhança e palavras,
+    /// juntadas por nota; só a raiz da melhor (um pedido sobre o RPG não leva nota de outro cofre).
+    /// Devolve um trecho por nota, até quatro: o mais parecido, o achado pelas palavras ou o começo.
+    fn notas_do_pedido(&self, roots: &[(String, String)], pedido: &str, recente: &str, busca: &str, fts: Option<&str>, vetor: Option<&[f32]>, modelo: Option<&str>) -> Result<Vec<i64>, String> {
+        use super::recuperacao::{ordenar, Sinais};
+        let db = self.store.lock().map_err(|_| "Dados ocupados")?;
+        let (candidatas, primeiro, citadas) = candidatas_das_notas(&db, roots, pedido, recente);
+        if candidatas.is_empty() { return Ok(Vec::new()); }
+        let indice: HashMap<&str, usize> = candidatas.iter().enumerate().map(|(i, c)| (c.nota.as_str(), i)).collect();
+        let mut sinais: HashMap<usize, Sinais> = HashMap::new();
+        let mut trecho_bom: HashMap<usize, (i64, f64)> = HashMap::new();
+        for (i, pontos) in citacoes_do_pedido(&db, &candidatas, pedido, recente, busca).into_iter().enumerate() {
+            if pontos > 0.0 { sinais.entry(i).or_default().citacao = pontos; }
+        }
+        if let (Some(vetor), Some(modelo)) = (vetor, modelo) {
+            for (key, _) in roots {
+                for (trecho, nota, v) in db.note_vectors_by_note(modelo, key).unwrap_or_default() {
+                    let (Some(&i), Some(c)) = (indice.get(nota.as_str()), memory::cosine(vetor, &v)) else { continue };
+                    let s = sinais.entry(i).or_default();
+                    if s.cosseno.is_none_or(|x| c > x) { s.cosseno = Some(c); trecho_bom.insert(i, (trecho, c)); }
+                }
+            }
+        }
+        if let Some(fts) = fts {
+            let mut achados: Vec<(i64, String)> = Vec::new();
+            for (key, _) in roots { achados.extend(db.search_note_chunks_by_note(fts, key, 12).unwrap_or_default()); }
+            let mut posicao = 0;
+            for (trecho, nota) in achados {
+                let Some(&i) = indice.get(nota.as_str()) else { continue };
+                let s = sinais.entry(i).or_default();
+                if s.texto.is_none() { s.texto = Some(posicao); posicao += 1; trecho_bom.entry(i).or_insert((trecho, 0.0)); }
+            }
+        }
+        let ordem = ordenar(&sinais, vetor.is_some());
+        if std::env::var("AYLA_AVAL_DEPURAR").is_ok() {
+            let mut vistos: Vec<(&usize, &Sinais)> = sinais.iter().collect();
+            vistos.sort_by(|a, b| (b.1.citacao + b.1.cosseno.unwrap_or(0.0)).total_cmp(&(a.1.citacao + a.1.cosseno.unwrap_or(0.0))));
+            for (i, s) in vistos.into_iter().take(8) { eprintln!("  {} [raiz {}] citação {:.2} cosseno {:?} texto {:?}", candidatas[*i].titulo, candidatas[*i].raiz, s.citacao, s.cosseno.map(|c| (c * 100.0).round() / 100.0), s.texto); }
+            eprintln!("  ordem: {:?}", ordem.iter().take(4).map(|i| &candidatas[*i].titulo).collect::<Vec<_>>());
+        }
+        let Some(&melhor) = ordem.first() else { return Ok(Vec::new()) };
+        // Uma raiz só (a da melhor); com dois cofres citados pelo nome, as melhores de cada um, alternadas.
+        let raizes = if citadas.len() >= 2 { citadas } else { vec![candidatas[melhor].raiz] };
+        let mut filas: Vec<std::collections::VecDeque<usize>> = raizes.iter().map(|r| ordem.iter().copied().filter(|i| candidatas[*i].raiz == *r).collect()).collect();
+        let mut escolhidas = Vec::new();
+        while escolhidas.len() < 4 && filas.iter().any(|f| !f.is_empty()) {
+            for fila in filas.iter_mut() { if escolhidas.len() < 4 { if let Some(i) = fila.pop_front() { escolhidas.push(i); } } }
+        }
+        Ok(escolhidas.into_iter().map(|i| trecho_bom.get(&i).map_or(primeiro[i], |(t, _)| *t)).collect())
+    }
     /// Athena na conversa: trechos das notas relevantes ao pedido, como (título, texto). Entram as
     /// notas da Athena, os cofres e, numa conversa de projeto, as notas daquele projeto (as de outros
     /// projetos ficam de fora, como a memória). Uma pasta que corresponde ao pedido fornece
     /// trechos de notas distintas. Para os demais pedidos, vale a busca por significado ou palavras.
-    pub(super) async fn notes_context(&self, prefs: &Preferences, message: &str, collection: bool, project: Option<&str>, cancel: &CancellationToken) -> Vec<(String, String, String)> {
+    /// `message`: o texto da busca (palavras-chave do entendimento ou o pedido); `pedido`: o pedido como
+    /// a pessoa escreveu (com a conversa recente, se houver), onde os títulos citados são procurados.
+    pub(super) async fn notes_context(&self, prefs: &Preferences, message: &str, pedido: &str, recente: &str, collection: bool, project: Option<&str>, cancel: &CancellationToken) -> Vec<(String, String, String)> {
         let result: Result<Vec<(String, String, String)>, String> = async {
-            let mut roots = Vec::new();
-            for root in self.athena_roots(prefs) {
-                let visible = match root.kind { "project" => project.is_some_and(|p| root.id == format!("project:{p}")), _ => true };
-                if !visible || (root.kind == "vault" && !root.available) {
-                    continue;
-                }
-                if root.kind != "vault" && !root.path.is_dir() {
-                    continue;
-                }
-                if let Ok(key) = self.sync_notes(&root.path).await {
-                    roots.push((key, root.name));
-                }
-            }
+            let roots = self.note_roots(prefs, project).await;
             let query = memory::fts_query(message);
             // A chave da nota é o caminho absoluto; a interface usa-o para abrir a nota na Athena.
             let excerpt = |(note, text): (String, String)| {
@@ -349,42 +428,28 @@ impl Core {
                     }
                 }
             }
-            let chosen: Vec<i64> = match self.memory_model(prefs) {
-                Some(model) => {
-                    for (key, _) in &roots {
-                        let pending = self.store.lock().map_err(|_| "Dados ocupados")?.note_chunks_without_vector(&model.id, key, 64).unwrap_or_default();
-                        if pending.is_empty() {
-                            continue;
-                        }
-                        let texts: Vec<String> = pending.iter().map(|(_, t)| memory::document_text(t)).collect();
-                        if let Ok(vectors) = self.runtime.embed_many(&model, prefs, &texts, cancel).await {
-                            let db = self.store.lock().map_err(|_| "Dados ocupados")?;
-                            for ((id, _), vector) in pending.iter().zip(vectors) {
-                                let _ = db.set_note_vector(*id, &model.id, &vector);
-                            }
-                        }
-                    }
-                    let query = self.runtime.embed(&model, prefs, &memory::query_text(message), cancel).await?;
-                    let mut hits: Vec<(i64, f64)> = Vec::new();
-                    for (key, _) in &roots {
-                        hits.extend(self.store.lock().map_err(|_| "Dados ocupados")?.note_vectors(&model.id, key).unwrap_or_default().into_iter()
-                            .filter_map(|(id, v)| memory::cosine(&query, &v).filter(|s| *s >= 0.42).map(|s| (id, s))));
-                    }
-                    hits.sort_by(|a, b| b.1.total_cmp(&a.1));
-                    hits.into_iter().take(4).map(|(id, _)| id).collect()
-                }
-                None => match query {
-                    Some(query) => {
+            // Vetores que faltam (notas novas ou editadas), antes da busca.
+            let model = self.memory_model(prefs);
+            if let Some(model) = &model {
+                for (key, _) in &roots {
+                    let pending = self.store.lock().map_err(|_| "Dados ocupados")?.note_chunks_without_vector(&model.id, key, 64).unwrap_or_default();
+                    if pending.is_empty() { continue; }
+                    let texts: Vec<String> = pending.iter().map(|(_, t)| memory::document_text(t)).collect();
+                    if let Ok(vectors) = self.runtime.embed_many(model, prefs, &texts, cancel).await {
                         let db = self.store.lock().map_err(|_| "Dados ocupados")?;
-                        roots.iter().flat_map(|(key, _)| db.search_note_chunks(&query, key, 3).unwrap_or_default()).take(3).collect()
+                        for ((id, _), vector) in pending.iter().zip(vectors) { let _ = db.set_note_vector(*id, &model.id, &vector); }
                     }
-                    None => Vec::new(),
-                },
-            };
+                }
+            }
+            // O vetor sai do pedido como foi escrito: as palavras-chave do modelo às vezes inventam assunto.
+            let query_vector = match &model { Some(model) => self.runtime.embed(model, prefs, &memory::query_text(pedido), cancel).await.ok(), None => None };
+            let busca_texto = memory::fts_query(pedido).or(query);
+            let chosen = self.notas_do_pedido(&roots, pedido, recente, message, busca_texto.as_deref(), query_vector.as_deref(), model.as_ref().map(|m| m.id.as_str()))?;
             let rows = self.store.lock().map_err(|_| "Dados ocupados")?.note_chunks_by_ids(&chosen).unwrap_or_default();
             Ok(rows.into_iter().map(excerpt).collect())
         }
         .await;
+        if std::env::var("AYLA_AVAL_DEPURAR").is_ok() { eprintln!("  notes_context: coleção {collection} · {:?}", result.as_ref().map(|r| r.len())); }
         result.unwrap_or_default()
     }
     /// Memórias públicas relevantes ao pedido, para a revisão de envio à nuvem (até 5).
@@ -1561,18 +1626,102 @@ pub async fn athena_set_banner(app: tauri::AppHandle, state: tauri::State<'_, Co
     Ok(json!({"content": content, "modified": modified}))
 }
 
-/// Importa para a pasta da raiz arquivos `.txt`/`.md` escolhidos, ou uma pasta inteira (com as
-/// subpastas), como notas `.md`. Os originais ficam onde estão.
-#[tauri::command]
-pub async fn athena_import(app: tauri::AppHandle, state: tauri::State<'_, Core>, root: String, folder: String, whole_folder: bool) -> Result<Value, String> {
-    use tauri::Emitter;
-    let dir = state.athena_path(&state.prefs()?, &root)?;
-    let pedido = if whole_folder { crate::seletor::Pedido::pasta() } else {
-        crate::seletor::Pedido::arquivos().filtro("Notas, imagens, PDFs e vídeos", &["md", "txt", "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "avif", "pdf", "mp4", "m4v", "webm", "mov", "ogv", "mkv"])
+/// Nota citada com clareza no pedido: título, começo, onde fica (pasta e vizinhas) e se o pedido
+/// cita o nome e a pasta juntos (aí não há o que desempatar).
+pub(super) struct NotaCitada { pub titulo: String, pub inicio: String, pub contexto: String, pub certa: bool }
+
+/// Notas indexadas das raízes como candidatas (título, apelidos, pastas) e o primeiro trecho de
+/// cada uma. Um cofre citado pelo nome ("as ideias do antaris"), no pedido ou na conversa recente,
+/// deixa só as notas dele.
+/// Também devolve as raízes citadas pelo nome (duas ou mais: "compara os deuses do X com as religiões do Y").
+fn candidatas_das_notas(db: &store::Store, roots: &[(String, String)], pedido: &str, recente: &str) -> (Vec<super::recuperacao::Candidata>, Vec<i64>, Vec<usize>) {
+    use super::recuperacao::{apelidos, palavras, Candidata};
+    let citada = |texto: &str| -> Vec<usize> {
+        let ditas = palavras(texto);
+        roots.iter().enumerate().filter(|(_, (_, nome))| {
+            let nome = palavras(nome);
+            !nome.is_empty() && nome.iter().any(|n| n.len() >= 5 && ditas.iter().any(|d| d == n || (d.len() >= 5 && n.starts_with(d.as_str()))))
+        }).map(|(i, _)| i).collect()
     };
+    let mut so = citada(pedido);
+    if so.is_empty() { so = citada(recente); }
+    let (mut candidatas, mut primeiro) = (Vec::new(), Vec::new());
+    for (i, (key, _)) in roots.iter().enumerate() {
+        if so.len() == 1 && so[0] != i { continue; }
+        for (nota, trecho, texto) in db.note_first_chunks(key).unwrap_or_default() {
+            let relativo = nota.strip_prefix(key.as_str()).unwrap_or(&nota).to_string();
+            let arquivo = relativo.rsplit('/').next().unwrap_or(&relativo);
+            let titulo = arquivo.rsplit_once('.').map_or(arquivo, |(t, _)| t).to_string();
+            let pastas = relativo.split('/').rev().skip(1).map(str::to_string).collect();
+            candidatas.push(Candidata { nota, raiz: i, titulo, apelidos: apelidos(&texto), pastas });
+            primeiro.push(trecho);
+        }
+    }
+    (candidatas, primeiro, so)
+}
+
+/// Citação de cada candidata: o pedido vale inteiro; a conversa recente ("e as armas dele?" depois
+/// de falar do Barth) e as palavras-chave do entendimento (que o modelo pode inventar), pela metade.
+fn citacoes_do_pedido(db: &store::Store, candidatas: &[super::recuperacao::Candidata], pedido: &str, recente: &str, busca: &str) -> Vec<f64> {
+    use super::recuperacao::citacoes;
+    // O mais favorável de dois sinais: palavra rara no texto das notas, ou escrita como nome.
+    let corpo = |w: &str| {
+        let rara = 1.0 - (db.note_word_fraction(w) / 0.05).min(1.0) * 0.67;
+        rara.max(super::recuperacao::peso_de_nome(super::recuperacao::proporcao_maiuscula(&db.note_texts_with_word(w, 60), w)))
+    };
+    let agora = citacoes(pedido, candidatas, &corpo);
+    let metade = |texto: &str| if texto.trim().is_empty() || texto.trim() == pedido.trim() { vec![0.0; candidatas.len()] } else { citacoes(texto, candidatas, &corpo) };
+    let (antes, chave) = (metade(recente), metade(busca));
+    agora.into_iter().zip(antes).zip(chave).map(|((a, b), c)| a.max(b * 0.5).max(c * 0.5)).collect()
+}
+
+/// Miniatura (JPEG em data URL) de uma imagem de fora da Athena, para a revisão da importação.
+fn import_thumb(cache: &std::path::Path, source: &std::path::Path) -> Option<String> {
+    let thumb = media::thumbnail(cache, source, false)?;
+    fs::read(thumb).ok().map(|bytes| format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// Até quantas imagens ganham miniatura na revisão (as outras aparecem com o ícone).
+const IMPORT_THUMBS: usize = 60;
+
+/// Primeiro passo da importação: escolhe arquivos ou uma pasta e devolve o que entraria (nome,
+/// tipo, tamanho, miniatura), sem copiar nada. A cópia só acontece em `athena_import`, depois da
+/// confirmação na revisão.
+#[tauri::command]
+pub async fn athena_import_pick(app: tauri::AppHandle, state: tauri::State<'_, Core>, whole_folder: bool, images: bool) -> Result<Value, String> {
+    let pedido = if whole_folder { crate::seletor::Pedido::pasta() }
+        else if images { crate::seletor::Pedido::arquivos().titulo("Importar imagens").filtro("Imagens", &["png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "avif"]) }
+        else { crate::seletor::Pedido::arquivos().filtro("Notas, imagens, PDFs e vídeos", &["md", "txt", "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "avif", "pdf", "mp4", "m4v", "webm", "mov", "ogv", "mkv"]) };
     let chosen: Vec<PathBuf> = crate::seletor::escolher(&app, pedido).await?;
     if chosen.is_empty() {
-        return Ok(json!({"imported": 0, "skipped": 0, "cancelled": true}));
+        return Ok(json!({"cancelled": true}));
+    }
+    let cache = thumbnails(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (notes, mut skipped) = athena::collect_imports(&chosen);
+        let (files, big) = athena::collect_files(&chosen);
+        skipped += big;
+        let mut items: Vec<Value> = notes.iter().map(|(relative, content)| json!({"name": format!("{relative}.md"), "kind": "note", "size": content.len()})).collect();
+        let mut thumbs = 0;
+        for (relative, source) in &files {
+            let mime = athena::attachment_mime(source).unwrap_or_default();
+            let kind = if mime.starts_with("image/") { "image" } else if mime == "application/pdf" { "pdf" } else { "video" };
+            let thumb = if kind == "image" && thumbs < IMPORT_THUMBS { thumbs += 1; import_thumb(&cache, source) } else { None };
+            items.push(json!({"name": relative, "kind": kind, "size": fs::metadata(source).map(|m| m.len()).unwrap_or(0), "thumb": thumb}));
+        }
+        json!({"paths": chosen, "items": items, "skipped": skipped})
+    }).await.map_err(|_| "Falha ao ler os arquivos escolhidos".into())
+}
+
+/// Importa para a pasta da raiz o que foi escolhido e revisado em `athena_import_pick`: notas
+/// `.txt`/`.md` (viram `.md`), imagens, PDFs e vídeos, com as subpastas. Os originais ficam onde estão.
+#[tauri::command]
+pub async fn athena_import(app: tauri::AppHandle, state: tauri::State<'_, Core>, root: String, folder: String, paths: Vec<String>) -> Result<Value, String> {
+    use tauri::Emitter;
+    let dir = state.athena_path(&state.prefs()?, &root)?;
+    let chosen: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_absolute()).collect();
+    if chosen.is_empty() {
+        return Err("Nada para importar".into());
     }
     let (imported, skipped) = tauri::async_runtime::spawn_blocking(move || {
         let (notes, mut skipped) = athena::collect_imports(&chosen);
@@ -1727,13 +1876,28 @@ pub fn library_remove_folder(state: tauri::State<'_, Core>, id: String) -> Resul
     store.save(&prefs).map_err(|_| "Não foi possível salvar".into())
 }
 
-/// Importa (copia) livros `.epub`/`.cbz`, escolhidos ou de uma pasta inteira, para os Importados.
+/// Primeiro passo da importação de livros `.epub`/`.cbz` (escolhidos ou de uma pasta inteira): o que
+/// entraria nos Importados, sem copiar nada.
 #[tauri::command]
-pub async fn library_import(app: tauri::AppHandle, state: tauri::State<'_, Core>, whole_folder: bool) -> Result<Value, String> {
+pub async fn library_import_pick(app: tauri::AppHandle, whole_folder: bool) -> Result<Value, String> {
     let pedido = if whole_folder { crate::seletor::Pedido::pasta() } else { crate::seletor::Pedido::arquivos().filtro("Livros e mangás", &library::KINDS) };
     let chosen: Vec<PathBuf> = crate::seletor::escolher(&app, pedido).await?;
     if chosen.is_empty() {
-        return Ok(json!({"imported": 0, "skipped": 0, "cancelled": true}));
+        return Ok(json!({"cancelled": true}));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (found, skipped) = library::collect(&chosen);
+        let items: Vec<Value> = found.iter().map(|(from, relative)| json!({"name": relative.to_string_lossy(), "kind": "book", "size": fs::metadata(from).map(|m| m.len()).unwrap_or(0)})).collect();
+        json!({"paths": chosen, "items": items, "skipped": skipped})
+    }).await.map_err(|_| "Falha ao ler os arquivos escolhidos".into())
+}
+
+/// Copia para os importados o que foi escolhido e revisado em `library_import_pick`.
+#[tauri::command]
+pub async fn library_import(state: tauri::State<'_, Core>, paths: Vec<String>) -> Result<Value, String> {
+    let chosen: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_absolute()).collect();
+    if chosen.is_empty() {
+        return Err("Nada para importar".into());
     }
     let target = state.root.join(library::IMPORTED);
     let (imported, skipped) = tauri::async_runtime::spawn_blocking(move || library::import(&target, &chosen))
@@ -5052,6 +5216,71 @@ fn ficha_procurar(state: &Core, prefs: &Preferences, message: &str) -> Vec<(usiz
     out
 }
 
+/// Ficha do personagem citado no pedido, para o cartão de notas (decisão do usuário, 10/12/2026:
+/// "Ficha do personagem"): só as páginas dele vão, nunca o PDF inteiro. Chave
+/// `ficha:<raiz>|<PDF>#<início>`, lida de novo no envio por `ficha_como_texto`.
+/// Nos PDFs de ficha dos cofres (com "ficha" no caminho ou já reconhecidos como ficha), a página
+/// cujo nome ao lado de "NOME" o pedido cita. O texto dos PDFs fica em cache enquanto não mudam.
+pub(super) fn ficha_citada(state: &Core, prefs: &Preferences, message: &str) -> Option<String> {
+    let registro = ficha_registro(state);
+    // (pontos, data do arquivo, chave): no empate, a ficha mais recente (a "Pre Time Skip" perde para a atual).
+    let mut melhor: Option<(usize, std::time::SystemTime, String)> = None;
+    for root in state.athena_roots(prefs).into_iter().filter(|r| r.available && r.kind != "project") {
+        let Ok(dir) = root.path.canonicalize() else { continue };
+        for rel in ficha_pdfs_da_raiz(&dir) {
+            let full = dir.join(&rel);
+            let data = fs::metadata(&full).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            let conhecido = registro.get(full.to_string_lossy().as_ref()).filter(|e| !e.nomes.is_empty());
+            if !rel.to_lowercase().contains("ficha") && conhecido.is_none() { continue; }
+            // A ficha em branco (modelo) não tem personagem.
+            let nome_pdf = rel.to_lowercase();
+            if ["template", "modelo", "em branco"].iter().any(|m| nome_pdf.rsplit('/').next().unwrap_or(&nome_pdf).contains(m)) { continue; }
+            let Ok(paginas) = ficha_paginas(&full) else { continue };
+            // Páginas por personagem: as do modelo reconhecido; sem ele, uma.
+            let por = conhecido.and_then(|e| e.mapa.as_ref()).map_or(1, |m| m.paginas.max(1));
+            for (i, pagina) in paginas.iter().enumerate() {
+                let n = i as u32 + 1;
+                let nome = super::fichas::nome_da_pagina(pagina).or_else(|| conhecido.and_then(|e| e.nomes.get(&n).cloned()));
+                let Some(nome) = nome else { continue };
+                let pontos = ficha_nome_citado(&nome, message);
+                if pontos > 0 && melhor.as_ref().is_none_or(|(p, d, _)| (pontos, data) > (*p, *d)) {
+                    let ultima = (n + por - 1).min(paginas.len() as u32);
+                    melhor = Some((pontos, data, format!("ficha:{}|{rel}#{n}-{ultima}", root.id)));
+                }
+            }
+        }
+    }
+    melhor.map(|(_, _, chave)| chave)
+}
+
+/// Quantas palavras do nome o pedido cita (palavra inteira ou começo com 4+ letras: "barth" →
+/// Bartholomew), sem contar as palavras de ficha ("ficha", "personagem"…) nem nomes genéricos.
+fn ficha_nome_citado(nome: &str, message: &str) -> usize {
+    let nome = super::fichas::slug(nome);
+    // Nomes de exemplo dos modelos em branco ("LOREM IPSUM", "NOME DO PERSONAGEM") não são personagens.
+    if nome.is_empty() || ["desconhecido", "personagem", "ficha"].iter().any(|g| nome == *g)
+        || ["lorem", "ipsum", "nome-do", "exemplo"].iter().any(|g| nome.contains(g)) { return 0; }
+    let pedido: String = super::fichas::slug(message).split('-').filter(|w| !FICHA_GENERICAS.contains(w)).collect::<Vec<_>>().join(" ");
+    super::fichas::nome_bate(&nome, &pedido)
+}
+
+/// Título e texto da ficha da chave de `ficha_citada`: só as páginas do personagem, relidas agora.
+pub(super) fn ficha_como_texto(state: &Core, prefs: &Preferences, chave: &str) -> Result<(String, String), String> {
+    let invalida = || "Essa ficha não está mais na Athena".to_string();
+    let (lugar, faixa) = chave.strip_prefix("ficha:").and_then(|c| c.rsplit_once('#')).ok_or_else(invalida)?;
+    let (root, rel) = lugar.split_once('|').ok_or_else(invalida)?;
+    let (primeira, ultima) = faixa.split_once('-').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or_else(invalida)?;
+    let dir = state.athena_path(prefs, root).and_then(|d| d.canonicalize().map_err(|_| invalida()))?;
+    if !ficha_pdfs_da_raiz(&dir).iter().any(|p| p == rel) || primeira == 0 || ultima < primeira || ultima - primeira > 4 { return Err(invalida()); }
+    let pdf = dir.join(rel);
+    let paginas = ficha_paginas(&pdf).map_err(|_| invalida())?;
+    if ultima as usize > paginas.len() { return Err(invalida()); }
+    let nome = super::fichas::nome_da_pagina(&paginas[primeira as usize - 1]).map(|n| super::fichas::nome_proprio(&n)).unwrap_or_else(|| "personagem".into());
+    let arquivo = rel.rsplit('/').next().unwrap_or(rel);
+    let texto = super::fichas::texto(&pdf, primeira, ultima)?;
+    Ok((format!("Ficha de {nome}"), format!("Ficha de {nome} (do PDF {arquivo}, só as páginas deste personagem):\n\n{texto}")))
+}
+
 /// Pedido de mudança numa ficha pela conversa: acha a ficha pelo nome nos PDFs dos cofres, o
 /// modelo local traduz o pedido em mudanças de campo (JSON restrito) e o cartão mostra antes e
 /// depois para a pessoa confirmar. Nada é gravado aqui. `None`: nenhuma ficha bate e o
@@ -6198,12 +6427,19 @@ pub async fn chat(
                     .and_then(|id| db.project(&id).ok().flatten())
             };
             if let Some(p)=&project{system.push_str(&project_block(p));}
-            let lookup=plan.consult;
+            // O entendimento não sabe o que há nas notas: um pedido que cita com clareza algo delas
+            // (personagem com ficha, título, apelido, nome raro) também consulta.
+            let ficha_do_pedido=if matches!(plan.intencao.as_str(),""|"conversa"|"nota")&&!plan.ficha{ficha_citada(&state,&prefs,&request.message)}else{None};
+            let lookup=plan.consult||(matches!(plan.intencao.as_str(),""|"conversa"|"nota")&&!plan.ficha&&!plan.offline&&{
+                let recente=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+                super::note_offer::cita_e_confirma(&state,&prefs,&request.message,&recente,ficha_do_pedido.as_deref(),project.as_ref().map(|p|p.id.as_str()),&token).await});
+            let ficha_do_pedido=if lookup{ficha_do_pedido}else{None};
             let search_text=plan.query(&request.message).into_owned();
+            let recent_for_notes=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
             let facts=if lookup{state.recall(&prefs,&format!("{} {}",request.message,plan.keywords.join(" ")),project.as_ref().map(|p|p.id.as_str()),&token).await}else{Vec::new()};recalled=facts.len();if let Some(block)=memory::context_block(&facts){system.push_str(&block);}
             let found=if lookup{state.iris(&prefs,&request.conversation,&search_text,&request.attachments,&token).await}else{Vec::new()};
             if let Some(block)=iris::context_block(&found){system.push_str(&block);send_kept(&events,&extras,json!({"type":"sources","files":iris::sources(&found)}));}
-            let notes=if !lookup{Vec::new()}else{state.notes_context(&prefs,&search_text,plan.collection,project.as_ref().map(|p|p.id.as_str()),&token).await};
+            let notes=if !lookup{Vec::new()}else{state.notes_context(&prefs,&search_text,&request.message,&recent_for_notes,plan.collection,project.as_ref().map(|p|p.id.as_str()),&token).await};
             // "O último gancho": a nota mais avançada da série vem primeiro, inteira.
             let mut notes=notes;
             let hits:Vec<String>=notes.iter().map(|(_,_,p)|p.clone()).collect();
@@ -6213,11 +6449,13 @@ pub async fn chat(
                 if let Ok(note)=super::note_offer::read(&state,&prefs,&path,project.as_ref().map(|p|p.id.as_str())){notes.insert(0,(note.title,note.text,path));}
                 if writing_note{system.push_str(&format!("\nTítulo da nova nota: {next}."));}
             }
-            based_on=notes.first().map(|(_,_,path)|path.clone());
+            // A ficha do personagem citado vem primeiro (só as páginas dele).
+            if let Some(chave)=&ficha_do_pedido{if let Ok(f)=super::note_offer::read(&state,&prefs,chave,project.as_ref().map(|p|p.id.as_str())){notes.insert(0,(f.title,f.text,chave.clone()));}}
+            based_on=notes.iter().find(|(_,_,path)|!path.starts_with("ficha:")).map(|(_,_,path)|path.clone());
             if let Some(block)=athena::context_block(&notes){
                 system.push_str(&block);
                 let mut listed:Vec<Value>=Vec::new();
-                for (title,_,path) in &notes{if !listed.iter().any(|v|v["name"]==format!("{title} (nota)")){listed.push(json!({"id":format!("nota:{path}"),"name":format!("{title} (nota)"),"pages":[],"note":path}));}}
+                for (title,_,path) in &notes{if path.starts_with("ficha:"){listed.push(json!({"id":path,"name":format!("{title} (ficha)"),"pages":[]}));continue;}if !listed.iter().any(|v|v["name"]==format!("{title} (nota)")){listed.push(json!({"id":format!("nota:{path}"),"name":format!("{title} (nota)"),"pages":[],"note":path}));}}
                 send_kept(&events,&extras,json!({"type":"sources","files":listed}));
             }
             match &finance{
@@ -6295,7 +6533,7 @@ pub async fn chat(
                 based_on=request.notes.first().cloned();
                 if writing_note{if let Some((_,next))=super::note_offer::series_note(&state,&prefs,&request.message,project.as_deref(),&request.notes,&skip){outgoing_message.push_str(&format!("\n\nTítulo da nova nota: {next}."));}}
                 outgoing_message.push_str(&super::note_offer::block(&notes));
-                let listed:Vec<Value>=notes.iter().map(|n|json!({"id":format!("nota:{}",n.path),"name":format!("{} (nota enviada)",n.title),"pages":[],"note":n.path})).collect();
+                let listed:Vec<Value>=notes.iter().map(|n|if n.path.starts_with("ficha:"){json!({"id":n.path,"name":format!("{} (ficha enviada)",n.title),"pages":[]})}else{json!({"id":format!("nota:{}",n.path),"name":format!("{} (nota enviada)",n.title),"pages":[],"note":n.path})}).collect();
                 send_kept(&events,&extras,json!({"type":"sources","files":listed}));
             }
             // As notas aceitas já passaram pela conferência delas (formato + modelo local) acima.
@@ -7683,6 +7921,7 @@ pub async fn import_legacy(
 mod tests {
     use super::*;
 
+
     #[test]
     fn removed_sources_leave_the_bar_and_come_back_without_a_permanent_block() {
         let root = std::env::temp_dir().join(format!("ayla-sources-{}", store::id()));
@@ -7787,6 +8026,60 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Relato de 10/12/2026: numa pergunta sobre o RPG, uma nota de outra raiz que só dividia a
+    /// palavra "combate" foi junto. Sem modelo (citação e palavras): o nome dito pela metade acha o
+    /// personagem; o cofre citado pelo nome deixa só as notas dele; nada de outra raiz entra.
+    #[tokio::test]
+    async fn notas_do_pedido_pela_citacao_e_do_mesmo_cofre() {
+        let root = std::env::temp_dir().join(format!("ayla-notas-citadas-{}", store::id()));
+        let core = Core::open(root.clone()).unwrap();
+        let (rpg, piratas) = (root.join("cofres/wilderfeast"), root.join("cofres/antaris"));
+        let prefs = Preferences { athena_vaults: vec![rpg.to_string_lossy().into_owned(), piratas.to_string_lossy().into_owned()], ..Preferences::default() };
+        let write = |base: &std::path::Path, path: &str, content: &str| { let f = base.join(path); fs::create_dir_all(f.parent().unwrap()).unwrap(); fs::write(f, content).unwrap(); };
+        write(&root.join("athena"), "close_combat.md", "Close combat: jogo de estratégia. Combate de tanques e combate aéreo.");
+        write(&rpg, "Players/Bartholomew Roberts.md", "Corsário do mar de cinzas. O Barth tem a Vontade Inabalável.");
+        write(&rpg, "Escudo do Mestre/Regras/R - Combate.md", "Regras de combate: iniciativa, golpear e assegurar.");
+        write(&rpg, "Ideias.md", "Ideias soltas da campanha.");
+        write(&piratas, "Regras/Sistema do Barco.md", "O barco tem casco, velas e tripulação.");
+        write(&piratas, "Ideias.md", "Ideias de piratas.");
+        let cancel = CancellationToken::new();
+        let titulos = |notas: Vec<(String, String, String)>| notas.into_iter().map(|(t, _, p)| (t, p)).collect::<Vec<_>>();
+        let pedido = "queria ideias de outras habilidades além da Vontade inabalavel do barth";
+        let achadas = titulos(core.notes_context(&prefs, pedido, pedido, "", false, None, &cancel).await);
+        assert_eq!(achadas.first().map(|(t, _)| t.as_str()), Some("Bartholomew Roberts"), "{achadas:?}");
+        assert!(achadas.iter().all(|(_, p)| p.contains("/wilderfeast/")), "só o cofre do personagem: {achadas:?}");
+        let pedido = "como funciona o combate no meu rpg?";
+        let achadas = titulos(core.notes_context(&prefs, pedido, pedido, "", false, None, &cancel).await);
+        assert!(!achadas.iter().any(|(t, _)| t == "close_combat"), "{achadas:?}");
+        let pedido = "lê minhas ideias do antaris";
+        let achadas = titulos(core.notes_context(&prefs, pedido, pedido, "", false, None, &cancel).await);
+        assert!(!achadas.is_empty() && achadas.iter().all(|(_, p)| p.contains("/antaris/")), "o cofre citado: {achadas:?}");
+        let pedido = "compara as ideias do wilderfeast com as do antaris";
+        let achadas = titulos(core.notes_context(&prefs, pedido, pedido, "", false, None, &cancel).await);
+        assert!(achadas.iter().any(|(_, p)| p.contains("/antaris/")) && achadas.iter().any(|(_, p)| p.contains("/wilderfeast/")), "dois cofres citados: {achadas:?}");
+        // Seguimento: o nome veio na conversa recente.
+        let achadas = titulos(core.notes_context(&prefs, "e como é o casco?", "e como é o casco?", "Pessoa: como funciona o Sistema do Barco?", false, None, &cancel).await);
+        assert_eq!(achadas.first().map(|(t, _)| t.as_str()), Some("Sistema do Barco"), "{achadas:?}");
+        assert!(core.nota_citada(&prefs, "ideias pro barth", "", None).await.is_some_and(|n| n.titulo == "Bartholomew Roberts" && !n.certa && n.contexto.contains("Players")));
+        assert!(core.nota_citada(&prefs, "como funciona o Sistema do Barco nas regras?", "", None).await.is_some_and(|n| n.certa), "nome e pasta citados");
+        assert!(core.nota_citada(&prefs, "qual a capital do Peru?", "", None).await.is_none());
+        assert!(core.nota_citada(&prefs, "o que eu tenho marcado pra amanhã?", "", None).await.is_none(), "agenda sem nota citada continua sem notas");
+        // Entendimento marcou agenda, mas o pedido cita uma nota com clareza: ela vale.
+        let mut agenda = super::super::understand::Understanding::unknown();
+        (agenda.agenda, agenda.consult, agenda.intencao) = (true, false, "agenda".into());
+        let titulos_da_oferta = |o: super::super::note_offer::Offer| match o {
+            super::super::note_offer::Offer::Notes(n, _) => n.iter().map(|o| o.title.clone()).collect::<Vec<_>>(),
+            super::super::note_offer::Offer::Kept { title, .. } => vec![title],
+            super::super::note_offer::Offer::None => vec![],
+        };
+        let oferta = super::super::note_offer::offer(&core, &prefs, "como funciona o Sistema do Barco nas regras?", "", &agenda, None, &[], &cancel).await;
+        assert!(titulos_da_oferta(oferta).iter().any(|t| t == "Sistema do Barco"), "nota citada vale com agenda");
+        let oferta = super::super::note_offer::offer(&core, &prefs, "o que eu tenho marcado pra amanhã?", "", &agenda, None, &[], &cancel).await;
+        assert!(titulos_da_oferta(oferta).is_empty(), "agenda de verdade continua sem notas");
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn athena_compares_distinct_notes_from_the_matching_folder() {
         let root = std::env::temp_dir().join(format!("ayla-athena-core-{}", store::id()));
@@ -7816,7 +8109,7 @@ mod tests {
         core.sync_notes(&project_notes).await.unwrap();
 
         let cancel = CancellationToken::new();
-        let notes = core.notes_context(&prefs, "qual NPC mais legal que eu criei no Wilderfeast?", true, None, &cancel).await;
+        let notes = core.notes_context(&prefs, "qual NPC mais legal que eu criei no Wilderfeast?", "qual NPC mais legal que eu criei no Wilderfeast?", "", true, None, &cancel).await;
         assert_eq!(notes.len(), 2);
         assert!(notes.iter().any(|(name, text, _)| name == "Lua" && text.contains("cozinheira")));
         assert!(notes.iter().any(|(name, text, _)| name == "Ivo" && text.contains("guardião")));
@@ -7824,7 +8117,7 @@ mod tests {
         assert!(block.contains("[nota: Lua]") && block.contains("[nota: Ivo]"));
         assert!(!block.contains(vault.to_str().unwrap()));
 
-        let notes = core.notes_context(&prefs, "O que está escrito sobre cartógrafa?", false, None, &cancel).await;
+        let notes = core.notes_context(&prefs, "O que está escrito sobre cartógrafa?", "O que está escrito sobre cartógrafa?", "", false, None, &cancel).await;
         assert_eq!(notes[0].0, "Nera");
         drop(core);
         fs::remove_dir_all(root).unwrap();
@@ -8371,6 +8664,83 @@ mod tests {
         eprintln!("{corpo}");
         eprintln!("pode ir à nuvem: {}", estilo_pode_ir(&core, &prefs, &corpo, &token).await);
         assert!(root.join("athena").join(super::super::estilo::CAMINHO).exists());
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Bateria de contexto: para cada pedido, as notas e fichas que o cartão ofereceria (o mesmo
+    /// caminho do Automático: entendimento na nuvem com o pedido anonimizado, ou local, e depois
+    /// `note_offer::offer`). Casos em `AYLA_AVAL_CONTEXTO` (fora do repositório: citam as notas da
+    /// pessoa); dados em `AYLA_AVAL_DADOS` (banco, preferências, fichas e notas da Ayla copiados para
+    /// uma pasta temporária; os cofres são só lidos). `AYLA_AVAL_ENTENDIMENTO=local` usa só o modelo local.
+    #[tokio::test]
+    #[ignore = "usa os dados e cofres reais (cópia) e a nuvem conectada; defina AYLA_AVAL_DADOS e AYLA_AVAL_CONTEXTO"]
+    async fn avaliacao_do_contexto() {
+        let dados = PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let linhas = fs::read_to_string(std::env::var("AYLA_AVAL_CONTEXTO").expect("AYLA_AVAL_CONTEXTO")).unwrap();
+        let root = std::env::temp_dir().join(format!("ayla-aval-contexto-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        for arq in ["ayla.db", "ayla.db-wal", "ayla.db-shm", "preferences.json"] { if dados.join(arq).exists() { fs::copy(dados.join(arq), root.join(arq)).unwrap(); } }
+        for pasta in ["athena", "fichas"] {
+            if dados.join(pasta).exists() { assert!(std::process::Command::new("cp").arg("-a").arg(dados.join(pasta)).arg(&root).status().unwrap().success()); }
+        }
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        let lista = core.models().unwrap();
+        let model = models::choose(&lista, Capability::Text, core.budget(&prefs), prefs.context_tokens, None).expect("modelo de texto instalado");
+        let local = std::env::var("AYLA_AVAL_ENTENDIMENTO").is_ok_and(|v| v == "local");
+        let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
+        let token = CancellationToken::new();
+        let (mut certos, mut total, mut texto) = (0, 0, String::new());
+        let mut tempos = Vec::new();
+        for linha in linhas.lines().filter(|l| !l.trim().is_empty()) {
+            let caso: Value = serde_json::from_str(linha).unwrap();
+            let id = caso["id"].as_str().unwrap();
+            if !id.contains(&filtro) { continue; }
+            let mensagem = caso["mensagem"].as_str().unwrap();
+            let historico: Vec<(String, String)> = caso["historico"].as_array().map(|h| h.iter().filter_map(|t| Some((t[0].as_str()?.to_string(), t[1].as_str()?.to_string()))).collect()).unwrap_or_default();
+            let recente = super::super::understand::recent_text(&historico);
+            let inicio = Instant::now();
+            let plano = if local { None } else {
+                match super::super::research::entender_na_nuvem(&core, &prefs, &model, mensagem, &recente, &token).await {
+                    super::super::research::Nuvem::Entendeu(u) => Some(u), _ => None,
+                }
+            };
+            let plano = match plano { Some(p) => p, None => super::super::understand::understand(&core, &model, &prefs, json!(mensagem), &recente, &token).await.unwrap_or_else(super::super::understand::Understanding::unknown) };
+            let oferta = super::super::note_offer::offer(&core, &prefs, mensagem, &recente, &plano, None, &[], &token).await;
+            tempos.push(inicio.elapsed().as_millis());
+            let (titulos, caminhos): (Vec<String>, Vec<String>) = match &oferta {
+                super::super::note_offer::Offer::Notes(n, _) => n.iter().map(|o| (o.title.clone(), o.path.clone())).unzip(),
+                super::super::note_offer::Offer::Kept { title, .. } => (vec![format!("(retida) {title}")], vec![]),
+                super::super::note_offer::Offer::None => (vec![], vec![]),
+            };
+            let esp = &caso["esperado"];
+            let bate = |t: &str, alvo: &str| t.to_lowercase() == alvo.to_lowercase() || t.to_lowercase().ends_with(&format!(" {}", alvo.to_lowercase()));
+            let mut falhas = Vec::new();
+            if esp["nenhuma"].as_bool() == Some(true) && !titulos.is_empty() { falhas.push("ofereceu notas sem precisar".to_string()); }
+            if let Some(fontes) = esp["fontes"].as_array() {
+                let alvos: Vec<&str> = fontes.iter().filter_map(|f| f.as_str()).collect();
+                if !titulos.iter().any(|t| alvos.iter().any(|a| bate(t, a))) { falhas.push(format!("faltou uma de {alvos:?}")); }
+            }
+            for p in esp["proibidas"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
+                if titulos.iter().any(|t| bate(t, p)) { falhas.push(format!("ofereceu {p}")); }
+            }
+            if let Some(cofre) = esp["cofre"].as_str() {
+                let fora: Vec<&String> = caminhos.iter().filter(|c| !c.contains(&format!("obsidian/{cofre}"))).collect();
+                if !fora.is_empty() { falhas.push(format!("fora de {cofre}: {fora:?}")); }
+            }
+            if let Some(c) = esp["consultar"].as_bool() { if plano.consult != c { falhas.push(format!("consultar {} (esperado {c})", plano.consult)); } }
+            total += 1;
+            if falhas.is_empty() { certos += 1; }
+            texto.push_str(&format!("{} {id}: {:?} · palavras {:?} · consultar {} · intenção {}{} · {} ms{}\n", if falhas.is_empty() { "ok " } else { "ERRO" }, titulos, plano.keywords, plano.consult, plano.intencao, if plano.ficha { " (ficha)" } else { "" },
+                tempos.last().unwrap(), if falhas.is_empty() { String::new() } else { format!(" · {}", falhas.join("; ")) }));
+        }
+        tempos.sort();
+        let resumo = format!("contexto · entendimento {} · {certos}/{total} · tempo mediano {} ms · máximo {} ms\n", if local { "local" } else { "nuvem" },
+            tempos.get(tempos.len() / 2).copied().unwrap_or(0), tempos.last().copied().unwrap_or(0));
+        eprintln!("{texto}{resumo}");
+        if let Ok(saida) = std::env::var("AYLA_AVAL_SAIDA") { fs::write(saida, format!("{texto}{resumo}")).unwrap(); }
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }
@@ -8991,6 +9361,30 @@ mod tests {
         assert!(!matches!(valores.get("golpear"), Some(Valor::Numero(n)) if *n > 0), "a ficha nova começa sem os valores de outra");
         assert_eq!(fs::read(vault.join("Fichas/Branca.pdf")).unwrap().len() > 0, true);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Ficha real (`AYLA_FICHA_JOGADORES`, copiada para um cofre temporário) oferecida pelo nome do
+    /// personagem citado: só as páginas dele viram texto. `AYLA_FICHA_PEDIDO`: o pedido.
+    #[test]
+    #[ignore = "usa uma ficha real indicada por variáveis de ambiente"]
+    fn ficha_real_vira_texto_do_personagem() {
+        let real = PathBuf::from(std::env::var("AYLA_FICHA_JOGADORES").unwrap());
+        let pedido = std::env::var("AYLA_FICHA_PEDIDO").unwrap();
+        let root = std::env::temp_dir().join(format!("ayla-ficha-texto-{}", store::id()));
+        let vault = root.join("cofre");
+        fs::create_dir_all(vault.join("Fichas")).unwrap();
+        fs::copy(&real, vault.join("Fichas").join(real.file_name().unwrap())).unwrap();
+        if let Ok(branca) = std::env::var("AYLA_FICHA_BRANCA") { fs::copy(&branca, vault.join("Fichas").join(PathBuf::from(&branca).file_name().unwrap())).unwrap(); }
+        let core = Core::open(root.join("ayla")).unwrap();
+        let mut prefs = core.prefs().unwrap();
+        prefs.athena_vaults = vec![vault.to_string_lossy().into_owned()];
+        core.preferences.lock().unwrap().save(&prefs).unwrap();
+        let chave = ficha_citada(&core, &prefs, &pedido).expect("ficha citada");
+        let (titulo, texto) = ficha_como_texto(&core, &prefs, &chave).unwrap();
+        eprintln!("{chave}\n{titulo}\n{texto}");
+        assert!(ficha_como_texto(&core, &prefs, &chave.replace('#', "#9")).is_err(), "página que não existe");
+        assert!(ficha_como_texto(&core, &prefs, &chave.replace("Fichas/", "../")).is_err(), "fora dos PDFs do cofre");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// Ficha real de uma página (`AYLA_FICHA_UNICA`), copiada para um cofre temporário: cria a cópia
