@@ -26,7 +26,8 @@ class Model(BaseHTTPRequestHandler):
             return self.send_error(401)
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if not request.get("stream"):
-            intent = {"intencao": "conversa", "privacidade": "publico",
+            asked = " ".join(str(m.get("content", "")) for m in request["messages"] if m["role"] == "user")
+            intent = {"intencao": "lembrete" if "me lembra" in asked else "conversa", "privacidade": "publico",
                       "consultar": False, "palavras_chave": []}
             message = {"content": json.dumps(intent)}
             return self.reply("application/json", json.dumps({"choices": [{"message": message}]}))
