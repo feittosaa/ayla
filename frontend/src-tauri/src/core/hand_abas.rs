@@ -155,7 +155,7 @@ pub fn videos_da_pagina(html: &str, pagina: &str) -> Vec<String> {
         else { Some(format!("{}/{bruto}", base.rsplit_once('/').map(|(a, _)| a).unwrap_or(base))) }
     };
     // Todo trecho que termina numa extensão de vídeo, voltando até um delimitador.
-    let minusculo = html.to_lowercase();
+    let minusculo = html.to_ascii_lowercase(); // ASCII: mesmas posições em bytes que o original (to_lowercase muda o tamanho de İ, K, Ω…).
     for ext in extensoes {
         let mut de = 0;
         while let Some(p) = minusculo[de..].find(ext) {

@@ -1118,7 +1118,7 @@ pub fn nome_pedido(message: &str) -> Option<String> {
             if let Some(end) = rest.find(close) { if let Some(name) = clean(&rest[..end]) { return Some(name); } }
         }
     }
-    let lower = message.to_lowercase();
+    let lower = message.to_ascii_lowercase(); // ASCII: mesmas posições em bytes que o original (to_lowercase muda o tamanho de İ, K, Ω…).
     for marker in ["chamado ", "chamada ", "com o nome ", "com nome ", "de nome ", "nomeado ", "nomeada ", "ficha do ", "ficha da ", "ficha de ", "ficha pro ", "ficha pra ", "ficha para o ", "ficha para a "] {
         for (at, _) in lower.match_indices(marker) {
             if let Some(name) = message.get(at + marker.len()..).and_then(clean) { return Some(name); }

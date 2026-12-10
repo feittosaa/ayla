@@ -313,7 +313,7 @@ pub fn numero(text: &str) -> Option<f64> {
 /// Lê o preço do HTML: dados estruturados (JSON-LD, `itemprop`, `product:price`) e, se não houver,
 /// o primeiro "R$ …" da página.
 pub fn preco_do_html(html: &str) -> Option<f64> {
-    let lower = html.to_lowercase();
+    let lower = html.to_ascii_lowercase(); // ASCII: mesmas posições em bytes que o original (to_lowercase muda o tamanho de İ, K, Ω…).
     // Metadados: <meta property="product:price:amount" content="1899.90">, itemprop="price".
     for key in ["product:price:amount", "og:price:amount", "itemprop=\"price\"", "itemprop='price'"] {
         let mut from = 0;
@@ -322,7 +322,7 @@ pub fn preco_do_html(html: &str) -> Option<f64> {
             let tag_start = lower[..start].rfind('<').unwrap_or(start);
             let tag_end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
             let tag = &html[tag_start..tag_end];
-            if let Some(c) = tag.to_lowercase().find("content=") {
+            if let Some(c) = tag.to_ascii_lowercase().find("content=") {
                 let rest = &tag[c + 8..];
                 let quote = rest.chars().next().unwrap_or('"');
                 let value = rest.trim_start_matches(['"', '\'']).split(quote).next().unwrap_or("");
@@ -348,7 +348,7 @@ pub fn preco_do_html(html: &str) -> Option<f64> {
 /// "R$ …" no texto: o de "por R$ …"/"… à vista" primeiro; fora o riscado ("De R$ …") e parcelas
 /// ("10x de R$ …"); senão, o primeiro.
 pub fn preco_do_texto(texto: &str) -> Option<f64> {
-    let lower = texto.to_lowercase();
+    let lower = texto.to_ascii_lowercase(); // ASCII: mesmas posições em bytes que o original (to_lowercase muda o tamanho de İ, K, Ω…).
     let mut primeiro = None;
     let mut from = 0;
     while let Some(at) = texto[from..].find("R$") {
@@ -370,7 +370,7 @@ pub fn preco_do_texto(texto: &str) -> Option<f64> {
 /// Texto da página sem tags, scripts e estilos (para o modelo procurar o preço).
 pub fn texto_visivel(html: &str, limite: usize) -> String {
     let mut out = String::new();
-    let lower = html.to_lowercase();
+    let lower = html.to_ascii_lowercase(); // ASCII: mesmas posições em bytes que o original (to_lowercase muda o tamanho de İ, K, Ω…).
     let mut i = 0;
     let bytes = html.as_bytes();
     while i < html.len() && out.len() < limite {
@@ -513,6 +513,16 @@ mod tests {
     fn at(d: u32, h: u32, m: u32) -> NaiveDateTime { NaiveDate::from_ymd_opt(2026, 11, d).unwrap().and_hms_opt(h, m, 0).unwrap() }
     fn rotina(gatilho: Gatilho) -> Rotina {
         Rotina { id: "r-1".into(), nome: "Teste".into(), ativa: true, gatilho, condicoes: Condicoes::default(), acoes: vec![Acao::Notificar { titulo: String::new(), texto: "oi".into() }], nuvem: false, ultima: None, ultimo_disparo: None, ultimo_preco: None }
+    }
+
+    #[test]
+    fn preco_com_letras_que_mudam_de_tamanho_em_minusculas() {
+        // İ (2 → 3 bytes) e Ω, o símbolo de ohm (3 → 2), antes da etiqueta do preço: as posições
+        // achadas na cópia em minúsculas valem no original.
+        let html = "<html><body><h1>Resistor 10 kΩ İnox</h1><META PROPERTY=\"product:price:amount\" CONTENT=\"19.90\"></body></html>";
+        assert_eq!(preco_do_html(html), Some(19.9));
+        assert_eq!(preco_do_html("<p>Resistor Ω İ</p><SCRIPT>x</SCRIPT><p>Por R$ 7,50 À VISTA</p>"), Some(7.5));
+        assert_eq!(texto_visivel("<b>Ω İ</b><style>p{}</style>fim", 100), "Ω İ fim");
     }
 
     #[test]

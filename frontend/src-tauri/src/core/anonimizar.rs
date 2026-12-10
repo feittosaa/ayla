@@ -132,7 +132,7 @@ pub fn por_formato(texto: &str) -> Anonimo {
         if placa(w) { a.trocar(w, "PLACA"); }
     }
     // Senha dita no texto: "senha (do wifi) é X", "senha: X".
-    let lower = texto.to_lowercase();
+    let lower = texto.to_ascii_lowercase(); // ASCII: mesmas posições em bytes que o original (to_lowercase muda o tamanho de İ, K, Ω…).
     for gatilho in ["senha", "password"] {
         for (pos, _) in lower.match_indices(gatilho) {
             let depois: Vec<&str> = texto[pos + gatilho.len()..].split_whitespace().take(7).collect();
@@ -408,6 +408,16 @@ mod tests {
         assert_eq!(e.texto, "como chego na [ENDERECO_1] saindo da [ENDERECO_2]?");
         let s = por_formato("minha senha do wifi é Casa@2024!, como compartilho?");
         assert!(!s.texto.contains("Casa@2024"), "{}", s.texto);
+        // Letras que mudam de tamanho em minúsculas (İ: 2 → 3 bytes; K Kelvin: 3 → 1) antes da senha.
+        // Antes, a posição achada na cópia em minúsculas caía no meio do "é" (pânico) ou depois
+        // dele (a senha seguia sem troca).
+        for n in 1..=8 {
+            for letra in ["İ", "K"] {
+                let antes = letra.repeat(n);
+                let s = por_formato(&format!("{antes} senha é Xyz12345 do roteador"));
+                assert!(!s.texto.contains("Xyz12345"), "{antes}: {}", s.texto);
+            }
+        }
     }
 
     #[test]
