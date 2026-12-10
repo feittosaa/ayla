@@ -13,8 +13,7 @@ export default function AthenaDiff({ root, path, revision }: { root: string; pat
   const [opened, setOpened] = useState<Set<number>>(new Set());
   useEffect(() => {
     let live = true;
-    setError('');
-    native<Versions>('athena_git_diff', { root, path }).then(v => { if (live) { setVersions(v); setOpened(new Set()); } }).catch(e => { if (live) setError(errorText(e)); });
+    native<Versions>('athena_git_diff', { root, path }).then(v => { if (live) { setError(''); setVersions(v); setOpened(new Set()); } }).catch(e => { if (live) setError(errorText(e)); });
     return () => { live = false; };
   }, [root, path, revision]);
   const rows = useMemo(() => versions && !versions.binary && !versions.too_big ? sideBySide(versions.before, versions.after) : [], [versions]);

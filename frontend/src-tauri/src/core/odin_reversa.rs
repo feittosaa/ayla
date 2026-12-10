@@ -264,13 +264,6 @@ pub fn saucenao_html(html: &str) -> Vec<Item> {
     }).collect()
 }
 
-fn corte_html(m: &str) -> String {
-    let mut s = String::new();
-    let mut dentro = false;
-    for c in m.chars() { match c { '<' => dentro = true, '>' => dentro = false, c if !dentro => s.push(c), _ => {} } }
-    s.chars().take(160).collect()
-}
-
 async fn iqdb(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, String> {
     let form = reqwest::multipart::Form::new().text("MAX_FILE_SIZE", "8388608").part("file", parte(jpeg));
     let resposta = client.post("https://iqdb.org/").multipart(form).timeout(Duration::from_secs(20)).send().await.map_err(falha)?;

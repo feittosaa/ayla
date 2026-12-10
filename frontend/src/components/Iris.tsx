@@ -257,8 +257,9 @@ export default function Iris({ active, external, projectTarget, onOpenInAyla }: 
       .finally(() => { if (request.current === id) setLoading(false); });
   }, []);
   useEffect(() => {
+    const requests = request;
     if (active) void load();
-    return () => { ++request.current; };
+    return () => { ++requests.current; };
   }, [active, load]);
 
   async function changeFolder(disconnect: boolean, root?: string) {

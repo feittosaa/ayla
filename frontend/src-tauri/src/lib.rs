@@ -658,6 +658,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "precisa do .venv do backend legado e de AYLA_DB_PATH, AYLA_LOCAL_ENABLED=false e AYLA_CLOUD_ENABLED=false"]
     fn backend_lifecycle_without_ai() {
         // A execução deste teste deve usar banco temporário e IA desligada.
         let database =

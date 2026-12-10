@@ -264,6 +264,12 @@ fn modified(meta: &fs::Metadata) -> i64 {
     meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Versão da nota no disco para conferir conflitos: data em milissegundos (em segundos, uma
+/// gravação de fora no mesmo segundo do último salvamento passaria despercebida e seria perdida).
+fn stamp(meta: &fs::Metadata) -> i64 {
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
 fn relative_string(path: &Path) -> String {
     path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
@@ -459,18 +465,18 @@ pub fn read(root: &Path, relative: &str) -> Result<(String, i64), String> {
         return Err("Esta nota é grande demais para abrir aqui".into());
     }
     let text = fs::read_to_string(&path).map_err(|_| "Não foi possível ler a nota (ela precisa estar em UTF-8)")?;
-    Ok((text, modified(&meta)))
+    Ok((text, stamp(&meta)))
 }
 
-/// Grava uma nota. Com `expected`, recusa se o arquivo mudou por fora (ex.: no Obsidian) desde
-/// que foi aberto. Devolve a nova data de modificação.
+/// Grava uma nota. Com `expected` (a versão de `read`/`write`), recusa se o arquivo mudou por fora
+/// (ex.: no Obsidian ou pelo Git) desde que foi aberto. Devolve a nova versão.
 pub fn write(root: &Path, relative: &str, content: &str, expected: Option<i64>) -> Result<i64, String> {
     let path = root.join(safe_text(relative).ok_or("Nota inválida")?);
     if content.len() as u64 > MAX_NOTE_BYTES {
         return Err("Nota grande demais".into());
     }
     if let (Some(expected), Ok(meta)) = (expected, fs::metadata(&path)) {
-        if modified(&meta) > expected {
+        if stamp(&meta) != expected {
             return Err("Esta nota mudou fora da Ayla. Ela foi recarregada; refaça a última alteração.".into());
         }
     }
@@ -487,7 +493,7 @@ pub fn write(root: &Path, relative: &str, content: &str, expected: Option<i64>) 
         let _ = fs::remove_file(&temporary);
         return Err("Não foi possível salvar a nota".into());
     }
-    fs::metadata(&path).map(|m| modified(&m)).map_err(|_| "Não foi possível salvar a nota".into())
+    fs::metadata(&path).map(|m| stamp(&m)).map_err(|_| "Não foi possível salvar a nota".into())
 }
 
 /// Nome de arquivo a partir de um título (sem caracteres que o Obsidian ou o sistema recusam).
@@ -1453,6 +1459,11 @@ mod tests {
         assert_eq!(text, "# Ideias\n");
         let stamp = write(&root, "Ideias.md", "# Ideias\n- livro\n", Some(stamp)).unwrap();
         assert!(write(&root, "Ideias.md", "velho", Some(stamp - 10)).is_err(), "mudou desde que abriu");
+        // Gravação de fora logo depois de salvar (Git, Obsidian), ainda no mesmo segundo: não se perde.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(root.join("Ideias.md"), "# Ideias\n- livro\n- do Obsidian\n").unwrap();
+        assert!(write(&root, "Ideias.md", "# Ideias\n- livro\n- da Ayla\n", Some(stamp)).is_err(), "mudança de fora no mesmo segundo");
+        assert_eq!(read(&root, "Ideias.md").unwrap().0, "# Ideias\n- livro\n- do Obsidian\n");
         assert!(write(&root, "../fora.md", "x", None).is_err());
         trash(&root, "Ideias.md").unwrap();
         assert!(!root.join("Ideias.md").exists() && root.join(".trash/Ideias.md").exists());

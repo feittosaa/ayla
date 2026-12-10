@@ -7941,6 +7941,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "captura a tela real do usuário (Wayland + grim)"]
     fn screen_capture_returns_png_for_a_region_and_rejects_bad_ones() {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() || std::process::Command::new("grim").arg("-h").output().is_err() { return; }
         let dir = std::env::temp_dir().join(format!("ayla-grim-{}", store::id()));

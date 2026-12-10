@@ -426,7 +426,6 @@ fn andar(el: scraper::ElementRef<'_>, texto: &mut String) {
 }
 
 /// Letra do LRCLIB: a primeira versão com letra, preferindo título e artista iguais.
-pub fn lrclib_letra(corpo: &str, titulo: &str, artista: &str) -> Option<String> { lrclib_achada(corpo, titulo, artista).map(|(l, _, _)| l) }
 
 /// Letra do LRCLIB com o título e o artista como o LRCLIB escreve.
 pub fn lrclib_achada(corpo: &str, titulo: &str, artista: &str) -> Option<(String, String, String)> {
@@ -818,7 +817,7 @@ mod tests {
     fn lrclib_prefere_titulo_e_artista_iguais() {
         let corpo = r#"[{"trackName":"Bohemian Rhapsody","artistName":"Panic! at the Disco","plainLyrics":"cover cover cover cover cover cover cover cover cover"},
             {"trackName":"Bohemian Rhapsody - Remastered 2011","artistName":"Queen","plainLyrics":"Is this the real life? Is this just fantasy? Caught in a landslide"}]"#;
-        assert!(lrclib_letra(corpo, "Bohemian Rhapsody", "Queen").unwrap().starts_with("Is this"));
+        assert!(lrclib_achada(corpo, "Bohemian Rhapsody", "Queen").unwrap().0.starts_with("Is this"));
     }
 
     #[test]
