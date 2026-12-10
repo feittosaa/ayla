@@ -547,7 +547,7 @@ pub fn restore_places(places: Value) {
 /// A pessoa está olhando para a Ayla? No Hyprland, pergunta ao compositor qual janela está ativa
 /// (o GTK no Wayland pode continuar "em foco" com a janela escondida). Fora dele, só conta uma
 /// janela visível e com foco.
-pub fn ayla_focused(app: &AppHandle) -> bool {
+pub fn ayla_focused<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
     if is_hypr() {
         if let Some(active) = hypr_json("activewindow") {
             return active["pid"].as_u64() == Some(std::process::id() as u64);

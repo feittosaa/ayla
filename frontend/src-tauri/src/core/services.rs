@@ -1309,7 +1309,7 @@ const NOTE_WRITING: &str = "\n\nA pessoa pediu que esta resposta vire uma nota n
 
 /// Guarda a resposta como nota: na pasta da nota em que se baseou (no cofre ou projeto dela) ou,
 /// sem base, nas notas da Athena (ou do projeto da conversa). Devolve a linha que avisa onde ficou.
-fn save_written_note(state: &Core, app: &tauri::AppHandle, request: &ChatRequest, based_on: Option<&str>, text: &str, siblings: &[Value]) -> Result<(String, String, String, i64), String> {
+fn save_written_note<R: tauri::Runtime>(state: &Core, app: &tauri::AppHandle<R>, request: &ChatRequest, based_on: Option<&str>, text: &str, siblings: &[Value]) -> Result<(String, String, String, i64), String> {
     use tauri::Emitter;
     let prefs = state.prefs()?;
     let project = state.store.lock().map_err(|_| "Dados ocupados")?.conversation_project(&request.conversation).ok().flatten();
@@ -1386,7 +1386,7 @@ pub fn clean_title(raw: &str) -> Option<String> {
 }
 /// Resume o primeiro pedido com o modelo local e troca o título provisório.
 /// Sem modelo local (ou se a pessoa voltar a conversar), fica o provisório.
-async fn smart_title(app: tauri::AppHandle, conversation: String, message: String, quick: String) {
+async fn smart_title<R: tauri::Runtime>(app: tauri::AppHandle<R>, conversation: String, message: String, quick: String) {
     use tauri::{Emitter, Manager};
     let Some(state) = app.try_state::<Core>() else { return };
     let Ok(prefs) = state.prefs() else { return };
@@ -1934,8 +1934,8 @@ async fn create_designs(state: &Core, prefs: &Preferences, request: &ChatRequest
 }
 
 #[tauri::command]
-pub async fn chat(
-    app: tauri::AppHandle,
+pub async fn chat<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, Core>,
     request: ChatRequest,
     events: Channel<Value>,
@@ -3462,6 +3462,69 @@ mod tests {
     use super::*;
 
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn chat_streams_and_persists_complete_and_interrupted_turns() {
+        use std::os::unix::fs::PermissionsExt;
+        use tauri::Manager;
+
+        let root = std::env::temp_dir().join(format!("ayla-chat-{}", store::id()));
+        let core = Core::open(root.clone()).unwrap();
+        let mut prefs = core.prefs().unwrap();
+        prefs.notifications.reply = false;
+        prefs.usage_mode = UsageMode::LocalOnly;
+        core.preferences.lock().unwrap().save(&prefs).unwrap();
+
+        let bin = root.join("runtimes/llama-cpu/llama-server");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, include_bytes!("../../tests/fixtures/llama-server.py")).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        let source = root.join("teste.gguf");
+        fs::write(&source, b"GGUF").unwrap();
+        let model = models::import(&source, None, &root.join("models"), "Modelo de teste".into(), Capability::Text).unwrap();
+        core.store.lock().unwrap().save_model(&model.id, &serde_json::to_string(&model).unwrap()).unwrap();
+
+        let app = tauri::test::mock_app();
+        app.manage(core);
+        app.manage(super::super::organs::Organ::moneta(&root));
+        let conversation = create_conversation(app.state(), None).unwrap()["id"].as_str().unwrap().to_string();
+        rename_conversation(app.state(), conversation.clone(), "Teste".into()).unwrap();
+        for (input, expected, complete) in [
+            ("Responda em português", "Primeira resposta.", true),
+            ("Interrompa o fluxo", "Primeira resposta. resposta.", false),
+        ] {
+            let received = Arc::new(Mutex::new(Vec::new()));
+            let captured = received.clone();
+            let events = Channel::new(move |body| {
+                let event: Value = body.deserialize()?;
+                if event["type"] == "token" {
+                    captured.lock().unwrap().push(event["text"].as_str().unwrap().to_owned());
+                }
+                Ok(())
+            });
+            let request = serde_json::from_value(json!({
+                "id":"turno", "conversation":conversation, "message":input,
+                "sensitivity":"public", "reviewed":false, "request_cloud":false
+            })).unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(30),
+                chat(app.handle().clone(), app.state(), request, events)).await.unwrap();
+            if complete { result.unwrap(); } else {
+                assert!(result.unwrap_err().contains("sem concluir a resposta"));
+            }
+            let tokens = received.lock().unwrap();
+            assert_eq!(tokens.len(), 2);
+            assert_eq!(tokens.concat(), expected);
+            let messages = conversation_messages(app.state(), conversation.clone()).unwrap();
+            let turns = messages.as_array().unwrap();
+            assert_eq!(turns[turns.len() - 2]["content"], input);
+            assert_eq!(turns.last().unwrap()["content"], expected);
+            assert_eq!(turns.last().unwrap()["complete"], complete);
+        }
+        app.state::<Core>().runtime.stop_all();
+        drop(app);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn removed_sources_leave_the_bar_and_come_back_without_a_permanent_block() {
         let root = std::env::temp_dir().join(format!("ayla-sources-{}", store::id()));
@@ -3993,7 +4056,9 @@ mod tests {
         assert_eq!(move_across(&root, "foto.png", "Senhas/foto.png").unwrap(), "Senhas/foto.png");
         assert!(move_across(&root, "Senhas/Email.md", "Senhas/Pessoal/Solta.md").is_err(), "não sobrescreve");
 
-        let (embed, stamp) = protected_paste(&protected(&root, "Senhas/Email.md").unwrap(), "segredo ", "", i64::MAX, b"\x89PNG\r\n\x1a\ncolada").unwrap();
+        let place = protected(&root, "Senhas/Email.md").unwrap();
+        let (_, note) = athena_lock::read(&dir, &unlocked(&place).unwrap(), &place.inner).unwrap();
+        let (embed, stamp) = protected_paste(&place, "segredo ", "", note.stamp(), b"\x89PNG\r\n\x1a\ncolada").unwrap();
         assert!(embed.starts_with("Senhas/Imagens/Email/Imagem-") && embed.ends_with(".png"));
         let (updated, _) = protected_banner(&root, &protected(&root, "Senhas/Email.md").unwrap(), &format!("segredo ![[{embed}]]"), stamp, "Senhas/foto.png").unwrap();
         assert!(updated.starts_with("---\nbanner: Senhas/foto.png\n---"));

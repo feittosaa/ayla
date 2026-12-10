@@ -35,7 +35,7 @@ pub fn should_notify(event: Event, prefs: &Preferences, focused: bool) -> bool {
     !focused && event.enabled(prefs)
 }
 
-fn show(app: &tauri::AppHandle, title: &str, body: &str) -> Result<(), String> {
+fn show<R: tauri::Runtime>(app: &tauri::AppHandle<R>, title: &str, body: &str) -> Result<(), String> {
     app.notification()
         .builder()
         .icon(crate::desktop::notification_icon())
@@ -71,7 +71,7 @@ pub fn reminder(app: &tauri::AppHandle, prefs: &Preferences, text: &str, late: b
     }
 }
 
-pub fn send(app: &tauri::AppHandle, prefs: &Preferences, event: Event) {
+pub fn send<R: tauri::Runtime>(app: &tauri::AppHandle<R>, prefs: &Preferences, event: Event) {
     let focused = crate::desktop::ayla_focused(app);
     if !should_notify(event, prefs, focused) {
         return;
