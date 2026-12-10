@@ -307,12 +307,8 @@ impl Core {
             let gone: Vec<String> = stamps.keys().filter(|k| k.starts_with(&prefix) && !seen.contains(*k)).cloned().collect();
             (changed, gone)
         }).await.map_err(|_| "Falha ao ler as notas")?;
-        let db = self.store.lock().map_err(|_| "Dados ocupados")?;
-        for (note, modified, bytes, chunks) in changed {
-            db.index_note(&note, modified, bytes, &chunks).map_err(|_| "Falha ao indexar notas")?;
-        }
-        for note in gone {
-            let _ = db.forget_note(&note);
+        if !changed.is_empty() || !gone.is_empty() {
+            self.store.lock().map_err(|_| "Dados ocupados")?.index_notes(&changed, &gone).map_err(|_| "Falha ao indexar notas")?;
         }
         Ok(key)
     }

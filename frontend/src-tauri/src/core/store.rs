@@ -859,17 +859,32 @@ impl Store {
         self.conn.prepare("SELECT note,modified,bytes FROM note_index")?.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect()
     }
     pub fn index_note(&self, note: &str, modified: i64, bytes: i64, chunks: &[String]) -> rusqlite::Result<()> {
+        self.index_notes(&[(note.to_string(), modified, bytes, chunks.to_vec())], &[])
+    }
+    /// Reindexa as notas que mudaram e esquece as que sumiram, numa transação só: a primeira
+    /// leitura de um cofre grande (ou um pull que muda muitas notas) não paga uma gravação em disco
+    /// por nota, e quem consulta nunca vê o índice pela metade.
+    pub fn index_notes(&self, changed: &[(String, i64, i64, Vec<String>)], gone: &[String]) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM note_index WHERE note=?1", [note])?;
-        tx.execute("INSERT INTO note_index VALUES(?1,?2,?3)", params![note, modified, bytes])?;
-        for (ord, text) in chunks.iter().enumerate() {
-            tx.execute("INSERT INTO note_chunks(note,ord,text) VALUES(?1,?2,?3)", params![note, ord as i64, text])?;
+        {
+            let mut delete = tx.prepare_cached("DELETE FROM note_index WHERE note=?1")?;
+            let mut insert = tx.prepare_cached("INSERT INTO note_index VALUES(?1,?2,?3)")?;
+            let mut chunk = tx.prepare_cached("INSERT INTO note_chunks(note,ord,text) VALUES(?1,?2,?3)")?;
+            for (note, modified, bytes, chunks) in changed {
+                delete.execute([note])?;
+                insert.execute(params![note, modified, bytes])?;
+                for (ord, text) in chunks.iter().enumerate() {
+                    chunk.execute(params![note, ord as i64, text])?;
+                }
+            }
+            for note in gone {
+                delete.execute([note])?;
+            }
         }
         tx.commit()
     }
     pub fn forget_note(&self, note: &str) -> rusqlite::Result<()> {
-        self.conn.execute("DELETE FROM note_index WHERE note=?1", [note])?;
-        Ok(())
+        self.index_notes(&[], &[note.to_string()])
     }
     pub fn indexed_note_paths(&self, root: &str) -> rusqlite::Result<Vec<String>> {
         self.conn
