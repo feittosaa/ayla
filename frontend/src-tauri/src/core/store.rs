@@ -1217,6 +1217,13 @@ impl Store {
         )?;
         Ok(fact)
     }
+    pub fn insert_semantic_note(&self, content: &str, model: &str, vector: &[f32]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let fact = self.insert_fact(content, "nota", Privacy::Uncertain, "manual", None, None)?;
+        self.set_vector(&fact.id, model, vector)?;
+        tx.commit()
+    }
+
     /// Altera texto e/ou privacidade; mudar o texto descarta os vetores antigos.
     pub fn update_fact(&self, id: &str, content: Option<&str>, privacy: Option<Privacy>) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
@@ -1764,6 +1771,22 @@ mod tests {
         assert_eq!(db.history_turns(&chat.id, parent, 20, 2).unwrap().iter().map(|t| t.content.as_str()).collect::<Vec<_>>(), ["e", "f"]);
         assert!(db.history_turns(&chat.id, None, 20, 10_000).unwrap().is_empty());
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn semantic_note_retries_without_duplicating_a_partial_save() {
+        let path = std::env::temp_dir().join(format!("ayla-semantic-{}.db", id()));
+        let db = Store::open(&path).unwrap();
+        db.conn.execute_batch("CREATE TEMP TRIGGER falha BEFORE INSERT ON fact_vectors BEGIN SELECT RAISE(ABORT, 'falha simulada'); END").unwrap();
+        assert!(db.insert_semantic_note("Nota de teste", "modelo", &[1.0]).is_err());
+        assert!(db.facts(None).unwrap().is_empty());
+        db.conn.execute_batch("DROP TRIGGER falha").unwrap();
+        db.insert_semantic_note("Nota de teste", "modelo", &[1.0]).unwrap();
+        let notes = db.facts(None).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(db.vectors("modelo", Scope::visible(None)).unwrap(), vec![(notes[0].id.clone(), vec![1.0])]);
+        drop(db);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

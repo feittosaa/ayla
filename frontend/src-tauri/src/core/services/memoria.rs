@@ -32,14 +32,14 @@ pub(super) async fn cloud_embedding(
         .build()
         .map_err(|_| "Falha no cliente cloud")?;
     let response = tokio::select! {_=token.cancelled()=>return Err("Tarefa interrompida".into()),r=client.post(format!("{}/embeddings",prefs.cloud_endpoint.trim_end_matches('/'))).bearer_auth(state.key()?).json(&json!({"model":model,"input":request.text})).send()=>r.map_err(|_|"Não foi possível consultar modelo cloud")?};
-    let data: Value = response
-        .error_for_status()
-        .map_err(|_| "Provedor não aceitou o modelo de memória")?
-        .json()
-        .await
-        .map_err(|_| "Resposta inválida")?;
-    let vector: Vec<f32> = serde_json::from_value(data["data"][0]["embedding"].clone())
-        .map_err(|_| "Vetor inválido")?;
+    let response = response.error_for_status().map_err(|_| "Provedor não aceitou o modelo de memória")?;
+    let bytes = tokio::select! {
+        _ = token.cancelled() => return Err("Tarefa interrompida".into()),
+        body = crate::core::http_body::complete(response, 4 << 20, "Resposta do modelo de memória grande demais", "Resposta inválida") => body?,
+    };
+    let mut data: Value = serde_json::from_slice(&bytes).map_err(|_| "Resposta inválida")?;
+    let embedding = data.pointer_mut("/data/0/embedding").ok_or("Vetor inválido")?.take();
+    let vector: Vec<f32> = serde_json::from_value(embedding).map_err(|_| "Vetor inválido")?;
     if vector.is_empty() || vector.iter().any(|n| !n.is_finite()) {
         return Err("Vetor inválido".into());
     }
@@ -76,8 +76,7 @@ pub async fn semantic_memory(
         };
         if !search {
             let db = state.store.lock().map_err(|_| "Dados ocupados")?;
-            let fact = db.insert_fact(request.text.trim(), "nota", Privacy::Uncertain, "manual", None, None).map_err(|_| "Não foi possível salvar memória")?;
-            db.set_vector(&fact.id, &model_id, &vector).map_err(|_| "Não foi possível salvar memória")?;
+            db.insert_semantic_note(request.text.trim(), &model_id, &vector).map_err(|_| "Não foi possível salvar memória")?;
             return Ok(json!({"saved":true}));
         }
         let results: Vec<Value> = state.search(&model_id, &vector, &request.text, 0.0, 5, Scope::visible(None))?
