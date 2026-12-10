@@ -213,6 +213,9 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
   useEffect(() => {
     if (created.current === conversationId) { created.current = null; return; }
     setError(''); setReviewed(false); setRouting(''); follow.current = true;
+    // Cartões de escolha (notas para a nuvem, local × nuvem) e avisos são do pedido da conversa
+    // anterior: não seguem para a próxima (relato de 10/12/2026).
+    setAsk(null); setSkipNotes([]); setRouteNotice(''); setRetryLocal(null); askBranch.current = null;
     if (!conversationId) { setMessages([]); return; }
     let current = true;
     native<Message[]>('conversation_messages', { id: conversationId }).then(items => { if (current) setMessages(items.map(withExtras)); }).catch(e => { if (current) setError(errorText(e)); });

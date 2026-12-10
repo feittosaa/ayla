@@ -265,7 +265,8 @@ pub async fn automatic_check(state: tauri::State<'_, super::services::Core>, mes
     if let Some(plan) = plan {
         use super::note_offer::{offer, Offer};
         let skip = super::note_offer::sibling_paths(&state, conversation.as_deref(), edit_of, regenerate);
-        match offer(&state, &prefs, &message, &plan, project.as_deref(), &skip, &token).await {
+        let recente = super::services::conversa_recente(&state, conversation.as_deref(), edit_of, regenerate);
+        match offer(&state, &prefs, &message, &recente, &plan, project.as_deref(), &skip, &token).await {
             Offer::Notes(notes, kept) => return Ok(json!({"route": "notes", "notes": notes, "kept": kept, "search": search})),
             Offer::Kept { title, reason } => return Ok(json!({"route": "local", "search": false,
                 "notice": format!("A nota \"{title}\" ficou neste computador ({reason}), então a resposta também fica.")})),
@@ -297,10 +298,11 @@ pub async fn cloud_notes_check(state: tauri::State<'_, super::services::Core>, m
     let Ok(model) = super::models::choose(&models, super::models::Capability::Text, state.budget(&prefs), prefs.context_tokens, None)
         else { return Ok(json!({"notes": []})) };
     let _gate = state.take_gate(&token, || {}).await?;
-    let Some(plan) = super::understand::understand(&state, &model, &prefs, json!(message), &super::services::conversa_recente(&state, conversation.as_deref(), edit_of, regenerate), &token).await else { return Ok(json!({"notes": []})) };
+    let recente = super::services::conversa_recente(&state, conversation.as_deref(), edit_of, regenerate);
+    let Some(plan) = super::understand::understand(&state, &model, &prefs, json!(message), &recente, &token).await else { return Ok(json!({"notes": []})) };
     use super::note_offer::{offer, Offer};
     let skip = super::note_offer::sibling_paths(&state, conversation.as_deref(), edit_of, regenerate);
-    Ok(match offer(&state, &prefs, &message, &plan, project.as_deref(), &skip, &token).await {
+    Ok(match offer(&state, &prefs, &message, &recente, &plan, project.as_deref(), &skip, &token).await {
         Offer::Notes(notes, kept) => json!({"notes": notes, "kept": kept}),
         Offer::Kept { title, reason } => json!({"notes": [], "notice": format!("A nota \"{title}\" não vai junto ({reason}).")}),
         Offer::None => json!({"notes": []}),

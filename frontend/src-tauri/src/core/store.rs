@@ -920,14 +920,43 @@ impl Store {
         self.conn.execute("INSERT OR REPLACE INTO note_vectors VALUES(?1,?2,?3)", params![chunk, model, memory::encode(vector)])?;
         Ok(())
     }
-    pub fn note_vectors(&self, model: &str, root: &str) -> rusqlite::Result<Vec<(i64, Vec<f32>)>> {
+    /// Vetores dos trechos de uma raiz com a nota de cada um: (trecho, nota, vetor).
+    pub fn note_vectors_by_note(&self, model: &str, root: &str) -> rusqlite::Result<Vec<(i64, String, Vec<f32>)>> {
         self.conn
-            .prepare("SELECT v.chunk_id,v.vector FROM note_vectors v JOIN note_chunks c ON c.id=v.chunk_id WHERE v.model_id=?1 AND substr(c.note,1,length(?2))=?2")?
-            .query_map(params![model, root], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+            .prepare("SELECT v.chunk_id,c.note,v.vector FROM note_vectors v JOIN note_chunks c ON c.id=v.chunk_id WHERE v.model_id=?1 AND substr(c.note,1,length(?2))=?2")?
+            .query_map(params![model, root], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))?
             .filter_map(|row| match row {
-                Ok((id, raw)) => memory::decode(&raw).map(|v| Ok((id, v))),
+                Ok((id, note, raw)) => memory::decode(&raw).map(|v| Ok((id, note, v))),
                 Err(e) => Some(Err(e)),
             })
+            .collect()
+    }
+    /// Busca textual (BM25) nos trechos de uma raiz, com a nota de cada trecho, melhores antes.
+    pub fn search_note_chunks_by_note(&self, query: &str, root: &str, limit: usize) -> rusqlite::Result<Vec<(i64, String)>> {
+        self.conn
+            .prepare("SELECT c.id,c.note FROM note_chunks_fts JOIN note_chunks c ON c.id=note_chunks_fts.rowid WHERE note_chunks_fts MATCH ?1 AND substr(c.note,1,length(?2))=?2 ORDER BY bm25(note_chunks_fts) LIMIT ?3")?
+            .query_map(params![query, root, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+    /// Fração dos trechos de notas que têm a palavra (raridade no texto das notas).
+    pub fn note_word_fraction(&self, word: &str) -> f64 {
+        let total: i64 = self.conn.query_row("SELECT count(*) FROM note_chunks", [], |r| r.get(0)).unwrap_or(0);
+        if total == 0 || word.is_empty() || word.contains('"') { return 0.0; }
+        let com: i64 = self.conn.query_row("SELECT count(*) FROM note_chunks_fts WHERE note_chunks_fts MATCH ?1", [format!("\"{word}\"")], |r| r.get(0)).unwrap_or(0);
+        com as f64 / total as f64
+    }
+    /// Textos de até `limite` trechos de notas que têm a palavra (para ver como ela é escrita).
+    pub fn note_texts_with_word(&self, word: &str, limite: usize) -> Vec<String> {
+        if word.is_empty() || word.contains('"') { return Vec::new(); }
+        self.conn.prepare("SELECT c.text FROM note_chunks_fts JOIN note_chunks c ON c.id=note_chunks_fts.rowid WHERE note_chunks_fts MATCH ?1 LIMIT ?2")
+            .and_then(|mut st| st.query_map(params![format!("\"{word}\""), limite as i64], |r| r.get(0)).and_then(|rows| rows.collect()))
+            .unwrap_or_default()
+    }
+    /// O primeiro trecho de cada nota de uma raiz (título e começo, com os apelidos): (nota, trecho, texto).
+    pub fn note_first_chunks(&self, root: &str) -> rusqlite::Result<Vec<(String, i64, String)>> {
+        self.conn
+            .prepare("SELECT note,id,text FROM note_chunks WHERE ord=0 AND substr(note,1,length(?1))=?1")?
+            .query_map([root], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect()
     }
     /// (nota, texto) dos trechos, na ordem pedida.
@@ -1444,10 +1473,10 @@ mod tests {
         assert_eq!(db.note_stamps().unwrap()["/notas/Treino.md"], (20, 6));
         let ids = db.search_note_chunks("\"corrida\"", "/notas/", 5).unwrap();
         db.set_note_vector(ids[0], "emb", &[1.0, 0.0]).unwrap();
-        assert_eq!(db.note_vectors("emb", "/notas/").unwrap().len(), 1);
+        assert_eq!(db.note_vectors_by_note("emb", "/notas/").unwrap().len(), 1);
         assert_eq!(db.note_chunks_by_ids(&ids).unwrap()[0].1, "Corrida no sábado.");
         db.forget_note("/notas/Treino.md").unwrap();
-        assert!(db.note_chunks_by_ids(&ids).unwrap().is_empty() && db.note_vectors("emb", "/notas/").unwrap().is_empty());
+        assert!(db.note_chunks_by_ids(&ids).unwrap().is_empty() && db.note_vectors_by_note("emb", "/notas/").unwrap().is_empty());
         drop(db);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }

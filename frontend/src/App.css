@@ -408,6 +408,15 @@ fieldset.group-row > legend { padding: 16px 0 0; }
 .note-find input { width: 190px; min-height: 0; padding: 4px 6px; border: 0; background: transparent; color: var(--ayla-text); font: inherit; outline: none; }
 .note-find-count { min-width: 6ch; color: var(--ayla-text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .app-shell .note-find .icon-button { width: 26px; height: 26px; min-height: 0; padding: 0; }
+.note-find { align-items: flex-start; padding-left: 4px; }
+.note-find-rows { display: flex; flex-direction: column; gap: 4px; }
+.note-find-row { display: flex; align-items: center; gap: 4px; }
+.note-find.replacing .note-find-row + .note-find-row { padding-top: 4px; border-top: 1px solid var(--ayla-border-soft); }
+.app-shell .note-find .note-find-toggle { font-size: 16px; color: var(--ayla-text-faint); transition: transform 120ms; }
+.app-shell .note-find .note-find-toggle[aria-expanded="true"] { transform: rotate(90deg); color: var(--ayla-text); }
+.note-find-action { min-height: 0; padding: 4px 9px; border: 1px solid var(--ayla-border-soft); border-radius: calc(7px * var(--ayla-round, 1)); background: var(--ayla-control); color: var(--ayla-text); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+.note-find-action:hover:not(:disabled) { border-color: var(--ayla-accent); }
+.note-find-action:disabled { opacity: .45; cursor: default; }
 .athena-visual-editor .athena-find { background: color-mix(in srgb, var(--ayla-accent) 28%, transparent); border-radius: 2px; }
 .athena-visual-editor .athena-find-current { background: color-mix(in srgb, var(--ayla-accent) 65%, transparent); color: var(--ayla-text); }
 ::highlight(athena-find) { background-color: color-mix(in srgb, var(--ayla-accent) 28%, transparent); }

@@ -63,6 +63,12 @@ fn title_of(path: &str) -> String {
 /// Lê a nota só se ela estiver numa raiz visível da Athena (o projeto da conversa, cofres
 /// disponíveis e as notas da Ayla) e aparecer na lista dela, que já deixa de fora o que é trancado.
 pub fn read(state: &Core, prefs: &Preferences, path: &str, project: Option<&str>) -> Result<Note, String> {
+    // Ficha de personagem (PDF do cofre): só as páginas dele, em texto.
+    if path.starts_with("ficha:") {
+        let (title, text) = super::services::ficha_como_texto(state, prefs, path)?;
+        let (text, cut) = cut(&text, MAX_CHARS);
+        return Ok(Note { title, path: path.to_string(), text, cut });
+    }
     let full = Path::new(path);
     for root in state.athena_roots(prefs) {
         let visible = match root.kind { "project" => project.is_some_and(|p| root.id == format!("project:{p}")), "vault" => root.available, _ => true };
@@ -75,6 +81,17 @@ pub fn read(state: &Core, prefs: &Preferences, path: &str, project: Option<&str>
         return Ok(Note { title: title_of(&relative), path: path.to_string(), text, cut });
     }
     Err("Essa nota não está mais na Athena".into())
+}
+
+/// Pasta da raiz de uma nota oferecida (caminho absoluto ou chave de ficha `ficha:<raiz>|…`).
+fn raiz_de(state: &Core, prefs: &Preferences, path: &str, project: Option<&str>) -> Option<std::path::PathBuf> {
+    if let Some(resto) = path.strip_prefix("ficha:") {
+        let (root, _) = resto.split_once('|')?;
+        return state.athena_path(prefs, root).ok();
+    }
+    state.athena_roots(prefs).into_iter()
+        .filter(|r| match r.kind { "project" => project.is_some_and(|p| r.id == format!("project:{p}")), "vault" => r.available, _ => true })
+        .map(|r| r.path).filter(|dir| std::path::Path::new(path).starts_with(dir)).max_by_key(|dir| dir.as_os_str().len())
 }
 
 /// Raízes que a conversa enxerga: notas da Ayla, cofres disponíveis e o projeto dela.
@@ -91,7 +108,12 @@ pub fn series_note(state: &Core, prefs: &Preferences, message: &str, project: Op
     if !named && !athena::asks_sequence(message) {
         return None;
     }
-    let roots = visible_roots(state, prefs, project);
+    let mut roots = visible_roots(state, prefs, project);
+    // Cofre citado pelo nome ("os ganchos de antaris"): a série é procurada só nele.
+    let dito = super::bases::fold(message);
+    if roots.iter().any(|root| dito.contains(&super::bases::fold(&root.name))) {
+        roots.retain(|root| dito.contains(&super::bases::fold(&root.name)));
+    }
     let lists: Vec<Vec<athena::Note>> = roots.iter().map(|root| athena::list(&root.path)).collect();
     let mut all: Vec<(&str, &athena::Note)> = Vec::new();
     let mut base: Vec<&Path> = Vec::new();
@@ -118,6 +140,37 @@ pub fn place(state: &Core, prefs: &Preferences, path: &str, project: Option<&str
         .filter_map(|root| { let relative = full.strip_prefix(&root.path).ok()?.to_string_lossy().to_string(); Some((root, relative)) })
         .find(|(root, relative)| athena::list(&root.path).iter().any(|n| n.path == *relative))
         .map(|(root, relative)| (root.id, root.path, relative))
+}
+
+const SOBRE: &str = "Você decide se um pedido é sobre o que está nas notas pessoais de quem pede (o mundo, os personagens, as regras e os textos que ela mesma escreveu) ou sobre conhecimento geral de fora delas (história real, mitologia, religião, ciência, outros jogos e obras, tradução, receitas). Um nome igual ao de uma nota não basta: \"quem foi o pirata Bartholomew Roberts na história real\" e \"o leviatã na mitologia bíblica\" são de fora; \"ideias de habilidades pro Barth\", \"o que tem na Catedral das Mariposas\" e \"como funciona o barco no meu rpg\" são das notas. Conselhos gerais e fatos do mundo real são de fora, mesmo quando falam de um tema que ela também tem nas notas (\"dicas gerais para mestrar rpg\", \"como era o combate na idade média\"): o pedido precisa falar do mundo, dos personagens ou dos textos DELA (\"meu\", um nome que só existe nas notas, a conversa sobre eles). Se o pedido não diz que é de fora (real, histórico, folclore de um país, mitologia de uma religião) e as notas dela têm uma pasta inteira desse tema (a pasta e as vizinhas vêm abaixo), é das notas: \"quais lendas existem no mundo?\" com a pasta Lendas dela é das notas. Mas \"o mito da fênix\", \"a hidra na mitologia grega\" e qualquer pedido que diga mito, mitologia, lenda real ou folclore de um povo são de fora. Responda notas=true se for das notas.";
+
+/// O pedido cita algo das notas (ficha do personagem ou nota de título, apelido ou nome raro) e é
+/// mesmo sobre elas? O computador acha a citação; o modelo local, lendo o começo da nota, desfaz a
+/// dúvida entre "a nota Leviatã" e "o leviatã da Bíblia". Sem modelo, a citação basta.
+pub async fn cita_e_confirma(state: &Core, prefs: &Preferences, message: &str, recente: &str, ficha: Option<&str>, project: Option<&str>, cancel: &CancellationToken) -> bool {
+    let achada = match ficha {
+        Some(chave) => read(state, prefs, chave, project).ok().map(|n| (n.title, n.text.chars().take(500).collect::<String>(), String::new())),
+        None => match state.nota_citada(prefs, message, recente, project).await {
+            Some(n) if n.certa => return true,
+            Some(n) => Some((n.titulo, n.inicio, n.contexto)),
+            None => None,
+        },
+    };
+    if std::env::var("AYLA_AVAL_DEPURAR").is_ok() { eprintln!("  citada: {:?}", achada.as_ref().map(|(t, _, o)| (t, o))); }
+    let Some((titulo, inicio, onde)) = achada else { return false };
+    let Ok(models) = state.models() else { return true };
+    let Ok(model) = super::models::choose(&models, super::models::Capability::Text, state.budget(prefs), prefs.context_tokens, None) else { return true };
+    let schema = json!({"type":"object","properties":{"notas":{"type":"boolean"}},"required":["notas"],"additionalProperties":false});
+    let conversa = if recente.trim().is_empty() { String::new() } else { format!("Conversa recente:\n{recente}\n\n") };
+    let content = format!("{conversa}Pedido: {message}\n\nNota dela com o mesmo nome, \"{titulo}\". {onde}\nComeça assim:\n{inicio}");
+    let messages = vec![json!({"role":"system","content":SOBRE}), json!({"role":"user","content":content})];
+    match state.runtime.complete_json(&model, prefs, messages, schema, cancel).await {
+        Ok(raw) => {
+            if std::env::var("AYLA_AVAL_DEPURAR").is_ok() { eprintln!("  desempate: {raw}"); }
+            serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["notas"].as_bool()).unwrap_or(true)
+        }
+        Err(_) => true,
+    }
 }
 
 const CHECK: &str = "Você confere se uma nota pessoal pode ir para um serviço na nuvem. Responda sensivel=true somente se a nota tiver dado real e sensível de pessoas reais: documentos, contatos (telefone, e-mail, endereço de verdade), senhas, tokens ou chaves de acesso de contas reais, saúde, finanças dela (cartão, banco, saldo, salário), assuntos jurídicos, intimidade ou informação confidencial de trabalho. Ficção (personagens, mundos, campanhas, sessões e ganchos de RPG, histórias), estudos, ideias e conhecimento geral não são sensíveis, mesmo com nomes de personagens ou com senhas, cartões, bancos e endereços que fazem parte da história (a senha de uma porta mágica, o banco de uma cidade inventada). Em motivo, diga em poucas palavras o que é sensível (vazio se não for).";
@@ -149,22 +202,30 @@ pub fn verdict(raw: Option<&str>) -> Option<String> {
 }
 
 /// Notas que o pedido usa, conferidas neste computador.
-pub async fn offer(state: &Core, prefs: &Preferences, message: &str, plan: &Understanding, project: Option<&str>, skip: &[String], cancel: &CancellationToken) -> Offer {
+pub async fn offer(state: &Core, prefs: &Preferences, message: &str, recente: &str, plan: &Understanding, project: Option<&str>, skip: &[String], cancel: &CancellationToken) -> Offer {
     if plan.offline || plan.agenda || plan.design || plan.ficha {
         return Offer::None;
     }
-    // "O último gancho" já diz que o pedido usa as notas, mesmo que o entendimento não tenha marcado.
-    if !plan.consult && !athena::asks_sequence(message) {
+    // O personagem citado tem ficha num cofre: ela vem primeiro (o que ele é de fato, não as notas
+    // que só citam o nome). Decisão do usuário, 10/12/2026.
+    let ficha = super::services::ficha_citada(state, prefs, message);
+    // Usa as notas: o entendimento marcou; "o último gancho"; ou o pedido cita com clareza algo
+    // que está nelas (o entendimento não sabe o que há nas notas da pessoa; o computador sabe).
+    let conversa = matches!(plan.intencao.as_str(), "" | "conversa" | "nota");
+    let consultar = plan.consult || athena::asks_sequence(message)
+        || (conversa && cita_e_confirma(state, prefs, message, recente, ficha.as_deref(), project, cancel).await);
+    if !consultar {
         return Offer::None;
     }
-    let found = state.notes_context(prefs, &plan.query(message), plan.collection, project, cancel).await;
+    let found = state.notes_context(prefs, &plan.query(message), message, recente, plan.collection, project, cancel).await;
     let hits: Vec<String> = found.iter().map(|(_, _, path)| path.clone()).collect();
     let mut paths: Vec<String> = series_note(state, prefs, message, project, &hits, skip).map(|(path, _)| path).into_iter().collect();
-    if paths.is_empty() && !plan.consult {
-        return Offer::None;
-    }
+    if let Some(ficha) = ficha { paths.insert(0, ficha); }
+    // A ficha ou o gancho decidem o cofre: as outras notas vêm do mesmo (o "Ganchos" do outro RPG não entra).
+    let raiz = paths.first().and_then(|p| raiz_de(state, prefs, p, project));
     for (_, _, path) in found {
-        if !paths.contains(&path) && !skip.contains(&path) { paths.push(path); }
+        let mesma = raiz.as_ref().is_none_or(|r| std::path::Path::new(&path).starts_with(r));
+        if mesma && !paths.contains(&path) && !skip.contains(&path) { paths.push(path); }
     }
     // A busca devolve as mais parecidas primeiro; confere até quatro para achar duas tranquilas.
     let (mut offered, mut kept) = (Vec::new(), Vec::new());
