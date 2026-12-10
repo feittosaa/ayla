@@ -76,6 +76,9 @@ pub fn parse(raw: &str) -> Option<Understanding> {
     // Coerência com a intenção entendida: o que lê dados dela (agenda, finanças, arquivos, memórias,
     // computador) é local, e busca de imagens é pesquisa na internet. Só endurece a privacidade ou
     // troca público por pesquisa; nunca libera para a nuvem o que o modelo marcou como local.
+    // Comparar as fotos dela no tempo é mexer nos arquivos dela, não buscar imagens na internet.
+    let compare_photos = value["compara_fotos"].as_bool().unwrap_or(false);
+    let intencao = if compare_photos && matches!(intencao.as_str(), "imagens" | "conversa" | "") { "arquivos".to_string() } else { intencao };
     let privacy = match (intencao.as_str(), privacy) {
         ("agenda" | "financas" | "arquivos" | "memoria" | "computador", Privacy::Public | Privacy::Search | Privacy::Doubt) => Privacy::Local,
         ("imagens", Privacy::Public) => Privacy::Search,
@@ -84,7 +87,7 @@ pub fn parse(raw: &str) -> Option<Understanding> {
     Some(Understanding {
         keywords, privacy,
         consult: value["consultar"].as_bool()?,
-        compare_photos: value["compara_fotos"].as_bool().unwrap_or(false),
+        compare_photos,
         collection: value["sobre_colecao"].as_bool().unwrap_or(false),
         offline: value["sem_internet"].as_bool().unwrap_or(false),
         agenda: value["agenda"].as_bool().unwrap_or(false),
@@ -132,7 +135,7 @@ pub const INTENCOES: &[&str] = &["conversa", "imagens", "nota", "lembrete", "rot
 /// O que fazer com o pedido (na nuvem e no modelo local, que fica de reserva e no modo offline).
 const INTENCAO: &str = "intencao: o que a assistente deve fazer, um só valor: \
 conversa (responder, explicar, opinar, pesquisar e encontrar qualquer coisa na internet, escrever ou ajustar um texto, inclusive mensagens que a pessoa vai enviar, e perguntas sobre as notas dela); \
-imagens (buscar imagens estáticas prontas em bancos de fotos e de wallpapers: fotos, referências, ilustrações, wallpapers ou papéis de parede parados para baixar; o que esses bancos não têm, como wallpapers animados, live ou em vídeo, GIFs, vídeos, modelos 3D, programas, ou a foto de um produto, pessoa ou página específica, é conversa com pesquisa_publica, inclusive quando continua uma busca de imagens; fotos e vídeos que ela já guardou são arquivos); \
+imagens (só buscar na internet imagens novas, nunca mexer numa foto dela ou já enviada; buscar imagens estáticas prontas em bancos de fotos e de wallpapers: fotos, referências, ilustrações, wallpapers ou papéis de parede parados para baixar; o que esses bancos não têm, como wallpapers animados, live ou em vídeo, GIFs, vídeos, modelos 3D, programas, ou a foto de um produto, pessoa ou página específica, é conversa com pesquisa_publica, inclusive quando continua uma busca de imagens; fotos e vídeos que ela já guardou são arquivos); \
 nota (só quando pede para CRIAR, SALVAR ou EDITAR uma nota ou anotação dela, inclusive \"salva isso\" e escrever o próximo capítulo, gancho ou sessão de algo que ela guarda nas notas; perguntar, consultar, resumir, comparar ou aprofundar o que está nas notas é conversa; pedir para lembrar um fato sobre ela é memoria); \
 lembrete (criar, mudar ou cancelar um aviso ou compromisso de uma vez só: \"me lembra amanhã às 9\", \"marca reunião quinta\", \"cancela esse\"); \
 rotina (criar, mudar, ligar ou desligar algo que se repete ou vigia sozinho: a cada hora, todo dia, ao ligar o computador, avisar quando um preço cair); \
@@ -223,6 +226,8 @@ mod tests {
         assert_eq!(parse(r#"{"palavras_chave":[],"consultar":true,"privacidade":"duvida","intencao":"financas"}"#).unwrap().privacy, Privacy::Local, "finanças dela ficam locais");
         assert_eq!(parse(r#"{"palavras_chave":[],"consultar":false,"privacidade":"publico","intencao":"imagens"}"#).unwrap().privacy, Privacy::Search);
         assert_eq!(parse(r#"{"palavras_chave":[],"consultar":false,"privacidade":"local","intencao":"imagens"}"#).unwrap().privacy, Privacy::Local, "nunca afrouxa");
+        let u = parse(r#"{"palavras_chave":[],"consultar":true,"privacidade":"publico","compara_fotos":true,"intencao":"imagens"}"#).unwrap();
+        assert_eq!((u.intencao.as_str(), u.privacy), ("arquivos", Privacy::Local), "comparar as fotos dela é arquivos e local");
         assert!(!parse(r#"{"palavras_chave":[],"consultar":false,"privacidade":"publico"}"#).unwrap().agenda, "sem o campo: não é agenda");
         assert!(parse(r#"{"palavras_chave":["post"],"consultar":false,"privacidade":"publico","design":true}"#).unwrap().design);
         assert!(parse(r#"{"palavras_chave":["wallpapers"],"consultar":true,"privacidade":"local","computador":true}"#).unwrap().computador);
