@@ -203,7 +203,14 @@ pub fn verdict(raw: Option<&str>) -> Option<String> {
 
 /// Notas que o pedido usa, conferidas neste computador.
 pub async fn offer(state: &Core, prefs: &Preferences, message: &str, recente: &str, plan: &Understanding, project: Option<&str>, skip: &[String], cancel: &CancellationToken) -> Offer {
-    if plan.offline || plan.agenda || plan.design || plan.ficha {
+    if plan.offline || plan.design || plan.ficha {
+        return Offer::None;
+    }
+    // Agenda é dado da Athena, sem notas; mas "o que tem no meu todo do wilderfeast?" cita uma nota
+    // pelo nome e o entendimento (sobretudo o da nuvem, que traduz "todo" por "lista de tarefas")
+    // marca agenda. Com citação forte de uma nota, ela vale.
+    let agenda = plan.agenda || plan.intencao == "agenda";
+    if agenda && state.nota_citada(prefs, message, recente, project).await.is_none() {
         return Offer::None;
     }
     // O personagem citado tem ficha num cofre: ela vem primeiro (o que ele é de fato, não as notas
@@ -211,7 +218,7 @@ pub async fn offer(state: &Core, prefs: &Preferences, message: &str, recente: &s
     let ficha = super::services::ficha_citada(state, prefs, message);
     // Usa as notas: o entendimento marcou; "o último gancho"; ou o pedido cita com clareza algo
     // que está nelas (o entendimento não sabe o que há nas notas da pessoa; o computador sabe).
-    let conversa = matches!(plan.intencao.as_str(), "" | "conversa" | "nota");
+    let conversa = agenda || matches!(plan.intencao.as_str(), "" | "conversa" | "nota");
     let consultar = plan.consult || athena::asks_sequence(message)
         || (conversa && cita_e_confirma(state, prefs, message, recente, ficha.as_deref(), project, cancel).await);
     if !consultar {

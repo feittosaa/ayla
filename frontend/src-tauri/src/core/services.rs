@@ -8063,6 +8063,7 @@ mod tests {
         assert!(core.nota_citada(&prefs, "ideias pro barth", "", None).await.is_some_and(|n| n.titulo == "Bartholomew Roberts" && !n.certa && n.contexto.contains("Players")));
         assert!(core.nota_citada(&prefs, "como funciona o Sistema do Barco nas regras?", "", None).await.is_some_and(|n| n.certa), "nome e pasta citados");
         assert!(core.nota_citada(&prefs, "qual a capital do Peru?", "", None).await.is_none());
+        assert!(core.nota_citada(&prefs, "o que eu tenho marcado pra amanhã?", "", None).await.is_none(), "agenda sem nota citada continua sem notas");
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }
