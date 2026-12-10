@@ -231,7 +231,8 @@ const MAX_SCRIPTS: u64 = 160 << 20;
 fn scripts(archive: &Path, migrations: &str) -> Result<BTreeMap<String, String>, String> {
     let file = fs::File::open(archive).map_err(|_| "Pacote da base indisponível")?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
-    let prefix = format!("{}/", migrations.trim_matches('/'));
+    let folder = migrations.trim_matches('/');
+    let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
     let mut out = BTreeMap::new();
     let mut total = 0u64;
     for item in tar.entries().map_err(|_| "Pacote da base inválido")? {
@@ -247,7 +248,7 @@ fn scripts(archive: &Path, migrations: &str) -> Result<BTreeMap<String, String>,
             continue;
         }
         let size = item.header().size().unwrap_or(u64::MAX);
-        total += size;
+        total = total.saturating_add(size);
         if size > MAX_SCRIPT || total > MAX_SCRIPTS {
             return Err("A base passa do tamanho esperado".into());
         }
@@ -275,7 +276,7 @@ fn files(archive: &Path, wanted: &[String]) -> Result<Vec<(String, Vec<u8>)>, St
             continue;
         }
         let size = item.header().size().unwrap_or(u64::MAX);
-        total += size;
+        total = total.saturating_add(size);
         if size > MAX_SCRIPT || total > MAX_SCRIPTS {
             return Err("A base passa do tamanho esperado".into());
         }
@@ -541,9 +542,9 @@ fn run_script(db: &Connection, sql: &str) -> rusqlite::Result<()> {
 /// tabela de busca sem acentos é criada. Devolve a versão dos dados.
 pub fn build(entry: &Base, archive: &Path, out: &Path) -> Result<Option<String>, String> {
     let _ = fs::remove_file(out);
-    let db = Connection::open(out).map_err(|_| "Não foi possível criar a base")?;
+    let mut db = Connection::open(out).map_err(|_| "Não foi possível criar a base")?;
     match &entry.format {
-        Format::Flyway { pasta } => migrate(&db, &scripts(archive, pasta)?)?,
+        Format::Flyway { pasta } => migrate(&mut db, &scripts(archive, pasta)?)?,
         Format::Csv { arquivos } => csv::import(&db, &files(archive, arquivos)?)?,
     }
     let broken: i64 = db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).map_err(|_| "Falha ao conferir a base")?;
@@ -557,8 +558,29 @@ pub fn build(entry: &Base, archive: &Path, out: &Path) -> Result<Option<String>,
     Ok(version)
 }
 
-fn migrate(db: &Connection, scripts: &BTreeMap<String, String>) -> Result<(), String> {
+/// A fonte fornece as migrações, mas só pode montar tabelas na cópia em preparação.
+fn migration_policy(context: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization {
+    use rusqlite::hooks::{AuthAction::*, Authorization};
+    let allowed = match context.action {
+        CreateIndex { .. } | CreateTable { .. } | CreateView { .. } |
+        DropIndex { .. } | DropTable { .. } | DropView { .. } |
+        Delete { .. } | Insert { .. } | Read { .. } | Select | Transaction { .. } |
+        Update { .. } | AlterTable { .. } | Reindex { .. } | Analyze { .. } |
+        Savepoint { .. } | Recursive => true,
+        Function { function_name } => !function_name.eq_ignore_ascii_case("load_extension"),
+        Pragma { pragma_name, .. } => ["foreign_keys", "defer_foreign_keys", "foreign_key_check",
+            "integrity_check", "table_info", "user_version"].iter().any(|p| pragma_name.eq_ignore_ascii_case(p)),
+        _ => false,
+    };
+    if allowed { Authorization::Allow } else { Authorization::Deny }
+}
+
+fn migrate(db: &mut Connection, scripts: &BTreeMap<String, String>) -> Result<(), String> {
     let steps = plan(scripts)?;
+    db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .and_then(|_| db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false))
+        .and_then(|_| db.authorizer(Some(migration_policy)))
+        .map_err(|_| "Não foi possível isolar a montagem da base")?;
     for (path, sql) in steps {
         let toggles_keys = sql.to_ascii_uppercase().replace("DEFER_FOREIGN_KEYS", "").contains("FOREIGN_KEYS");
         let result = if toggles_keys {
@@ -571,6 +593,8 @@ fn migrate(db: &Connection, scripts: &BTreeMap<String, String>) -> Result<(), St
             return Err(format!("A montagem da base parou em {path}: {error}"));
         }
     }
+    db.authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
+        .map_err(|_| "Não foi possível finalizar a montagem da base")?;
     Ok(())
 }
 
@@ -890,6 +914,20 @@ mod tests {
         bytes: 0, sha256: "", migrations: "flyway/sql", version_query: "SELECT VERSAO FROM VERSAO ORDER BY ID DESC LIMIT 1",
         keywords: &["ncm", "imposto seletivo"], guide: "", examples: &[("Exemplo?", "SELECT 1")],
     };
+
+    #[test]
+    fn monta_migracoes_na_raiz_e_restringe_configuracao_da_conexao() {
+        let dir = temp("raiz");
+        let source = archive(&dir, &[("V1__items.sql", "CREATE TABLE produto(id INTEGER PRIMARY KEY); INSERT INTO produto VALUES (1)")]);
+        let mut base = ENTRY.base();
+        base.format = link::detect(&source, "").unwrap();
+        let db = dir.join("dados.db");
+        build(&base, &source, &db).unwrap();
+        assert!(schema(&db).unwrap().contains("produto"));
+        let source = archive(&dir, &[("V1__config.sql", "PRAGMA application_id = 42")]);
+        assert!(build(&base, &source, &db).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn monta_como_o_flyway_e_consulta_so_leitura() {
