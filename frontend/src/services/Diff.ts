@@ -9,8 +9,37 @@ export type Gap = { kind: 'gap'; rows: Row[] };
 
 const lines = (text: string) => { const out = text.replace(/\r\n/g, '\n').split('\n'); if (out.at(-1) === '') out.pop(); return out; };
 
-/** Operações mínimas (Myers): 'same', 'del' (só antes) e 'add' (só agora), na ordem do texto. */
-export function diffLines(a: string[], b: string[]): { op: 'same' | 'del' | 'add'; a?: number; b?: number }[] {
+type Step = { op: 'same' | 'del' | 'add'; a?: number; b?: number };
+
+/** Operações mínimas na ordem das duas versões. */
+export function diffLines(a: string[], b: string[]): Step[] {
+  let start = 0;
+  let endA = a.length, endB = b.length;
+  const out: Step[] = [];
+  while (start < endA && start < endB && a[start] === b[start]) {
+    out.push({ op: 'same', a: start, b: start });
+    start++;
+  }
+  while (start < endA && start < endB && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  if (start === endA || start === endB) {
+    for (let i = start; i < endA; i++) out.push({ op: 'del', a: i });
+    for (let i = start; i < endB; i++) out.push({ op: 'add', b: i });
+  } else {
+    for (const step of myers(a.slice(start, endA), b.slice(start, endB))) {
+      if (step.a !== undefined) step.a += start;
+      if (step.b !== undefined) step.b += start;
+      out.push(step);
+    }
+  }
+  for (let i = endA; i < a.length; i++) out.push({ op: 'same', a: i, b: endB + i - endA });
+  return out;
+}
+
+/** Calcula o caminho só no bloco que ainda pode ter alterações dos dois lados. */
+function myers(a: string[], b: string[]): Step[] {
   const n = a.length, m = b.length, max = n + m;
   const v: number[] = new Array(2 * max + 2).fill(0);
   const trace: number[][] = [];
@@ -26,7 +55,7 @@ export function diffLines(a: string[], b: string[]): { op: 'same' | 'del' | 'add
     }
   }
   // Volta pelo caminho, do fim para o começo.
-  const out: { op: 'same' | 'del' | 'add'; a?: number; b?: number }[] = [];
+  const out: Step[] = [];
   let x = n, y = m;
   for (let d = trace.length - 1; d >= 0; d--) {
     const vv = trace[d]; const k = x - y;

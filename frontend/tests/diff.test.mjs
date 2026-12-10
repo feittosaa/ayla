@@ -38,3 +38,12 @@ test('trecho que mudou numa linha alterada', () => {
   assert.deepEqual(changedSpan('Adam chega', 'Adam e Kael chegam'), { start: 5, beforeEnd: 10, afterEnd: 18 });
   assert.deepEqual(changedSpan('o Kael dorme', 'o Boreas dorme'), { start: 2, beforeEnd: 6, afterEnd: 8 });
 });
+
+test('inserção longa entre linhas iguais preserva o índice de cada lado', () => {
+  const middle = Array.from({ length: 5000 }, (_, i) => String(i));
+  const ops = diffLines(['início', 'fim'], ['início', ...middle, 'fim']);
+  assert.equal(ops.length, 5002);
+  assert.deepEqual(ops[0], { op: 'same', a: 0, b: 0 });
+  assert.deepEqual(ops[5000], { op: 'add', b: 5000 });
+  assert.deepEqual(ops[5001], { op: 'same', a: 1, b: 5001 });
+});
