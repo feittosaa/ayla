@@ -413,6 +413,15 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     if (handing) setHanding(false);
     if (bases.length) onBasesUsed?.();
     let receivedText = false;
+    // Os pedaços da resposta entram na tela uma vez por quadro, não um a um (cada atualização
+    // redesenha a conversa).
+    let pendingText = ''; let frame = 0;
+    const flushText = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      const text = pendingText; pendingText = '';
+      if (text) setMessages(prev => { const next = [...prev]; const last = next[next.length - 1]; next[next.length - 1] = { ...last, content: last.content + text }; return next; });
+    };
     try {
       await nativeTask<void>('chat', { request }, event => {
         if (event.type === 'origin') setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, origin: event.origin } : m));
@@ -431,12 +440,15 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
         if (event.type === 'status') setStatus(event.text || '');
         if (event.type === 'sources' && event.files?.length) setMessages(prev => { const next = [...prev]; const last = next[next.length - 1]; const known = last.sources || []; next[next.length - 1] = { ...last, sources: [...known, ...event.files!.filter(f => !known.some(k => k.id === f.id))] }; return next; });
         if (event.type === 'token' && event.text) { receivedText = true; setStatus(''); }
-        if (event.type === 'token' && event.text) setMessages(prev => { const next = [...prev]; const last = next[next.length - 1]; next[next.length - 1] = { ...last, content: last.content + event.text }; return next; });
+        if (event.type === 'token' && event.text) { pendingText += event.text; if (!frame) frame = requestAnimationFrame(flushText); }
+        else if (pendingText) flushText();
       });
+      flushText();
       setMessages(prev => prev.map((m, index) => index === prev.length - 1 ? { ...m, complete: true } : m));
       // Ids e versões vêm do núcleo (para editar e gerar de novo).
       await reload(current.id, true);
     } catch (e) {
+      flushText();
       setError(errorText(e));
       if (branch) {
         await reload(current.id);

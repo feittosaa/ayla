@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Parent } from 'unist';
@@ -59,7 +59,8 @@ type Props = {
 
 /** Links da web abrem no navegador do sistema (só http/https). Imagens remotas nunca são carregadas
  * (evita rastreamento), só o texto alternativo; imagens anexadas às notas vêm da pasta da nota. */
-export default function Markdown({ text, onNoteLink, onTag, media, onAttachment, onWebError, privateLinks, embed, missing }: Props) {
+/** Memoizado: na conversa, cada pedaço da resposta não reanalisa as outras mensagens. */
+export default memo(function Markdown({ text, onNoteLink, onTag, media, onAttachment, onWebError, privateLinks, embed, missing }: Props) {
   const source = onNoteLink ? wikiToMarkdown(text, embed) : text;
   const relative = (src: string) => !/^[a-z][a-z0-9+.-]*:/i.test(src) && !src.startsWith('//') && !src.startsWith('#');
   const components: Components = {
@@ -97,4 +98,4 @@ export default function Markdown({ text, onNoteLink, onTag, media, onAttachment,
     },
   };
   return <div className="markdown"><ReactMarkdown remarkPlugins={onNoteLink ? [remarkGfm, noteLineBreaks] : [remarkGfm]} components={components} skipHtml urlTransform={url => url.startsWith(WIKI) || url.startsWith(TAG) ? url : defaultUrlTransform(url)}>{source}</ReactMarkdown></div>;
-}
+});
