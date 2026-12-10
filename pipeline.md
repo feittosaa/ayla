@@ -20,7 +20,7 @@ Ayla é uma plataforma pessoal offline-first de dados, serviços e automações.
 
 | Área | Implementação atual |
 |---|---|
-| Desktop Linux | Tauri com núcleo Rust; tela inicial e configuração abrem sem Python, modelo ou credencial. Backend Python legado iniciado apenas se solicitado por IPC. |
+| Desktop Linux | Tauri com núcleo Rust; tela inicial e configuração abrem sem Python, modelo ou credencial. O backend Python legado foi removido em 10/12/2026 (sem uso pela interface). |
 | Núcleo | Configuração JSON versionada, hardware, política de envio, SQLite com migrations, tarefas e ciclo de vida dos modelos em Rust. |
 | Interface | Conversa como entrada e Configurações, com modelos/recursos em opções avançadas; importação local por seletor, instalação explícita dos runtimes, progresso, cancelamento e descarregamento. |
 | IA local | Seleção automática por tipo de pedido e orçamento; seleção manual disponível. Um worker ativo, carregado sob demanda e liberado por inatividade. |
@@ -812,7 +812,7 @@ Revisão de segurança, correção, desempenho e organização com as skills sec
 
 **Validação:** 406 testes Rust passam (os 2 ignorados de ambiente rodaram à parte: FFmpeg e backend legado com banco temporário), 21 Python, 80 do cliente, tipos, lint e build. No app de teste (release, perfil descartável, workspace 10): um comando de cada módulo novo pela IPC real e o conflito de nota de ponta a ponta. Release instalada e reaberta em segundo plano, como estava. Sem chamadas de rede, nuvem ou chaves.
 
-**Pendente de decisão do usuário:** remover o backend Python legado (a interface não chama mais `backend_connection`); passar as cores fixas (~270) e espaçamentos fora da escala para tokens (aponta a hallmark; muda pouco a aparência); auditoria de segurança completa da Cloudflare com ~113 subagentes (~2 h); dividir `chat()` (800 linhas) depois de um teste de integração com modelo simulado; versão das notas protegidas em milissegundos (exige migrar o índice cifrado).
+**Decisões aprovadas pelo usuário (10/12/2026), em andamento:** backend Python legado removido (feito); cores e espaçamentos em tokens; auditoria completa da Cloudflare com subagentes; dividir `chat()` depois de um teste de integração com modelo simulado; versão das notas protegidas em milissegundos.
 
 ### Depois
 
@@ -821,13 +821,12 @@ Athena e outros órgãos → Biblioteca e retrospectivas. Mercúrio permanece co
 ## 5. Comandos de desenvolvimento e verificação
 
 - Desktop Linux: na pasta `frontend`, `npm run tauri -- dev`. Para testar sem baixar modelos de novo: `AYLA_MODEL_CACHE=/var/tmp/ayla-benchmark AYLA_DATA_DIR=<pasta descartável>`. Requer Rust/Cargo (mínimo declarado 1.89 pelas dependências Linux; validado em 1.99.1) e WebKitGTK. A `.venv` é necessária para o backend Python legado; a tela inicial nativa não depende dela. Nenhuma IA precisa estar instalada. `AYLA_PYTHON` permite apontar outro interpretador.
-- Backend: da raiz, `PYTHONPATH=backend .venv/bin/python -m unittest discover -s backend/tests -v`.
 - Cliente/build: em `frontend`, `npm test`, `npm run build` e `npm run lint`.
 - Tipos: em `frontend`, `tsc --noEmit --strict --jsx react-jsx --module esnext --moduleResolution bundler --target es2022 --lib es2022,dom --allowImportingTsExtensions --skipLibCheck src/App.tsx src/components/Chat.tsx src/services/Api.ts` (compilador disponível neste ambiente).
-- Desktop: em `frontend/src-tauri`, `AYLA_SEM_BRAVE=1 cargo test --locked` (testes com rede, modelos reais, tela real ou backend legado ficam ignorados por padrão). Teste de processo do backend legado com banco descartável inexistente: `AYLA_DB_PATH=/tmp/ayla-lifecycle-test.db AYLA_LOCAL_ENABLED=false AYLA_CLOUD_ENABLED=false cargo test --locked -- --ignored backend_lifecycle_without_ai`.
-- Backup: `python backend/backup.py`. Restauração: fechar a Ayla, preservar o banco atual e copiar o backup para o caminho do banco. `AYLA_DB_PATH` substitui o banco legado. O banco nativo fica no diretório de dados do Tauri; `AYLA_DATA_DIR` permite um diretório descartável em desenvolvimento. Use o backup nativo na tela de ajustes para os novos dados.
+- Desktop: em `frontend/src-tauri`, `AYLA_SEM_BRAVE=1 cargo test --locked` (testes com rede, modelos reais ou tela real ficam ignorados por padrão).
+- Backup: pelo botão nativo na tela de ajustes. Restauração: fechar a Ayla, preservar o banco atual e copiar o backup para o caminho do banco. O banco fica no diretório de dados do Tauri; `AYLA_DATA_DIR` permite um diretório descartável em desenvolvimento.
 
-As variáveis documentadas em `backend/.env.example` são recursos de desenvolvimento, não a experiência de instalação do produto. O arquivo não é carregado automaticamente. Neste ambiente, o Cargo foi validado com cache temporário em `/tmp/ayla-p0-cargo`; isso não é requisito do projeto.
+Neste ambiente, o Cargo foi validado com cache temporário em `/tmp/ayla-p0-cargo`; isso não é requisito do projeto.
 
 ## Inteligência da Ayla (branch `feature/ayla-inteligencia`, prioridade máxima desde 02/12/2026)
 

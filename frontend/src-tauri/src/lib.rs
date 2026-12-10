@@ -2,96 +2,9 @@ mod core;
 mod desktop;
 mod seletor;
 use core::services::Core;
-use std::fs::File;
-use std::io::{self, Read};
-use std::net::TcpListener;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::io;
 use std::sync::Mutex;
 use tauri::Manager;
-
-#[derive(Default)]
-struct ManagedBackend(Mutex<Option<BackendState>>);
-
-struct BackendState {
-    child: Mutex<Option<Child>>,
-    url: String,
-    token: String,
-}
-
-impl BackendState {
-    fn start() -> io::Result<Self> {
-        // P0: desenvolvimento Linux. Distribuição será definida na próxima etapa.
-        if !cfg!(target_os = "linux") || !cfg!(debug_assertions) {
-            return Err(io::Error::other(
-                "Este P0 suporta desenvolvimento Linux; instaladores serão preparados depois.",
-            ));
-        }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| io::Error::other("Diretório do projeto não encontrado"))?;
-        let backend = root.join("backend");
-        let python = std::env::var_os("AYLA_PYTHON")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| root.join(".venv/bin/python"));
-        // Aleatoriedade do sistema operacional, sem dependência adicional.
-        let mut random = [0u8; 32];
-        File::open("/dev/urandom")?.read_exact(&mut random)?;
-        let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-        let child = Command::new(python)
-            .arg(backend.join("run.py"))
-            .current_dir(&backend)
-            .env("AYLA_TOKEN", &token)
-            .env("AYLA_PORT", port.to_string())
-            .stdin(Stdio::null())
-            .spawn()?;
-        Ok(Self {
-            child: Mutex::new(Some(child)),
-            url: format!("http://127.0.0.1:{port}"),
-            token,
-        })
-    }
-
-    fn stop(&self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-}
-
-impl Drop for BackendState {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-#[tauri::command]
-fn backend_connection(
-    state: tauri::State<'_, ManagedBackend>,
-) -> Result<serde_json::Value, String> {
-    let mut backend = state.0.lock().map_err(|_| "Falha ao acessar a Ayla")?;
-    if backend.is_none() {
-        *backend = Some(
-            BackendState::start().map_err(|_| "Não foi possível iniciar o serviço de conversa")?,
-        );
-    }
-    let state = backend.as_ref().unwrap();
-    let mut guard = state.child.lock().map_err(|_| "Falha ao acessar a Ayla")?;
-    let child = guard.as_mut().ok_or("Ayla encerrada")?;
-    if child
-        .try_wait()
-        .map_err(|_| "Falha ao consultar a Ayla")?
-        .is_some()
-    {
-        return Err("O serviço da Ayla não iniciou".into());
-    }
-    Ok(serde_json::json!({ "url": state.url, "token": state.token }))
-}
 
 /// O WebKitGTK nega mídia por padrão. Libera só áudio (microfone), pedido pela
 /// própria interface da Ayla após clique; câmera e outras permissões seguem negadas.
@@ -298,7 +211,6 @@ pub fn run() {
             app.manage(core::organs::Organ::moneta(&directory));
             app.manage(core);
             app.manage(core::pad::Pad::default());
-            app.manage(ManagedBackend::default());
             app.manage(Mutex::new(desktop::View::default()));
             desktop::launch(app.handle(), initial).map_err(io::Error::other)?;
             // No login (segundo plano) nenhuma janela aparece, nem a Athena anotada no fim da sessão.
@@ -336,7 +248,6 @@ pub fn run() {
             core::services::image_save,
             core::services::galeria::iris_open_external,
             core::services::galeria::iris_external_list,
-            backend_connection,
             core::services::desktop_snapshot,
             core::services::save_preferences,
             core::services::cloud_key,
@@ -616,89 +527,9 @@ pub fn run() {
                     // No reinício, espera a Moneta gravar e sair antes de a nova Ayla subi-la de novo.
                     organ.stop(desktop::restart_requested());
                 }
-                if let Some(state) = app.try_state::<ManagedBackend>() {
-                    if let Ok(mut backend) = state.0.lock() {
-                        if let Some(backend) = backend.take() {
-                            backend.stop();
-                        }
-                    }
-                }
             }
         });
     drop(instance);
     desktop::relaunch_if_requested();
     std::process::exit(exit_code);
-}
-
-// O backend Python legado só sobe em build de desenvolvimento (ver `BackendState::start`): em
-// `--release` ele recusa de propósito, então estes testes só valem sem otimização.
-#[cfg(all(test, debug_assertions))]
-mod tests {
-    use super::*;
-    use std::io::Write;
-    use std::net::TcpStream;
-    use std::time::{Duration, Instant};
-
-    fn health(state: &BackendState, authenticated: bool) -> io::Result<String> {
-        let address = state.url.trim_start_matches("http://");
-        let mut socket = TcpStream::connect(address)?;
-        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
-        let header = if authenticated {
-            format!("X-Ayla-Token: {}\r\n", state.token)
-        } else {
-            String::new()
-        };
-        write!(
-            socket,
-            "GET /health HTTP/1.1\r\nHost: localhost\r\n{header}Connection: close\r\n\r\n"
-        )?;
-        let mut response = String::new();
-        socket.read_to_string(&mut response)?;
-        Ok(response)
-    }
-
-    #[test]
-    #[ignore = "precisa do .venv do backend legado e de AYLA_DB_PATH, AYLA_LOCAL_ENABLED=false e AYLA_CLOUD_ENABLED=false"]
-    fn backend_lifecycle_without_ai() {
-        // A execução deste teste deve usar banco temporário e IA desligada.
-        let database =
-            std::env::var("AYLA_DB_PATH").expect("Defina AYLA_DB_PATH temporário para o teste");
-        assert!(
-            !Path::new(&database).exists(),
-            "O teste exige um banco novo e descartável"
-        );
-        assert_eq!(std::env::var("AYLA_LOCAL_ENABLED").as_deref(), Ok("false"));
-        assert_eq!(std::env::var("AYLA_CLOUD_ENABLED").as_deref(), Ok("false"));
-        let start = Instant::now();
-        let state = BackendState::start().expect("Iniciar backend Python");
-        let mut ready = false;
-        while start.elapsed() < Duration::from_secs(10) {
-            if let Ok(response) = health(&state, true) {
-                if response.starts_with("HTTP/1.1 200") && response.contains("\"status\":\"ok\"") {
-                    assert!(response.contains("\"ai_configured\":false"));
-                    ready = true;
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(
-            ready,
-            "Backend precisa ficar pronto sem modelos ou rede externa"
-        );
-        println!(
-            "Backend pronto sem IA em {} ms",
-            start.elapsed().as_millis()
-        );
-        let unauthorized = health(&state, false).expect("Consultar sem token");
-        assert!(unauthorized.starts_with("HTTP/1.1 401"));
-        assert!(!unauthorized.contains(&state.token));
-        assert!(
-            !Path::new(&database).exists(),
-            "Inicialização e health não devem criar banco"
-        );
-        state.stop();
-        assert!(state.child.lock().unwrap().is_none());
-        assert!(TcpStream::connect(state.url.trim_start_matches("http://")).is_err());
-    }
 }
