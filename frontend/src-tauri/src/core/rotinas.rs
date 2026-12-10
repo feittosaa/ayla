@@ -476,9 +476,14 @@ pub fn ler_pedido(raw: &str, id: String) -> Option<Rotina> {
     if let Some(items) = v["condicoes"]["itens"].as_array_mut() {
         for it in items.iter_mut() { if let Some(o) = it.as_object_mut() { o.retain(|_, val| !val.is_null()); } }
     }
+    // O modelo propõe a definição. Permissões e histórico são preenchidos só pela Ayla.
+    v.as_object_mut()?.retain(|k, _| matches!(k.as_str(), "nome" | "gatilho" | "condicoes" | "acoes"));
     v["id"] = json!(id);
-    v["ativa"] = json!(false);
-    serde_json::from_value::<Rotina>(v).ok().filter(|r| !r.acoes.is_empty())
+    let mut rotina: Rotina = serde_json::from_value(v).ok()?;
+    for acao in &mut rotina.acoes {
+        if let Acao::Comando { aprovado, .. } = acao { aprovado.clear(); }
+    }
+    (!rotina.acoes.is_empty()).then_some(rotina)
 }
 
 /// Frase curta que descreve a rotina ("A cada 60 min · se o preço cair · notificação").
@@ -617,6 +622,18 @@ mod tests {
         assert_eq!(fs::metadata(arquivo(&config)).unwrap().modified().unwrap(), antes, "só o estado mudou: a definição não é regravada");
         assert_eq!(carregar(&config, &local)[0].ultima, Some(999));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn proposta_de_rotina_nao_concede_permissoes_nem_inventa_historico() {
+        let proposta = json!({"nome":"Teste","id":"remoto","gatilho":{"tipo":"ao_entrar"},
+            "ativa":true,"nuvem":true,"ultima":123,"ultimo_preco":10,"ultimo_disparo":456,
+            "acoes":[{"tipo":"comando","comando":"pwd","aprovado":"pwd"}]});
+        let r = ler_pedido(&proposta.to_string(), "local".into()).unwrap();
+        assert_eq!(r.id, "local");
+        assert!(!r.ativa && !r.nuvem);
+        assert_eq!((r.ultima, r.ultimo_preco, r.ultimo_disparo), (None, None, None));
+        assert!(matches!(r.acoes.as_slice(), [Acao::Comando { comando, aprovado }] if comando == "pwd" && aprovado.is_empty()));
     }
 
     #[test]
