@@ -131,10 +131,11 @@ pub fn open_url(url: &str) -> Result<(), String> {
     let mut command = std::process::Command::new("xdg-open");
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("open");
+    // Sem `cmd /C start`: o cmd interpreta `&`, `|` e `^` da URL como comandos.
     #[cfg(target_os = "windows")]
     let mut command = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", ""]);
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
         c
     };
     command.arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
