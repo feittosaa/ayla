@@ -20,6 +20,21 @@ A revisão foi feita na branch `feature/auditoria-codigo`, criada de `developmen
 
 - Uma política de conteúdo experimental em WebKitGTK passou com Mermaid, PDF.js e os dois layouts de EPUB, servidos por HTTP local. Em uma release experimental do Tauri, o IPC gravou o resultado numa nota descartável, Athena e Iris devolveram trechos válidos de PDF, Mermaid e PDF.js renderizaram e a Biblioteca abriu os dois EPUBs. A navegação por seta no EPUB fluido expirou no ensaio nativo. O iframe local de tema da Moneta emitiu o evento de carga. A navegação, o conteúdo incorporado da Moneta e as imagens HTTPS ainda precisam de verificação antes de adotar a política.
 
+## Cobertura da revisão defensiva
+
+O relatório consolidado da Cloudflare registrou 52 de 52 unidades revisadas no commit de referência `f827f4c`. Ele reuniu 62 achados iniciais dos revisores, classificados como 2 críticos, 9 altos, 11 médios e 40 baixos. As 7 solicitações de segunda verificação ficaram sem resposta e a etapa entre unidades não produziu relatório. As classificações abaixo são as do relatório inicial. A situação foi conferida na branch atual pelo código e pelas verificações já registradas.
+
+| Achados críticos ou altos | Situação na branch |
+| --- | --- |
+| Isolamento dos capítulos EPUB e limpeza de SVG (3) | Os scripts ficaram desativados nos dois iframes. A política passou a cobrir os textos de capítulo e a limpeza de SVG remove recursos ativos. |
+| Gravação temporária da Athena (1) | O salvamento usa um temporário exclusivo antes de substituir o destino. |
+| Montagem de migrações SQLite externas (1) | A conexão usa uma política de autorização própria durante as migrações. |
+| Abrir links no Windows (1) | A chamada deixou de passar pelo interpretador de comandos. O Windows ainda precisa de verificação nativa. |
+| Opções e operandos de utilitários do Hand (2) | As opções revisadas têm uma lista de permissões. Combinações ambíguas exigem confirmação. |
+| Aprovação de comando em rotinas propostas pelo modelo (1) | As propostas automáticas aceitam ações de notificação e mensagem. |
+| Confirmação de ações do agente de tela do Hand (1) | O modelo ainda participa da classificação que determina se a ação exige confirmação. |
+| Política da janela principal do Tauri (1) | A configuração de produção continua aberta. Há resultados parciais no experimento descrito acima. |
+
 ## Pendências
 
 - Decidir o fluxo de confirmação ao editar ou gerar outra resposta na nuvem manual. Também está em aberto a portabilidade da aprovação de comandos de rotinas entre computadores.
