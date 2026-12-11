@@ -580,7 +580,49 @@ const BLOCO: [&str; 24] = ["p", "div", "section", "article", "main", "li", "ul",
 
 /// Lê o HTML: percorre a árvore juntando o texto em blocos (cada elemento de bloco fecha um),
 /// fora de menus, rodapés, formulários e scripts. Títulos de seção ganham `## `.
+/// Aninhamento máximo antes de analisar: o parser de HTML é quadrático na profundidade (100 mil
+/// níveis levam ~14 s de CPU em release; o limite de 3 MB permite ~270 mil). Páginas reais ficam
+/// abaixo de 100.
+const MAX_ANINHAMENTO: usize = 1000;
+
+/// O HTML até onde o aninhamento aproximado passa de `MAX_ANINHAMENTO` (contagem linear das tags;
+/// vazias, as que se fecham sozinhas, comentários, scripts e estilos não contam).
+fn cortar_aninhamento(html: &str) -> &str {
+    const SEM_FECHO: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+        "p", "li", "dt", "dd", "option", "optgroup", "tr", "td", "th", "thead", "tbody", "tfoot", "rb", "rt", "rp", "colgroup", "caption", "!doctype"];
+    let bytes = html.as_bytes();
+    let (mut i, mut nivel) = (0usize, 0usize);
+    while let Some(at) = html[i..].find('<').map(|a| i + a) {
+        i = at + 1;
+        if html[at..].starts_with("<!--") { i = html[at..].find("-->").map_or(html.len(), |e| at + e + 3); continue; }
+        let fecha = bytes.get(i) == Some(&b'/');
+        let inicio = if fecha { i + 1 } else { i };
+        let fim = html[inicio..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '!')).map_or(html.len(), |e| inicio + e);
+        let nome = html[inicio..fim].to_ascii_lowercase();
+        if nome.is_empty() || SEM_FECHO.contains(&nome.as_str()) { continue; }
+        let fim_tag = html[fim..].find('>').map_or(html.len(), |e| fim + e);
+        if fecha { nivel = nivel.saturating_sub(1); continue; }
+        if html[..fim_tag].ends_with('/') { continue; }
+        if matches!(nome.as_str(), "script" | "style" | "textarea" | "title") {
+            // Fecho do bloco sem copiar o resto da página (`</script`, maiúsculas ou não).
+            let mut k = fim_tag;
+            i = loop {
+                match html[k..].find("</") {
+                    Some(e) if bytes.get(k + e + 2..k + e + 2 + nome.len()).is_some_and(|b| b.eq_ignore_ascii_case(nome.as_bytes())) => break k + e,
+                    Some(e) => k += e + 2,
+                    None => break html.len(),
+                }
+            };
+            continue;
+        }
+        nivel += 1;
+        if nivel > MAX_ANINHAMENTO { return &html[..at]; }
+    }
+    html
+}
+
 pub fn extrair(html: &str, url: &str) -> Pagina {
+    let html = cortar_aninhamento(html);
     let doc = scraper::Html::parse_document(html);
     let sel = |s: &str| scraper::Selector::parse(s).unwrap();
     let titulo = doc.select(&sel("meta[property='og:title']")).next().and_then(|m| m.value().attr("content")).map(espacos)
@@ -590,7 +632,7 @@ pub fn extrair(html: &str, url: &str) -> Pagina {
     let mut atual = String::new();
     let mut vistos = HashSet::new();
     let raiz = doc.select(&sel("body")).next();
-    if let Some(body) = raiz { andar(body, false, &mut atual, &mut blocos, &mut vistos); }
+    if let Some(body) = raiz { andar(body, false, 0, &mut atual, &mut blocos, &mut vistos); }
     fechar(&mut atual, &mut blocos, &mut vistos, false);
     let base = reqwest::Url::parse(url).ok();
     let mut links = Vec::new();
@@ -607,7 +649,12 @@ pub fn extrair(html: &str, url: &str) -> Pagina {
     Pagina { url: url.to_string(), titulo: entidades(&titulo), descricao: entidades(&descricao), blocos, links, bytes: html.len(), pelo_buscador: None }
 }
 
-fn andar(el: scraper::ElementRef<'_>, em_artigo: bool, atual: &mut String, blocos: &mut Vec<String>, vistos: &mut HashSet<String>) {
+/// Profundidade máxima lida: uma página com milhares de elementos aninhados estouraria a pilha
+/// e derrubaria a Ayla; texto real não fica tão fundo.
+const MAX_PROFUNDIDADE: usize = 256;
+
+fn andar(el: scraper::ElementRef<'_>, em_artigo: bool, profundidade: usize, atual: &mut String, blocos: &mut Vec<String>, vistos: &mut HashSet<String>) {
+    if profundidade > MAX_PROFUNDIDADE { return; }
     let e = el.value();
     let nome = e.name();
     if PULAR.contains(&nome) || (nome == "header" && !em_artigo) { return; }
@@ -621,7 +668,7 @@ fn andar(el: scraper::ElementRef<'_>, em_artigo: bool, atual: &mut String, bloco
     if bloco { fechar(atual, blocos, vistos, false); }
     for filho in el.children() {
         if let Some(t) = filho.value().as_text() { atual.push_str(t); }
-        else if let Some(f) = scraper::ElementRef::wrap(filho) { andar(f, em_artigo, atual, blocos, vistos); }
+        else if let Some(f) = scraper::ElementRef::wrap(filho) { andar(f, em_artigo, profundidade + 1, atual, blocos, vistos); }
     }
     if bloco { fechar(atual, blocos, vistos, titulo); } else if matches!(nome, "span" | "a" | "strong" | "em" | "b" | "i" | "code") { atual.push(' '); }
 }
@@ -922,6 +969,22 @@ impl Relogio { pub fn ms(&self) -> u64 { self.inicio.elapsed().as_millis() as u6
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pagina_muito_aninhada_nao_derruba_o_processo() {
+        // Antes, cada nível era uma chamada recursiva: 30 mil `<div>` estouravam a pilha.
+        let html = format!("<html><body><p>Topo do artigo com texto suficiente para virar bloco.</p>{}fundo{}</body></html>", "<div>".repeat(30_000), "</div>".repeat(30_000));
+        let pagina = std::thread::Builder::new().stack_size(2 << 20).spawn(move || extrair(&html, "https://exemplo.com/a")).unwrap().join().unwrap();
+        assert!(pagina.blocos.iter().any(|b| b.contains("Topo do artigo")));
+        // O pré-passo corta o aninhamento absurdo antes do parser (quadrático na profundidade).
+        let fundo = format!("<body><p>a</p>{}x", "<div>".repeat(5_000));
+        assert!(cortar_aninhamento(&fundo).len() < fundo.len());
+        let normal = "<!doctype html><html><head><script>if (a<b) x()</script><style>p{}</style></head><body><ul><li>1<li>2</ul><p>um<p>dois<br><img src=a.png><div><span>x</span></div></body></html>";
+        assert_eq!(cortar_aninhamento(normal), normal, "página comum fica inteira");
+        let t = std::time::Instant::now();
+        let _ = extrair(&format!("<body>{}fundo</body>", "<div>".repeat(200_000)), "https://exemplo.com/b");
+        assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
+    }
+
     use super::*;
 
     #[test]
