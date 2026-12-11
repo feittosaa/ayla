@@ -154,10 +154,16 @@ pub async fn bases_validate(state: tauri::State<'_, Core>, url: String) -> Resul
     built
 }
 
+/// Id de uma base em validação: vira nome de arquivo em `pending/`, então só letras, números e `-`.
+fn valid_pending_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 /// Aprova a base validada: entra no catálogo como curada pela pessoa e fica instalada.
 #[tauri::command]
 pub fn bases_approve(state: tauri::State<'_, Core>, id: String) -> Result<(), String> {
     use crate::core::bases;
+    if !valid_pending_id(&id) { return Err("Base inválida".into()); }
     let pending = pending_dir(&state.root);
     let saved: Value = fs::read(pending.join(format!("{id}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or("Valide o link de novo")?;
     let base: bases::Base = serde_json::from_value(saved["base"].clone()).map_err(|_| "Validação inválida")?;
@@ -174,7 +180,7 @@ pub fn bases_approve(state: tauri::State<'_, Core>, id: String) -> Result<(), St
 /// Descarta uma validação não aprovada.
 #[tauri::command]
 pub fn bases_discard(state: tauri::State<'_, Core>, id: String) -> Result<(), String> {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return Err("Base inválida".into()); }
+    if !valid_pending_id(&id) { return Err("Base inválida".into()); }
     let pending = pending_dir(&state.root);
     for ext in ["db", "json", "tar.gz"] { let _ = fs::remove_file(pending.join(format!("{id}.{ext}"))); }
     Ok(())
