@@ -17,7 +17,7 @@ A revisão foi feita na branch `feature/auditoria-codigo`, criada de `developmen
 - A release Linux compilou. A inicialização, o encerramento e a integridade do SQLite passaram em perfil descartável. O executável local foi substituído e comparado byte a byte com a compilação.
 - No WebKitGTK sobre um monitor Wayland virtual, os dois layouts abriram, permitiram seleção de texto e passaram pela troca de capítulos com eventos de teclado e roda no contêiner e por navegação direta. O teste conferiu que os iframes estavam com scripts desativados. A falha anterior ocorreu porque o ambiente Broadway entregou ao paginador uma área de exibição de tamanho zero.
 
-- Uma política de conteúdo experimental em WebKitGTK passou com Mermaid, PDF.js e os dois layouts de EPUB, servidos por HTTP local. A adoção na janela principal ainda depende de testes no Tauri com a ponte IPC, os protocolos internos e as imagens HTTPS da interface.
+- Uma política de conteúdo experimental em WebKitGTK passou com Mermaid, PDF.js e os dois layouts de EPUB, servidos por HTTP local. Em uma release experimental do Tauri, o IPC gravou o resultado numa nota descartável, Athena e Iris devolveram trechos válidos de PDF, Mermaid e PDF.js renderizaram e a Biblioteca abriu os dois EPUBs. A navegação por seta no EPUB fluido expirou no ensaio nativo. O iframe local de tema da Moneta emitiu o evento de carga. A navegação, o conteúdo incorporado da Moneta e as imagens HTTPS ainda precisam de verificação antes de adotar a política.
 
 ## Pendências
 
