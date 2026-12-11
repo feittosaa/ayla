@@ -261,18 +261,26 @@ pub fn block(notes: &[Note]) -> String {
     out
 }
 
-/// Releitura no envio: as notas aceitas no cartão continuam na Athena e sem dado sensível.
-pub fn confirmed(state: &Core, prefs: &Preferences, paths: &[String], project: Option<&str>) -> Result<Vec<Note>, String> {
+/// Antes do envio, confere novamente a versão atual de cada nota neste computador.
+pub async fn confirmed(
+    state: &Core,
+    prefs: &Preferences,
+    paths: &[String],
+    project: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<Vec<Note>, String> {
     if paths.len() > MAX_NOTES {
         return Err("Envie até duas notas por pedido".into());
     }
-    paths.iter().map(|path| {
+    let mut notes = Vec::with_capacity(paths.len());
+    for path in paths {
         let note = read(state, prefs, path, project)?;
-        if let Some(reason) = policy::certain_reason(&note.text) {
-            return Err(format!("A nota \"{}\" mudou e agora tem {reason}. Ela fica neste computador.", note.title));
+        if let Some(reason) = sensitive(state, prefs, &note, cancel).await {
+            return Err(format!("A nota \"{}\" fica neste computador: {reason}.", note.title));
         }
-        Ok(note)
-    }).collect()
+        notes.push(note);
+    }
+    Ok(notes)
 }
 
 #[cfg(test)]

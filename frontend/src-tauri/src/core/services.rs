@@ -2527,7 +2527,7 @@ pub async fn chat<R: tauri::Runtime>(
             // Notas que a pessoa aceitou enviar: relidas e conferidas de novo agora.
             if !request.notes.is_empty(){
                 let project=state.store.lock().map_err(|_|"Dados ocupados")?.conversation_project(&request.conversation).map_err(|_|"Conversa não encontrada")?;
-                let notes=super::note_offer::confirmed(&state,&prefs,&request.notes,project.as_deref())?;
+                let notes=super::note_offer::confirmed(&state,&prefs,&request.notes,project.as_deref(),&token).await?;
                 based_on=request.notes.first().cloned();
                 if writing_note{if let Some((_,next))=super::note_offer::series_note(&state,&prefs,&request.message,project.as_deref(),&request.notes,&skip){outgoing_message.push_str(&format!("\n\nTítulo da nova nota: {next}."));}}
                 outgoing_message.push_str(&super::note_offer::block(&notes));
@@ -3617,8 +3617,8 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn notas_para_a_nuvem_so_saem_de_raizes_visiveis_e_conferidas() {
+    #[tokio::test]
+    async fn notas_para_a_nuvem_so_saem_de_raizes_visiveis_e_conferidas() {
         use super::super::note_offer::{confirmed, read, MAX_CHARS};
         let root = std::env::temp_dir().join(format!("ayla-notas-nuvem-{}", store::id()));
         let core = Core::open(root.clone()).unwrap();
@@ -3642,9 +3642,10 @@ mod tests {
         assert!(read(&core, &prefs, &do_projeto, Some(&project.id)).is_ok());
         assert!(read(&core, &prefs, &vault.join("../solta/Gancho.md").to_string_lossy(), None).is_err());
 
-        assert_eq!(confirmed(&core, &prefs, std::slice::from_ref(&gancho), None).unwrap().len(), 1);
-        assert!(confirmed(&core, &prefs, &[sensivel], None).unwrap_err().contains("número longo"));
-        assert!(confirmed(&core, &prefs, &[gancho.clone(), gancho.clone(), gancho], None).is_err(), "no máximo duas");
+        let cancel = CancellationToken::new();
+        assert!(confirmed(&core, &prefs, std::slice::from_ref(&gancho), None, &cancel).await.unwrap_err().contains("não há modelo local"));
+        assert!(confirmed(&core, &prefs, &[sensivel], None, &cancel).await.unwrap_err().contains("número longo"));
+        assert!(confirmed(&core, &prefs, &[gancho.clone(), gancho.clone(), gancho], None, &cancel).await.unwrap_err().contains("até duas"));
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }
