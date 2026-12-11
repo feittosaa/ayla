@@ -827,6 +827,8 @@ Revisão de segurança, correção, desempenho e organização com as skills sec
 
 - **CSP da janela principal:** uma política experimental em WebKitGTK com monitor Wayland virtual passou com um diagrama Mermaid, um PDF sintético renderizado e os dois layouts de EPUB. O ensaio serviu arquivos em HTTP local. Na release experimental do Tauri, o IPC gravou o resultado numa nota descartável, `athena-file` e `iris-file` devolveram trechos válidos de PDF, PDF.js e Mermaid renderizaram e `biblioteca-file` abriu os dois EPUBs. A navegação do layout fluido por seta expirou no ensaio nativo. O iframe do tema da Moneta emitiu o evento de carga, com o contêiner desligado. A política de produção segue pendente de validação da navegação, do conteúdo incorporado da Moneta e das imagens HTTPS.
 
+- **Criação e importação na Athena:** o nome livre é reservado ao publicar a cópia. Se duas operações escolhem o mesmo nome, uma tenta o próximo sufixo, preservando os dois conteúdos. Em volumes sem hard links, a cópia usa criação exclusiva do destino. Os 19 testes da Athena passaram, incluindo criação e importação simultâneas. A suíte Rust ficou com 419 aprovados e 46 ignorados. A nova release foi instalada depois de passar pela inicialização, pelo encerramento e pela verificação do SQLite em perfil descartável.
+
 ### Depois
 
 Athena e outros órgãos → Biblioteca e retrospectivas. Mercúrio permanece como proposta de comparação de preços. Evolução de voz e multimodalidade será guiada pelos casos de uso e medições do P1. Instalação Linux por terminal entrou na rodada desktop acima. O port Windows e seu instalador .exe terão escopo próprio.
