@@ -15,12 +15,12 @@ A revisão foi feita na branch `feature/auditoria-codigo`, criada de `developmen
 - Rust passou com 418 testes aprovados e 46 ignorados na suíte padrão. Um dos testes ignorados, de edição de vídeo com FFmpeg, passou separadamente.
 - O cliente passou com 80 testes, checagem de tipos, lint e build.
 - A release Linux compilou. A inicialização, o encerramento e a integridade do SQLite passaram em perfil descartável. O executável local foi substituído e comparado byte a byte com a compilação.
-- No WebKitGTK isolado, o layout fixo abriu, permitiu seleção de texto e respondeu à navegação no contêiner. O layout fluido abriu e permitiu seleção, mas a troca de capítulo expirou tanto com a configuração atual quanto com a anterior. A validação dessa navegação continua em aberto.
+- No WebKitGTK sobre um monitor Wayland virtual, os dois layouts abriram, permitiram seleção de texto e passaram pela troca de capítulos com eventos de teclado e roda no contêiner e por navegação direta. O teste conferiu que os iframes estavam com scripts desativados. A falha anterior ocorreu porque o ambiente Broadway entregou ao paginador uma área de exibição de tamanho zero.
 
 ## Pendências
 
 - Decidir o fluxo de confirmação ao editar ou gerar outra resposta na nuvem manual. Também está em aberto a portabilidade da aprovação de comandos de rotinas entre computadores.
 - Validar a compatibilidade de uma política de conteúdo na janela principal, incluindo Mermaid, PDF.js e EPUB. Revisar a troca de chaves de pastas protegidas, a identificação de serviços locais e os casos ambíguos do classificador de privacidade.
-- Conferir a navegação de EPUB fluido no desktop. Os testes desta rodada usaram arquivos e perfis sintéticos, sem provedores reais ou contas conectadas.
+- Os testes desta rodada usaram arquivos e perfis sintéticos, sem provedores reais ou contas conectadas.
 
 Os commits da branch e a seção **Auditoria do código** de `pipeline.md` registram a relação entre as mudanças e suas verificações.
