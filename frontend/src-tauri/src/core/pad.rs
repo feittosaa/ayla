@@ -117,18 +117,25 @@ impl Pad {
         allowed.contains(&path).then_some(path).ok_or_else(|| "Abra o arquivo pela Athena antes de editá-lo".into())
     }
     /// Arquivos citados numa sessão guardada pela própria Ayla voltam a ser editáveis.
-    pub fn allow_session(&self, session: &Value) {
-        for tab in session["tabs"].as_array().into_iter().flatten() {
-            if let Some(path) = tab["path"].as_str().filter(|p| Path::new(p).is_absolute()) {
-                self.allow(Path::new(path));
-            }
-        }
-        for path in session["recent"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
-            if Path::new(path).is_absolute() {
-                self.allow(Path::new(path));
-            }
+    fn allow_session(&self, session: &Value) {
+        if let Ok(mut allowed) = self.allowed.lock() {
+            allowed.extend(session_paths(session).filter(|p| p.is_absolute()).map(Path::to_path_buf));
         }
     }
+
+    fn validate_session(&self, session: &Value) -> Result<(), String> {
+        let allowed = self.allowed.lock().map_err(|_| "Editor ocupado")?;
+        if session_paths(session).any(|path| !path.is_absolute() || !allowed.contains(path)) {
+            return Err("A sessão contém um arquivo que ainda não foi aberto pela Athena".into());
+        }
+        Ok(())
+    }
+}
+
+fn session_paths(session: &Value) -> impl Iterator<Item = &Path> {
+    let tabs = session["tabs"].as_array().into_iter().flatten().filter_map(|tab| tab["path"].as_str());
+    let recent = session["recent"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    tabs.chain(recent).map(Path::new)
 }
 
 pub fn session_path(root: &Path) -> PathBuf {
@@ -167,6 +174,22 @@ mod tests {
         fs::write(dir.join("bom.md"), "\u{feff}# título\n").unwrap();
         assert_eq!(read(&dir.join("bom.md")).unwrap().text, "# título\n");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_a_session_cannot_authorize_paths() {
+        let pad = Pad::default();
+        let chosen = "/tmp/nota.txt";
+        pad.allow(Path::new(chosen));
+        let session = serde_json::json!({"tabs":[{"path":chosen},{"path":null,"draft":"x"}],"recent":[chosen]});
+        assert!(pad.validate_session(&session).is_ok());
+        for altered in [
+            serde_json::json!({"tabs":[{"path":"/tmp/outro.txt"}]}),
+            serde_json::json!({"tabs":[],"recent":["/tmp/outro.txt"]}),
+        ] {
+            assert!(pad.validate_session(&altered).is_err());
+            assert!(pad.check("/tmp/outro.txt").is_err());
+        }
     }
 
     #[test]
@@ -250,7 +273,8 @@ pub async fn pad_session_load(core: tauri::State<'_, Core>, pad: tauri::State<'_
 
 /// Guarda abas, rascunhos não salvos, recentes e preferências do editor (como o Text Editor).
 #[tauri::command]
-pub async fn pad_session_save(core: tauri::State<'_, Core>, session: Value) -> Result<(), String> {
+pub async fn pad_session_save(core: tauri::State<'_, Core>, pad: tauri::State<'_, Pad>, session: Value) -> Result<(), String> {
+    pad.validate_session(&session)?;
     let bytes = serde_json::to_vec(&session).map_err(|_| "Sessão inválida")?;
     if bytes.len() > MAX_SESSION { return Err("Rascunhos grandes demais para guardar".into()); }
     let path = session_path(&core.root);
