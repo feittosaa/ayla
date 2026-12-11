@@ -57,6 +57,29 @@ pub fn remember_windows(app: &tauri::AppHandle) {
     }
 }
 
+/// Navegação dentro das janelas só no próprio app e nos protocolos da Ayla. Um link de fora (num
+/// PDF, numa nota, numa página do Odin) abriria o site na própria janela, com acesso à ponte do
+/// núcleo; ele vai para o navegador.
+fn navigation_allowed(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" | "blob" | "data" | "about" | "athena-file" | "iris-file" | "biblioteca-file" => true,
+        scheme if scheme == core::organs::SCHEME => true,
+        "http" | "https" => url.host_str() == Some("tauri.localhost")
+            || (cfg!(debug_assertions) && matches!(url.host_str(), Some("localhost" | "127.0.0.1")) && url.port() == Some(5173)),
+        _ => false,
+    }
+}
+
+fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navegacao")
+        .on_navigation(|_, url| {
+            if navigation_allowed(url) { return true; }
+            if matches!(url.scheme(), "http" | "https") { let _ = core::cloud::open_url(url.as_str()); }
+            false
+        })
+        .build()
+}
+
 pub fn run() {
     if let Some(code) = install_organ_cli() {
         std::process::exit(code);
@@ -68,6 +91,7 @@ pub fn run() {
         Err(error) => { eprintln!("Falha ao registrar a Ayla na sessão: {error}"); return; }
     };
     let exit_code = tauri::Builder::default()
+        .plugin(navigation_guard())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         // Camada de compatibilidade da Moneta: a página dela aparece dentro da Ayla e cada pedido
@@ -306,5 +330,19 @@ mod ipc_tests {
         assert!(invoke(core::organs::SEPARATE_WINDOW).is_err());
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    #[test]
+    fn janelas_so_navegam_dentro_do_app() {
+        let ok = |u: &str| super::navigation_allowed(&u.parse().unwrap());
+        for dentro in ["tauri://localhost/index.html", "http://tauri.localhost/", "moneta://localhost/painel", "athena-file://localhost/a/b.png", "blob:tauri://localhost/x", "about:blank"] {
+            assert!(ok(dentro), "{dentro}");
+        }
+        for fora in ["https://exemplo.com/", "http://tauri.localhost.exemplo.com/", "file:///etc/passwd", "javascript:alert(1)", "http://localhost:8080/"] {
+            assert!(!ok(fora), "{fora}");
+        }
     }
 }
