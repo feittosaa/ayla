@@ -86,6 +86,8 @@ pub async fn buscar(client: &reqwest::Client, site: Site, img: &Preparada) -> Re
     r.nome = site.nome().into();
     r.ms = inicio.elapsed().as_millis() as u64;
     r.itens.retain(|i| endereco_publico(&i.url));
+    // Miniaturas também só da internet pública (a página as carrega direto).
+    for i in &mut r.itens { if i.miniatura.as_deref().is_some_and(|m| !endereco_publico(m)) { i.miniatura = None; } }
     for i in &mut r.itens { i.url = super::odin::sem_rastreio(&i.url); }
     // Sem resultados: Yandex, Lens e Bing ainda mostram o resultado no navegador; nos
     // especialistas (SauceNAO, IQDB, trace.moe), é porque não há nada parecido.
@@ -93,6 +95,12 @@ pub async fn buscar(client: &reqwest::Client, site: Site, img: &Preparada) -> Re
         if matches!(site, Site::Yandex | Site::Lens | Site::Bing) && r.abrir.is_some() { r.estado = "abrir".into(); } else { r.estado = "vazio".into(); r.abrir = None; }
     }
     r
+}
+
+/// Corpo da resposta, até 8 MB (o resto é descartado sem ir para a memória).
+async fn texto(resposta: reqwest::Response) -> Result<String, String> {
+    let bytes = super::http_body::prefix(resposta, 8 << 20).await.map_err(falha)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn falha(e: reqwest::Error) -> String { if e.is_timeout() { "demorou demais".into() } else { "não respondeu".into() } }
@@ -107,13 +115,13 @@ async fn yandex(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, Stri
     let envio = format!("https://yandex.com/images/search?rpt=imageview&format=json&request={}", super::odin::encode(pedido));
     let resposta = client.post(envio).multipart(reqwest::multipart::Form::new().part("upfile", parte(jpeg))).timeout(Duration::from_secs(25)).send().await.map_err(falha)?;
     let (codigo, url) = (resposta.status().as_u16(), resposta.url().to_string());
-    let corpo = resposta.text().await.map_err(falha)?;
+    let corpo = texto(resposta).await?;
     if bloqueado(codigo, &corpo, &url) { return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O Yandex pediu um teste de navegador".into(), ..Default::default() }); }
     let json: Value = serde_json::from_str(&corpo).map_err(|_| "resposta inesperada".to_string())?;
     let abrir = yandex_endereco(&json["blocks"][0]["params"]).ok_or("o Yandex não aceitou a imagem")?;
     let sites = client.get(format!("{abrir}&cbir_page=sites")).timeout(Duration::from_secs(20)).send().await.map_err(falha)?;
     let (codigo, url) = (sites.status().as_u16(), sites.url().to_string());
-    let html = sites.text().await.map_err(falha)?;
+    let html = texto(sites).await?;
     if bloqueado(codigo, &html, &url) { return Ok(Resultado { estado: "abrir".into(), mensagem: "O Yandex pediu um teste de navegador; o resultado abre no navegador".into(), abrir: Some(abrir), ..Default::default() }); }
     let (etiquetas, tamanhos) = yandex_extras(&html);
     Ok(Resultado { estado: "ok".into(), itens: yandex_itens(&html), abrir: Some(abrir), etiquetas, tamanhos, ..Default::default() })
@@ -205,7 +213,7 @@ async fn lens(client: &reqwest::Client, jpeg: &[u8], w: i32, h: i32) -> Result<R
     let form = reqwest::multipart::Form::new().part("encoded_image", parte(jpeg)).text("processed_image_dimensions", format!("{w},{h}"));
     let resposta = client.post(envio).multipart(form).timeout(Duration::from_secs(25)).send().await.map_err(falha)?;
     let (codigo, url) = (resposta.status().as_u16(), resposta.url().to_string());
-    let corpo = resposta.text().await.map_err(falha)?;
+    let corpo = texto(resposta).await?;
     if bloqueado(codigo, &corpo, &url) { return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O Google pediu um teste de navegador".into(), ..Default::default() }); }
     // A página de resultados é montada em JavaScript: o endereço dela abre direto no navegador.
     let abrir = if url.contains("/search") { Some(url) } else { corpo.find("https://lens.google.com/search").map(|i| corpo[i..].split(['"', '\'', '<', ' ']).next().unwrap_or_default().replace("&amp;", "&")) };
@@ -221,7 +229,7 @@ async fn bing(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, String
     let resposta = client.post("https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIIDP&sbisrc=ImgDropper&idpbck=1")
         .multipart(form).timeout(Duration::from_secs(25)).send().await.map_err(falha)?;
     let (codigo, url) = (resposta.status().as_u16(), resposta.url().to_string());
-    let corpo = resposta.text().await.map_err(falha)?;
+    let corpo = texto(resposta).await?;
     if bloqueado(codigo, &corpo, &url) { return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O Bing pediu um teste de navegador".into(), ..Default::default() }); }
     let limpar = |u: &str| u.replace("\\u0026", "&").replace("\\/", "/").replace("&amp;", "&");
     let abrir = if url.contains("insightsToken") { Some(url) } else {
@@ -238,7 +246,7 @@ async fn saucenao(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, St
     let resposta = client.post("https://saucenao.com/search.php")
         .multipart(reqwest::multipart::Form::new().part("file", parte(jpeg))).timeout(Duration::from_secs(25)).send().await.map_err(falha)?;
     let (codigo, url) = (resposta.status().as_u16(), resposta.url().to_string());
-    let html = resposta.text().await.map_err(falha)?;
+    let html = texto(resposta).await?;
     if codigo == 429 || html.contains("Daily Search Limit Exceeded") || html.contains("Search Rate Too High") {
         return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O SauceNAO limita as buscas sem conta; tente mais tarde".into(), abrir: Some("https://saucenao.com/".into()), ..Default::default() });
     }
@@ -268,7 +276,7 @@ async fn iqdb(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, String
     let form = reqwest::multipart::Form::new().text("MAX_FILE_SIZE", "8388608").part("file", parte(jpeg));
     let resposta = client.post("https://iqdb.org/").multipart(form).timeout(Duration::from_secs(20)).send().await.map_err(falha)?;
     let (codigo, url) = (resposta.status().as_u16(), resposta.url().to_string());
-    let html = resposta.text().await.map_err(falha)?;
+    let html = texto(resposta).await?;
     if bloqueado(codigo, &html, &url) { return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O IQDB recusou a busca".into(), abrir: Some("https://iqdb.org/".into()), ..Default::default() }); }
     if !(200..300).contains(&codigo) { return Err(format!("o IQDB respondeu {codigo}")); }
     Ok(Resultado { estado: "ok".into(), itens: iqdb_itens(&html), abrir: Some("https://iqdb.org/".into()), ..Default::default() })
@@ -297,7 +305,7 @@ async fn tracemoe(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, St
     let resposta = client.post("https://api.trace.moe/search?anilistInfo&cutBorders")
         .multipart(reqwest::multipart::Form::new().part("image", parte(jpeg))).timeout(Duration::from_secs(25)).send().await.map_err(falha)?;
     let codigo = resposta.status().as_u16();
-    let corpo = resposta.text().await.map_err(falha)?;
+    let corpo = texto(resposta).await?;
     if codigo == 429 || codigo == 402 { return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O trace.moe limita as buscas sem conta; tente mais tarde".into(), abrir: Some("https://trace.moe/".into()), ..Default::default() }); }
     let json: Value = serde_json::from_str(&corpo).map_err(|_| format!("resposta inesperada ({codigo})"))?;
     if let Some(erro) = json["error"].as_str().filter(|e| !e.is_empty()) { return Err(erro.chars().take(160).collect()); }

@@ -193,11 +193,14 @@ pub fn nome_da_pagina(pagina: &Pagina) -> Option<String> {
 /// Texto das páginas `primeira..=ultima` na ordem de leitura, sem as linhas de traços e com no
 /// máximo uma linha em branco seguida.
 pub fn texto(pdf: &Path, primeira: u32, ultima: u32) -> Result<String, String> {
+    // Pelo mesmo `run` das outras chamadas do poppler, com tempo limite.
+    let temp = Temp::new()?;
+    let saida = temp.0.join("texto.txt");
     let mut command = Command::new("pdftotext");
-    command.args(["-enc", "UTF-8", "-f", &primeira.to_string(), "-l", &ultima.to_string()]).arg(pdf).arg("-");
-    let saida = command.output().map_err(|_| "Não foi possível ler o PDF")?;
-    if !saida.status.success() { return Err("Não foi possível ler o PDF".into()); }
-    Ok(limpar_texto(&String::from_utf8_lossy(&saida.stdout)))
+    command.args(["-enc", "UTF-8", "-f", &primeira.to_string(), "-l", &ultima.to_string()]).arg(pdf).arg(&saida);
+    run(command)?;
+    let bytes = fs::read(&saida).map_err(|_| "Não foi possível ler o PDF")?;
+    Ok(limpar_texto(&String::from_utf8_lossy(&bytes)))
 }
 
 fn limpar_texto(bruto: &str) -> String {

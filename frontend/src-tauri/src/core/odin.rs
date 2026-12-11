@@ -173,17 +173,32 @@ fn corte(texto: &str, max: usize) -> String {
 fn espacos(texto: &str) -> String { texto.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 /// Entidades HTML mais comuns (títulos que chegam escapados nas APIs e no RSS).
+/// Entidades comuns e numéricas numa passada só (antes, cada `&#…;` reconstruía o texto inteiro:
+/// quadrático numa página cheia delas).
 pub fn entidades(texto: &str) -> String {
     if !texto.contains('&') { return texto.to_string(); }
-    let mut s = texto.replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&apos;", "'")
-        .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ");
-    while let Some(i) = s.find("&#") {
-        let Some(fim) = s[i..].find(';').map(|f| i + f) else { break };
-        let num = &s[i + 2..fim];
-        let c = if let Some(hex) = num.strip_prefix(['x', 'X']) { u32::from_str_radix(hex, 16).ok() } else { num.parse().ok() };
-        match c.and_then(char::from_u32) { Some(c) => s.replace_range(i..=fim, &c.to_string()), None => break }
+    let mut out = String::with_capacity(texto.len());
+    let mut resto = texto;
+    while let Some(i) = resto.find('&') {
+        out.push_str(&resto[..i]);
+        resto = &resto[i..];
+        let fim = resto.char_indices().take(12).find(|(_, c)| *c == ';').map(|(i, _)| i);
+        let nome = fim.map(|f| &resto[1..f]).unwrap_or("");
+        let troca = match nome {
+            "quot" => Some('"'), "#39" | "#x27" | "apos" => Some('\''), "lt" => Some('<'), "gt" => Some('>'), "nbsp" => Some(' '), "amp" => Some('&'),
+            n if n.starts_with('#') => {
+                let num = &n[1..];
+                num.strip_prefix(['x', 'X']).map_or_else(|| num.parse().ok(), |hex| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        match (troca, fim) {
+            (Some(c), Some(f)) => { out.push(c); resto = &resto[f + 1..]; }
+            _ => { out.push('&'); resto = &resto[1..]; }
+        }
     }
-    s.replace("&amp;", "&")
+    out.push_str(resto);
+    out
 }
 
 /// Páginas dos próprios buscadores (anúncios, outra busca) não são fontes.
@@ -1185,6 +1200,11 @@ mod tests {
     #[test]
     fn entidades_numericas() {
         assert_eq!(entidades("P&#227;o &#x26; caf&eacute;"), "Pão & caf&eacute;");
+        assert_eq!(entidades("&amp;lt; &lt;b&gt; çã&quot; &#999999999; & fim"), "&lt; <b> çã\" &#999999999; & fim");
+        let longo = "&#65;".repeat(50_000);
+        let t = std::time::Instant::now();
+        assert_eq!(entidades(&longo).len(), 50_000);
+        assert!(t.elapsed() < std::time::Duration::from_secs(1), "linear");
     }
 
     #[test]

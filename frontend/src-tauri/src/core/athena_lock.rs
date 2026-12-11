@@ -810,6 +810,8 @@ pub fn protect(root: &Path, folder: &str, password: &str, global: &[u8; 32]) -> 
 pub fn unprotect(dir: &Path, key: &Key) -> Result<usize, String> {
     let all = entries(dir, key);
     for entry in &all {
+        // O caminho vem do cabeçalho cifrado: nada absoluto, com `..` ou oculto.
+        clean(&entry.path)?;
         if dir.join(&entry.path).exists() {
             return Err(format!("Já existe {} fora da proteção; renomeie antes", entry.path));
         }

@@ -31,12 +31,43 @@ pub(super) fn suspect_content(text: &str) -> bool {
     suspect_reason(text).is_some()
 }
 
+/// Classifica URLs explícitas pelo formato, sem consultar DNS ou acessar o destino.
+fn private_link_reason(text: &str) -> Option<&'static str> {
+    for word in text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '"' | '\'' | '`')) {
+        if !word.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+            continue;
+        }
+        let Ok(url) = reqwest::Url::parse(word.trim_end_matches(['.', ',', ';'])) else { continue };
+        if !url.username().is_empty() || url.password().is_some() {
+            return Some("um link com credenciais");
+        }
+        let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+        let private = match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+            Ok(ip) => !super::hand_abas::ip_publico(ip),
+            Err(_) => !host.contains('.') || [".localhost", ".local", ".internal", ".home.arpa"].iter().any(|suffix| host.ends_with(suffix)),
+        };
+        if private {
+            return Some("um endereço da rede local");
+        }
+        if url.query_pairs().any(|(key, value)| {
+            !value.is_empty() && matches!(key.to_ascii_lowercase().as_str(),
+                "x-amz-signature" | "x-goog-signature" | "signature" | "sig" | "access_token" | "id_token" | "session_id")
+        }) {
+            return Some("um link assinado ou com dados de sessão");
+        }
+    }
+    None
+}
+
 /// Marcas inequívocas de dado real num texto longo, como uma nota: pelo formato, nunca por palavras.
 /// Número longo (documento, telefone, cartão), e-mail, chave de API e bloco de chave privada. Palavras
 /// que numa história são ficção ("a senha da porta mágica", "o cartão do banco dos piratas", "a chave
 /// privada do rei") ficam para o modelo local, que lê a nota inteira.
 pub(super) fn certain_reason(text: &str) -> Option<String> {
-    if suspect_reason(text).is_some_and(|reason| reason.starts_with("um número")) {
+    if let Some(reason) = private_link_reason(text) {
+        return Some(reason.into());
+    }
+    if long_identifier(text) {
         return Some("um número longo, como documento, telefone ou cartão".into());
     }
     let words = || text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | ','));
@@ -58,16 +89,10 @@ pub(super) fn certain_reason(text: &str) -> Option<String> {
 pub(super) fn suspect_reason(text: &str) -> Option<String> {
     let lower = text.to_lowercase();
     // Barreiras adicionais; nunca classificar automaticamente como público.
-    let mut digits = 0;
-    let long_identifier = text.chars().any(|c| {
-        if c.is_ascii_digit() {
-            digits += 1;
-        } else if c != '.' && c != '-' && c != ' ' {
-            digits = 0;
-        }
-        digits >= 8
-    });
-    if long_identifier {
+    if let Some(reason) = private_link_reason(text) {
+        return Some(reason.into());
+    }
+    if long_identifier(text) {
         return Some("um número longo, como documento ou telefone".into());
     }
     if text.contains('@') {
@@ -81,6 +106,18 @@ pub(super) fn suspect_reason(text: &str) -> Option<String> {
     .iter()
     .find(|pattern| lower.contains(*pattern))
     .map(|pattern| format!("a palavra \"{pattern}\""))
+}
+
+fn long_identifier(text: &str) -> bool {
+    let mut digits = 0;
+    text.chars().any(|c| {
+        if c.is_ascii_digit() {
+            digits += 1;
+        } else if !matches!(c, '.' | '-' | ' ') {
+            digits = 0;
+        }
+        digits >= 8
+    })
 }
 
 pub fn cloud_gate(
@@ -125,6 +162,20 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn enderecos_locais_e_links_assinados_ficam_locais() {
+        for link in ["http://intranet/painel", "https://wiki.equipe.internal/manual",
+            "http://192.168.0.9/docs", "http://[fd00::10]/arquivo",
+            "Veja [a edição](https://example.com/arquivo?X-Amz-Signature=amostra)",
+            "https://example.com/arquivo?%73ig=exemplo"] {
+            assert!(certain_reason(link).is_some(), "{link}");
+            assert!(!cloud_gate(UsageMode::Hybrid, Sensitivity::Public, true, true, true, link).allowed);
+            assert!(super::super::understand::guard(link));
+        }
+        assert!(cloud_gate(UsageMode::Hybrid, Sensitivity::Public, true, true, true,
+            "Leia https://example.com/guia?locale=pt").allowed);
+    }
+
     #[test]
     fn no_mode_overrides_sensitive_or_uncertain_content() {
         for mode in [
