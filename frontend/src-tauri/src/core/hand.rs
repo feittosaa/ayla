@@ -55,9 +55,20 @@ fn hidden(path: &Path) -> bool {
 }
 
 /// Caminho absoluto, sem `..`, dentro de uma das pastas (e não oculto abaixo dela).
+/// Lugar real (sem links simbólicos) da pasta mãe existente mais próxima do caminho.
+fn lugar_real(path: &Path) -> Option<PathBuf> {
+    let mut parent = path.parent();
+    while let Some(p) = parent.filter(|p| !p.exists()) { parent = p.parent(); }
+    parent?.canonicalize().ok()
+}
+
+/// Além do caminho escrito, vale o lugar real da pasta mãe: um link simbólico dentro de uma pasta
+/// liberada que aponta para fora não conta como dentro.
 pub fn inside(path: &Path, folders: &[PathBuf]) -> bool {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) { return false; }
-    folders.iter().any(|f| path.strip_prefix(f).is_ok_and(|rest| !hidden(rest)))
+    if !folders.iter().any(|f| path.strip_prefix(f).is_ok_and(|rest| !hidden(rest))) { return false; }
+    let Some(real) = lugar_real(path) else { return false };
+    folders.iter().filter_map(|f| f.canonicalize().ok()).any(|f| real.strip_prefix(&f).is_ok_and(|rest| !hidden(rest)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -890,7 +901,10 @@ pub fn comando_direto(comando: &str, allowed: &[PathBuf], home: &Path, dados: &P
             let pasta = destino.is_dir();
             if origens.len() > 1 && !pasta { return None; }
             // Na pasta pessoal, fora de pastas ocultas e dos dados da Ayla; nada é sobrescrito.
-            let seguro = |p: &Path| p.strip_prefix(home).is_ok_and(|rest| !rest.as_os_str().is_empty() && !hidden(rest)) && !p.starts_with(dados);
+            let (home_real, dados_real) = (home.canonicalize().ok()?, dados.canonicalize().unwrap_or_else(|_| dados.to_path_buf()));
+            let seguro = |p: &Path| p.strip_prefix(home).is_ok_and(|rest| !rest.as_os_str().is_empty() && !hidden(rest)) && !p.starts_with(dados)
+                // O lugar real também: um link na pasta pessoal que leva para fora ou para os dados da Ayla não vale.
+                && lugar_real(p).is_some_and(|r| r.strip_prefix(&home_real).is_ok_and(|rest| !hidden(rest)) && !r.starts_with(&dados_real));
             let mut total = 0;
             for de in origens {
                 if !seguro(de) || fs::symlink_metadata(de).is_err() || (de.is_dir() && !recursivo) { return None; }
@@ -1480,6 +1494,26 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let vivos = std::process::Command::new("pgrep").args(["-f", &marca]).output().unwrap();
         assert!(vivos.stdout.is_empty(), "filhos ainda rodando");
+    }
+
+    #[test]
+    fn link_simbolico_para_fora_nao_conta_como_pasta_liberada() {
+        let root = std::env::temp_dir().join(format!("ayla-hand-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (liberada, fora) = (root.join("Downloads"), root.join("Segredos"));
+        fs::create_dir_all(&liberada).unwrap(); fs::create_dir_all(&fora).unwrap();
+        std::os::unix::fs::symlink(&fora, liberada.join("atalho")).unwrap();
+        let allowed = vec![liberada.clone()];
+        assert!(inside(&liberada.join("a.pdf"), &allowed));
+        assert!(inside(&liberada.join("Nova/Sub/a.pdf"), &allowed), "pastas que ainda não existem");
+        assert!(!inside(&liberada.join("atalho/a.pdf"), &allowed), "o link leva para fora");
+        assert!(!inside(&liberada.join("atalho/Nova/a.pdf"), &allowed));
+        // cp direto: copiar para dentro do link (que leva para fora da pasta pessoal) pede confirmação.
+        let (home, dados) = (liberada.clone(), root.join("dados"));
+        fs::write(liberada.join("a.pdf"), b"x").unwrap();
+        assert_eq!(comando_direto("cp ~/a.pdf ~/b.pdf", &allowed, &home, &dados), Some(Direto::Rodar));
+        assert_eq!(comando_direto("cp ~/a.pdf ~/atalho/b.pdf", &allowed, &home, &dados), None);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
