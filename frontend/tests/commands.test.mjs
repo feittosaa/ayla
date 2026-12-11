@@ -5,7 +5,8 @@ import { join } from 'node:path';
 
 // Todo comando chamado pela interface (`native('nome', …)`) precisa estar registrado no núcleo.
 test('comandos chamados pela interface existem no núcleo', () => {
-  const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  // Os registros ficam em commands.rs (lista única, também usada pela permissão por janela) e lib.rs.
+  const lib = ['lib.rs', 'commands.rs'].map(name => readFileSync(new URL(`../src-tauri/src/${name}`, import.meta.url), 'utf8')).join('\n');
   const registered = new Set([...lib.matchAll(/::(\w+)\s*(?=,|$)/gm)].map(m => m[1]));
   const files = [];
   const walk = dir => { for (const name of readdirSync(dir)) { const path = join(dir, name); if (statSync(path).isDirectory()) walk(path); else if (/\.tsx?$/.test(name)) files.push(path); } };
