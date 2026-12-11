@@ -4,12 +4,72 @@
 use super::{athena, policy, preferences::Preferences, services::Core, understand::Understanding};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::{collections::{HashMap, VecDeque}, path::Path, time::{Duration, Instant}};
 use tokio_util::sync::CancellationToken;
 
 /// No máximo duas notas por envio, cada uma com até 12 mil caracteres.
 pub const MAX_NOTES: usize = 2;
 pub const MAX_CHARS: usize = 12_000;
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct OfferScope {
+    conversation: Option<String>,
+    message: [u8; 32],
+    edit_of: Option<i64>,
+    regenerate: Option<i64>,
+}
+
+impl OfferScope {
+    pub(crate) fn new(conversation: Option<&str>, message: &str, edit_of: Option<i64>, regenerate: Option<i64>) -> Self {
+        Self { conversation: conversation.map(str::to_owned), message: Sha256::digest(message.trim().as_bytes()).into(), edit_of, regenerate }
+    }
+}
+
+struct PendingOffer {
+    id: String,
+    created: Instant,
+    scope: OfferScope,
+    notes: HashMap<String, [u8; 32]>,
+}
+
+#[derive(Default)]
+pub(crate) struct PendingOffers(VecDeque<PendingOffer>);
+
+impl PendingOffers {
+    pub(crate) fn save(&mut self, scope: OfferScope, notes: &[Offered]) -> Result<String, String> {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(|_| "Não foi possível preparar a oferta de notas")?;
+        let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        self.0.retain(|offer| offer.created.elapsed() < Duration::from_secs(600));
+        if self.0.len() >= 32 { self.0.pop_front(); }
+        self.0.push_back(PendingOffer {
+            id: id.clone(), created: Instant::now(), scope,
+            notes: notes.iter().map(|note| (note.path.clone(), note.fingerprint)).collect(),
+        });
+        Ok(id)
+    }
+
+    pub(crate) fn take(&mut self, id: Option<&str>, scope: &OfferScope, paths: &[String]) -> Result<HashMap<String, [u8; 32]>, String> {
+        let error = "A oferta de notas mudou ou expirou. Revise o pedido antes de enviar.";
+        let index = self.0.iter().position(|offer| Some(offer.id.as_str()) == id
+            && &offer.scope == scope && offer.created.elapsed() < Duration::from_secs(600)).ok_or(error)?;
+        let offer = self.0.remove(index).ok_or(error)?;
+        let selected: HashMap<_, _> = paths.iter().filter_map(|path| {
+            offer.notes.get(path).map(|digest| (path.clone(), *digest))
+        }).collect();
+        if selected.len() != paths.len() { return Err(error.into()); }
+        Ok(selected)
+    }
+}
+
+pub(super) fn fingerprint(note: &Note) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(note.title.len().to_le_bytes());
+    hash.update(note.title.as_bytes());
+    hash.update(note.text.as_bytes());
+    hash.finalize().into()
+}
 
 /// Nota oferecida no cartão: o caminho é a chave da busca (absoluto), usada de novo no envio.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -17,6 +77,8 @@ pub struct Offered {
     pub title: String,
     pub path: String,
     pub cut: bool,
+    #[serde(skip)]
+    fingerprint: [u8; 32],
 }
 
 #[derive(Debug)]
@@ -241,7 +303,10 @@ pub async fn offer(state: &Core, prefs: &Preferences, message: &str, recente: &s
         let Ok(note) = read(state, prefs, &path, project) else { continue };
         match sensitive(state, prefs, &note, cancel).await {
             Some(reason) => kept.push(Kept { title: note.title, reason }),
-            None => offered.push(Offered { title: note.title, path: note.path, cut: note.cut }),
+            None => {
+                let fingerprint = fingerprint(&note);
+                offered.push(Offered { title: note.title, path: note.path, cut: note.cut, fingerprint });
+            }
         }
     }
     if !offered.is_empty() { return Offer::Notes(offered, kept); }
@@ -262,12 +327,13 @@ pub fn block(notes: &[Note]) -> String {
 }
 
 /// Antes do envio, confere novamente a versão atual de cada nota neste computador.
-pub async fn confirmed(
+pub(super) async fn confirmed(
     state: &Core,
     prefs: &Preferences,
     paths: &[String],
     project: Option<&str>,
     cancel: &CancellationToken,
+    selected: &HashMap<String, [u8; 32]>,
 ) -> Result<Vec<Note>, String> {
     if paths.len() > MAX_NOTES {
         return Err("Envie até duas notas por pedido".into());
@@ -275,6 +341,9 @@ pub async fn confirmed(
     let mut notes = Vec::with_capacity(paths.len());
     for path in paths {
         let note = read(state, prefs, path, project)?;
+        if selected.get(path) != Some(&fingerprint(&note)) {
+            return Err("Uma nota mudou desde a revisão. Revise o pedido antes de enviar.".into());
+        }
         if let Some(reason) = sensitive(state, prefs, &note, cancel).await {
             return Err(format!("A nota \"{}\" fica neste computador: {reason}.", note.title));
         }
@@ -286,6 +355,21 @@ pub async fn confirmed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oferta_vale_para_o_pedido_e_as_notas_exatas_uma_vez() {
+        let mut offers = PendingOffers::default();
+        let scope = || OfferScope::new(Some("conversa"), "Escreva um resumo", Some(3), None);
+        let note = Offered { title: "Nota".into(), path: "/notas/Nota.md".into(), cut: false, fingerprint: [7; 32] };
+        let paths = vec![note.path.clone()];
+        let id = offers.save(scope(), std::slice::from_ref(&note)).unwrap();
+        let other = OfferScope::new(Some("conversa"), "Escreva um resumo", Some(4), None);
+        assert!(offers.take(Some(&id), &other, &paths).is_err());
+        assert!(offers.take(Some(&id), &scope(), &["/notas/Outra.md".into()]).is_err());
+        let id = offers.save(scope(), &[note]).unwrap();
+        assert_eq!(offers.take(Some(&id), &scope(), &paths).unwrap()[&paths[0]], [7; 32]);
+        assert!(offers.take(Some(&id), &scope(), &paths).is_err());
+    }
 
     #[test]
     fn corta_sem_partir_acentos_e_avisa() {

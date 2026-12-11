@@ -77,6 +77,7 @@ pub struct Core {
     pub(crate) understood: Mutex<Option<(String, super::understand::Understanding)>>,
     /// Modelo rápido da nuvem para entender os pedidos, por plataforma (o catálogo é lido uma vez).
     modelo_entendimento: Mutex<Option<(String, String)>>,
+    pub(crate) note_offers: Mutex<super::note_offer::PendingOffers>,
 }
 impl Core {
     pub fn open(root: PathBuf) -> Result<Self, String> {
@@ -107,6 +108,7 @@ impl Core {
             opened: Default::default(),
             understood: Mutex::new(None),
             modelo_entendimento: Mutex::new(None),
+            note_offers: Default::default(),
         })
     }
     pub(crate) fn prefs(&self) -> Result<Preferences, String> {
@@ -1294,6 +1296,7 @@ pub struct ChatRequest {
     /// Notas da Athena aceitas no cartão para irem junto à nuvem (caminhos da busca).
     #[serde(default)]
     pub notes: Vec<String>,
+    pub note_offer: Option<String>,
     /// Onde o turno entra; resolvido no início da resposta, nunca vindo da interface.
     #[serde(skip)]
     pub placement: store::Placement,
@@ -2527,7 +2530,10 @@ pub async fn chat<R: tauri::Runtime>(
             // Notas que a pessoa aceitou enviar: relidas e conferidas de novo agora.
             if !request.notes.is_empty(){
                 let project=state.store.lock().map_err(|_|"Dados ocupados")?.conversation_project(&request.conversation).map_err(|_|"Conversa não encontrada")?;
-                let notes=super::note_offer::confirmed(&state,&prefs,&request.notes,project.as_deref(),&token).await?;
+                let scope = super::note_offer::OfferScope::new(Some(&request.conversation), &request.message, request.edit_of, request.regenerate);
+                let selected = state.note_offers.lock().map_err(|_| "Ofertas de notas ocupadas")?
+                    .take(request.note_offer.as_deref(), &scope, &request.notes)?;
+                let notes=super::note_offer::confirmed(&state,&prefs,&request.notes,project.as_deref(),&token,&selected).await?;
                 based_on=request.notes.first().cloned();
                 if writing_note{if let Some((_,next))=super::note_offer::series_note(&state,&prefs,&request.message,project.as_deref(),&request.notes,&skip){outgoing_message.push_str(&format!("\n\nTítulo da nova nota: {next}."));}}
                 outgoing_message.push_str(&super::note_offer::block(&notes));
@@ -3619,7 +3625,7 @@ mod tests {
 
     #[tokio::test]
     async fn notas_para_a_nuvem_so_saem_de_raizes_visiveis_e_conferidas() {
-        use super::super::note_offer::{confirmed, read, MAX_CHARS};
+        use super::super::note_offer::{confirmed, fingerprint, read, MAX_CHARS};
         let root = std::env::temp_dir().join(format!("ayla-notas-nuvem-{}", store::id()));
         let core = Core::open(root.clone()).unwrap();
         let project = core.store.lock().unwrap().create_project("Mesa", "").unwrap();
@@ -3643,9 +3649,12 @@ mod tests {
         assert!(read(&core, &prefs, &vault.join("../solta/Gancho.md").to_string_lossy(), None).is_err());
 
         let cancel = CancellationToken::new();
-        assert!(confirmed(&core, &prefs, std::slice::from_ref(&gancho), None, &cancel).await.unwrap_err().contains("não há modelo local"));
-        assert!(confirmed(&core, &prefs, &[sensivel], None, &cancel).await.unwrap_err().contains("número longo"));
-        assert!(confirmed(&core, &prefs, &[gancho.clone(), gancho.clone(), gancho], None, &cancel).await.unwrap_err().contains("até duas"));
+        let selected = [&gancho, &sensivel].into_iter().map(|p| (p.clone(), fingerprint(&read(&core, &prefs, p, None).unwrap()))).collect();
+        assert!(confirmed(&core, &prefs, std::slice::from_ref(&gancho), None, &cancel, &selected).await.unwrap_err().contains("não há modelo local"));
+        assert!(confirmed(&core, &prefs, &[sensivel], None, &cancel, &selected).await.unwrap_err().contains("número longo"));
+        fs::write(&gancho, "Outra versão da nota").unwrap();
+        assert!(confirmed(&core, &prefs, std::slice::from_ref(&gancho), None, &cancel, &selected).await.unwrap_err().contains("mudou desde a revisão"));
+        assert!(confirmed(&core, &prefs, &[gancho.clone(), gancho.clone(), gancho], None, &cancel, &selected).await.unwrap_err().contains("até duas"));
         drop(core);
         fs::remove_dir_all(root).unwrap();
     }

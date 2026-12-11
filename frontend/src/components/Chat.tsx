@@ -91,7 +91,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
   // O modo escolhido vale para as próximas conversas até ser trocado.
   const [source, setSource] = useState<ResponseSource>(snapshot.preferences.response_source || (snapshot.preferences.usage_mode === 'hybrid' ? 'auto' : 'local'));
   /** Automático em dúvida: a pessoa escolhe entre nuvem e este computador. */
-  const [ask, setAsk] = useState<{ message: string; search: boolean; notes?: OfferedNote[]; kept?: KeptNote[]; manual?: boolean; held?: number } | null>(null);
+  const [ask, setAsk] = useState<{ message: string; search: boolean; notes?: OfferedNote[]; note_offer?: string; kept?: KeptNote[]; manual?: boolean; held?: number } | null>(null);
   const [skipNotes, setSkipNotes] = useState<string[]>([]);
   const [routeNotice, setRouteNotice] = useState('');
   /** A nuvem falhou no Automático (limite, sem conexão): dá para responder aqui com um clique. */
@@ -394,21 +394,21 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     else if (automaticCloud) {
       setStatus('Verificando a privacidade do pedido…');
       try {
-        const check = await native<{ route: 'local' | 'cloud' | 'search' | 'ask' | 'notes'; search: boolean; notes?: OfferedNote[]; kept?: KeptNote[]; notice?: string; held?: number }>('automatic_check', { message, project: project?.id ?? null, ...versionOf });
-        if (check.route === 'ask' || check.route === 'notes') { await holdFor({ message, search: check.search, notes: check.notes, kept: check.kept, held: check.held }); return; }
+        const check = await native<{ route: 'local' | 'cloud' | 'search' | 'ask' | 'notes'; search: boolean; notes?: OfferedNote[]; note_offer?: string; kept?: KeptNote[]; notice?: string; held?: number }>('automatic_check', { message, project: project?.id ?? null, ...versionOf });
+        if (check.route === 'ask' || check.route === 'notes') { await holdFor({ message, search: check.search, notes: check.notes, note_offer: check.note_offer, kept: check.kept, held: check.held }); return; }
         if (check.notice) setRouteNotice(check.notice);
         autoRoute = check.route;
       } catch { autoRoute = 'local'; }
     } else if (cloud && !choice && !sent.length && !designing) {
       // Nuvem manual: as notas que o pedido usa só vão junto se a pessoa aceitar.
       setStatus('Procurando notas para o pedido…');
-      const check = await native<{ notes: OfferedNote[]; kept?: KeptNote[]; notice?: string }>('cloud_notes_check', { message, project: project?.id ?? null, ...versionOf }).catch(() => ({ notes: [] as OfferedNote[], kept: undefined, notice: undefined }));
-      if (check.notes.length) { await holdFor({ message, search: false, notes: check.notes, kept: check.kept, manual: true }); return; }
+      const check = await native<{ notes: OfferedNote[]; note_offer?: string; kept?: KeptNote[]; notice?: string }>('cloud_notes_check', { message, project: project?.id ?? null, ...versionOf }).catch(() => ({ notes: [] as OfferedNote[], kept: undefined, note_offer: undefined, notice: undefined }));
+      if (check.notes.length) { await holdFor({ message, search: false, notes: check.notes, note_offer: check.note_offer, kept: check.kept, manual: true }); return; }
       if (check.notice) setRouteNotice(check.notice);
     }
     // A imagem anexada fica neste computador: o pedido sobre ela é respondido aqui.
     const toCloud = cloud && !about;
-    const request: ChatRequest = { id, conversation: current.id, message, personality_preview: toCloud ? snapshot.system_prompt : null, capability: kind === 'auto' ? null : kind, model: destination === 'auto' ? null : model || null, attachments: branch ? [] : sent.map(file => file.id), edit_of: branch?.kind === 'edit' ? branch.id : null, regenerate: branch?.kind === 'regenerate' ? branch.id : null, sensitivity, reviewed, request_cloud: toCloud, automatic: destination === 'auto', auto_route: autoRoute, web_search: Boolean(research && toCloud), cloud_model: toCloud ? cloudModel || null : null, effort: destination === 'local' ? null : effort || null, references: toCloud ? kept : [], bases: bases.map(b => b.id), design: designing && !about, hand: handing && !about, notes: offered.map(note => note.path) };
+    const request: ChatRequest = { id, conversation: current.id, message, personality_preview: toCloud ? snapshot.system_prompt : null, capability: kind === 'auto' ? null : kind, model: destination === 'auto' ? null : model || null, attachments: branch ? [] : sent.map(file => file.id), edit_of: branch?.kind === 'edit' ? branch.id : null, regenerate: branch?.kind === 'regenerate' ? branch.id : null, sensitivity, reviewed, request_cloud: toCloud, automatic: destination === 'auto', auto_route: autoRoute, web_search: Boolean(research && toCloud), cloud_model: toCloud ? cloudModel || null : null, effort: destination === 'local' ? null : effort || null, references: toCloud ? kept : [], bases: bases.map(b => b.id), design: designing && !about, hand: handing && !about, notes: offered.map(note => note.path), note_offer: offered.length ? ask?.note_offer : undefined };
     if (designing) setDesigning(false);
     if (handing) setHanding(false);
     if (bases.length) onBasesUsed?.();

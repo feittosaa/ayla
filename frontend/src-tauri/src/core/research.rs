@@ -267,7 +267,11 @@ pub async fn automatic_check(state: tauri::State<'_, super::services::Core>, mes
         let skip = super::note_offer::sibling_paths(&state, conversation.as_deref(), edit_of, regenerate);
         let recente = super::services::conversa_recente(&state, conversation.as_deref(), edit_of, regenerate);
         match offer(&state, &prefs, &message, &recente, &plan, project.as_deref(), &skip, &token).await {
-            Offer::Notes(notes, kept) => return Ok(json!({"route": "notes", "notes": notes, "kept": kept, "search": search})),
+            Offer::Notes(notes, kept) => {
+                let scope = super::note_offer::OfferScope::new(conversation.as_deref(), &message, edit_of, regenerate);
+                let id = state.note_offers.lock().map_err(|_| "Ofertas de notas ocupadas")?.save(scope, &notes)?;
+                return Ok(json!({"route": "notes", "notes": notes, "kept": kept, "search": search, "note_offer": id}));
+            }
             Offer::Kept { title, reason } => return Ok(json!({"route": "local", "search": false,
                 "notice": format!("A nota \"{title}\" ficou neste computador ({reason}), então a resposta também fica.")})),
             Offer::None => {}
@@ -303,7 +307,11 @@ pub async fn cloud_notes_check(state: tauri::State<'_, super::services::Core>, m
     use super::note_offer::{offer, Offer};
     let skip = super::note_offer::sibling_paths(&state, conversation.as_deref(), edit_of, regenerate);
     Ok(match offer(&state, &prefs, &message, &recente, &plan, project.as_deref(), &skip, &token).await {
-        Offer::Notes(notes, kept) => json!({"notes": notes, "kept": kept}),
+        Offer::Notes(notes, kept) => {
+            let scope = super::note_offer::OfferScope::new(conversation.as_deref(), &message, edit_of, regenerate);
+            let id = state.note_offers.lock().map_err(|_| "Ofertas de notas ocupadas")?.save(scope, &notes)?;
+            json!({"notes": notes, "kept": kept, "note_offer": id})
+        }
         Offer::Kept { title, reason } => json!({"notes": [], "notice": format!("A nota \"{title}\" não vai junto ({reason}).")}),
         Offer::None => json!({"notes": []}),
     })
