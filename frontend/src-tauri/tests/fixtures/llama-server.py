@@ -2,11 +2,19 @@
 """Minimal loopback llama.cpp server for the chat command contract."""
 import json
 import os
+import socketserver
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 
 
 class Model(BaseHTTPRequestHandler):
+    # Pelo socket Unix não há endereço do cliente para registrar.
+    def log_message(self, *args):
+        pass
+
+    def address_string(self):
+        return "socket"
+
     def reply(self, content_type, body):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
@@ -42,5 +50,8 @@ class Model(BaseHTTPRequestHandler):
         self.reply("text/event-stream", "\n\n".join(events) + "\n\n")
 
 
-port = int(sys.argv[sys.argv.index("--port") + 1])
-HTTPServer(("127.0.0.1", port), Model).serve_forever()
+class Server(socketserver.UnixStreamServer):
+    pass
+
+
+Server(sys.argv[sys.argv.index("--host") + 1], Model).serve_forever()

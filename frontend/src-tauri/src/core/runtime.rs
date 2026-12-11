@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Read},
-    net::TcpListener,
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Mutex,
@@ -514,7 +513,10 @@ pub async fn install_model(
 struct Worker {
     child: Child,
     model_id: String,
-    url: String,
+    /// Cliente ligado ao socket Unix do worker (numa pasta só do usuário): outro programa não
+    /// consegue ocupar o lugar dele, como podia acontecer com uma porta TCP escolhida antes.
+    client: reqwest::Client,
+    socket: PathBuf,
     token: String,
     last_used: Instant,
     idle_seconds: u64,
@@ -526,21 +528,39 @@ pub struct Runtime {
     /// Embeddings da memória: processo leve na CPU, ao lado do modelo de conversa.
     memory: Mutex<Option<Worker>>,
     pub gate: tokio::sync::Mutex<()>,
-    client: reqwest::Client,
 }
+/// Endereço dos pedidos aos workers: o host é ignorado, o cliente fala pelo socket.
+const WORKER_URL: &str = "http://localhost";
+
+/// Cliente HTTP que fala só pelo socket Unix de um worker.
+fn worker_client(socket: &Path) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .unix_socket(socket)
+        .connect_timeout(Duration::from_secs(3))
+        .read_timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|_| "Não foi possível iniciar modelo".into())
+}
+
 impl Runtime {
+    /// Socket do worker (conversa ou memória) numa pasta `run/` só do usuário (0700), ao lado dos
+    /// motores; o de uma execução anterior que caiu é apagado antes.
+    fn socket_for(&self, memory: bool) -> Result<PathBuf, String> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let dir = self.root.parent().unwrap_or(&self.root).join("run");
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|_| "Não foi possível iniciar modelo")?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|_| "Não foi possível iniciar modelo")?;
+        let socket = dir.join(if memory { "llama-memoria.sock" } else { "llama-conversa.sock" });
+        let _ = fs::remove_file(&socket);
+        Ok(socket)
+    }
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
             worker: Mutex::new(None),
             memory: Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .connect_timeout(Duration::from_secs(3))
-                .read_timeout(Duration::from_secs(120))
-                .build()
-                .unwrap(),
         }
     }
     fn stop_slot(slot: &Mutex<Option<Worker>>) {
@@ -548,6 +568,7 @@ impl Runtime {
             if let Some(mut worker) = worker.take() {
                 let _ = worker.child.kill();
                 let _ = worker.child.wait();
+                let _ = fs::remove_file(&worker.socket);
             }
         }
     }
@@ -659,7 +680,7 @@ impl Runtime {
         model: &Model,
         prefs: &Preferences,
         cancel: &CancellationToken,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(reqwest::Client, String), String> {
         let memory = model.capability == Capability::Embedding;
         let slot = self.slot(model);
         let stop = || Self::stop_slot(slot);
@@ -678,7 +699,7 @@ impl Runtime {
                 {
                     worker.last_used = Instant::now();
                     worker.idle_seconds = prefs.idle_seconds;
-                    return Ok((worker.url.clone(), worker.token.clone()));
+                    return Ok((worker.client.clone(), worker.token.clone()));
                 }
             }
         }
@@ -692,11 +713,7 @@ impl Runtime {
             "llama-cpu"
         };
         let mut command = self.command(component, "llama-server")?;
-        let port = TcpListener::bind("127.0.0.1:0")
-            .map_err(|_| "Não foi possível iniciar modelo")?
-            .local_addr()
-            .map_err(|_| "Falha na porta local")?
-            .port();
+        let socket = self.socket_for(memory)?;
         let mut random = [0u8; 32];
         fs::File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(&mut random))
@@ -704,9 +721,7 @@ impl Runtime {
         let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
         command.arg("-m").arg(&model.path).args([
             "--host",
-            "127.0.0.1",
-            "--port",
-            &port.to_string(),
+            &socket.to_string_lossy(),
             "-c",
             &context.to_string(),
             "--parallel",
@@ -749,11 +764,12 @@ impl Runtime {
             command.args(["--embedding", "-ub", "2048", "-b", "2048"]);
         }
         let child=command.spawn().map_err(|_|"Não foi possível executar o modelo. Verifique a compatibilidade do componente com seu Linux.")?;
-        let url = format!("http://127.0.0.1:{port}");
+        let client = worker_client(&socket)?;
         *slot.lock().map_err(|_| "Modelo ocupado")? = Some(Worker {
             child,
             model_id: model.id.clone(),
-            url: url.clone(),
+            client: client.clone(),
+            socket,
             token: token.clone(),
             last_used: Instant::now(),
             idle_seconds: prefs.idle_seconds,
@@ -778,15 +794,14 @@ impl Runtime {
                         .into(),
                 );
             }
-            if let Ok(response) = self
-                .client
-                .get(format!("{url}/health"))
+            if let Ok(response) = client
+                .get(format!("{WORKER_URL}/health"))
                 .bearer_auth(&token)
                 .send()
                 .await
             {
                 if response.status().is_success() {
-                    return Ok((url, token));
+                    return Ok((client, token));
                 }
             }
             tokio::select! {_=cancel.cancelled()=>{stop();return Err("Carregamento interrompido".into());},_=tokio::time::sleep(Duration::from_millis(100))=>{}}
@@ -803,14 +818,13 @@ impl Runtime {
         cancel: &CancellationToken,
         report: impl FnMut(Value),
     ) -> Result<(String, Option<u64>, u64), String> {
-        let (url, token) = self.ensure(model, prefs, cancel).await?;
+        let (client, token) = self.ensure(model, prefs, cancel).await?;
         // O limite de geração segue o contexto com que o modelo está rodando (32K no automático com
         // placa de vídeo), não só o número das Configurações: respostas longas, como uma nota inteira
         // com raciocínio antes, cabiam no contexto e eram cortadas no meio.
         let context = self.context_for(model, prefs);
-        let request = self
-            .client
-            .post(format!("{url}/v1/chat/completions"))
+        let request = client
+            .post(format!("{WORKER_URL}/v1/chat/completions"))
             .bearer_auth(token)
             .json(&chat_body(kind, context, messages));
         let result = stream_chat(request, cancel, report).await;
@@ -847,8 +861,8 @@ impl Runtime {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        let (url, token) = self.ensure(model, prefs, cancel).await?;
-        let response = tokio::select! {_=cancel.cancelled()=>{Self::stop_slot(&self.memory);return Err("Tarefa interrompida".into());},r=self.client.post(format!("{url}/v1/embeddings")).bearer_auth(token).json(&json!({"input":texts})).send()=>r.map_err(|_|"Falha no modelo de memória")?};
+        let (client, token) = self.ensure(model, prefs, cancel).await?;
+        let response = tokio::select! {_=cancel.cancelled()=>{Self::stop_slot(&self.memory);return Err("Tarefa interrompida".into());},r=client.post(format!("{WORKER_URL}/v1/embeddings")).bearer_auth(token).json(&json!({"input":texts})).send()=>r.map_err(|_|"Falha no modelo de memória")?};
         let data: Value = response
             .error_for_status()
             .map_err(|_| "Modelo incompatível com embeddings")?
@@ -899,11 +913,11 @@ impl Runtime {
         temperature: f32,
         cancel: &CancellationToken,
     ) -> Result<String, String> {
-        let (url, token) = self.ensure(model, prefs, cancel).await?;
+        let (client, token) = self.ensure(model, prefs, cancel).await?;
         let body = json!({"messages":messages,"max_tokens":max_tokens,"temperature":temperature,
             "chat_template_kwargs":{"enable_thinking":false},
             "response_format":{"type":"json_schema","json_schema":{"name":"memorias","schema":schema}}});
-        let response = tokio::select! {_=cancel.cancelled()=>return Err("Tarefa interrompida".into()),r=self.client.post(format!("{url}/v1/chat/completions")).bearer_auth(token).json(&body).send()=>r.map_err(|_|"Falha ao consultar o modelo")?};
+        let response = tokio::select! {_=cancel.cancelled()=>return Err("Tarefa interrompida".into()),r=client.post(format!("{WORKER_URL}/v1/chat/completions")).bearer_auth(token).json(&body).send()=>r.map_err(|_|"Falha ao consultar o modelo")?};
         let data: Value = tokio::select! {_=cancel.cancelled()=>return Err("Tarefa interrompida".into()),r=async{response.error_for_status().map_err(|_|"O modelo recusou o pedido")?.json::<Value>().await.map_err(|_|"Resposta inválida")}=>r?};
         if let Ok(mut w) = self.worker.lock() {
             if let Some(w) = w.as_mut() {
@@ -1217,6 +1231,23 @@ mod tests {
     }
 
     use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn socket_do_worker_fica_numa_pasta_so_do_usuario() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ayla-sock-{}", std::process::id()));
+        let runtime = Runtime::new(root.join("runtimes"));
+        fs::create_dir_all(root.join("run")).unwrap();
+        fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(root.join("run/llama-conversa.sock"), b"antigo").unwrap();
+        let socket = runtime.socket_for(false).unwrap();
+        assert_eq!(socket, root.join("run/llama-conversa.sock"));
+        assert!(!socket.exists(), "o socket de uma execução que caiu sai");
+        assert_eq!(fs::metadata(root.join("run")).unwrap().permissions().mode() & 0o777, 0o700, "pasta só do usuário, mesmo se já existia");
+        assert_ne!(runtime.socket_for(true).unwrap(), socket, "memória e conversa em sockets separados");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn automatic_context_needs_a_measured_model_and_a_gpu() {
