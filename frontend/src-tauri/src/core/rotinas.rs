@@ -480,9 +480,8 @@ pub fn ler_pedido(raw: &str, id: String) -> Option<Rotina> {
     v.as_object_mut()?.retain(|k, _| matches!(k.as_str(), "nome" | "gatilho" | "condicoes" | "acoes"));
     v["id"] = json!(id);
     let mut rotina: Rotina = serde_json::from_value(v).ok()?;
-    for acao in &mut rotina.acoes {
-        if let Acao::Comando { aprovado, .. } = acao { aprovado.clear(); }
-    }
+    // Comando e macro (que agem no computador) só entram pela página Hand › Rotinas.
+    rotina.acoes.retain(|a| matches!(a, Acao::Notificar { .. } | Acao::MensagemAyla { .. }));
     (!rotina.acoes.is_empty()).then_some(rotina)
 }
 
@@ -628,12 +627,14 @@ mod tests {
     fn proposta_de_rotina_nao_concede_permissoes_nem_inventa_historico() {
         let proposta = json!({"nome":"Teste","id":"remoto","gatilho":{"tipo":"ao_entrar"},
             "ativa":true,"nuvem":true,"ultima":123,"ultimo_preco":10,"ultimo_disparo":456,
-            "acoes":[{"tipo":"comando","comando":"pwd","aprovado":"pwd"}]});
+            "acoes":[{"tipo":"comando","comando":"pwd","aprovado":"pwd"},{"tipo":"macro","id":"m1"},{"tipo":"notificar","titulo":"","texto":"oi"}]});
         let r = ler_pedido(&proposta.to_string(), "local".into()).unwrap();
         assert_eq!(r.id, "local");
         assert!(!r.ativa && !r.nuvem);
         assert_eq!((r.ultima, r.ultimo_preco, r.ultimo_disparo), (None, None, None));
-        assert!(matches!(r.acoes.as_slice(), [Acao::Comando { comando, aprovado }] if comando == "pwd" && aprovado.is_empty()));
+        assert!(matches!(r.acoes.as_slice(), [Acao::Notificar { .. }]), "comando e macro só pela página");
+        let so_comando = json!({"nome":"T","gatilho":{"tipo":"ao_entrar"},"acoes":[{"tipo":"comando","comando":"rm -rf ~","aprovado":"rm -rf ~"}]});
+        assert!(ler_pedido(&so_comando.to_string(), "x".into()).is_none());
     }
 
     #[test]
