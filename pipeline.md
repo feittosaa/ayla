@@ -829,6 +829,8 @@ Revisão de segurança, correção, desempenho e organização com as skills sec
 
 - **Criação e importação na Athena:** o nome livre é reservado ao publicar a cópia. Se duas operações escolhem o mesmo nome, uma tenta o próximo sufixo, preservando os dois conteúdos. Em volumes sem hard links, a cópia usa criação exclusiva do destino. Os 19 testes da Athena passaram, incluindo criação e importação simultâneas. A suíte Rust ficou com 419 aprovados e 46 ignorados. A nova release foi instalada depois de passar pela inicialização, pelo encerramento e pela verificação do SQLite em perfil descartável.
 
+- **Sessão do editor da Athena:** ao salvar, o núcleo confere se todos os caminhos das abas e da lista de recentes já foram liberados. A sessão anterior é preservada quando a checagem falha. Sessões antigas e rascunhos continuam restauráveis. Os quatro testes focados e 420 testes da suíte Rust passaram. A release foi instalada após validar inicialização, encerramento e integridade do SQLite em perfil descartável.
+
 ### Depois
 
 Athena e outros órgãos → Biblioteca e retrospectivas. Mercúrio permanece como proposta de comparação de preços. Evolução de voz e multimodalidade será guiada pelos casos de uso e medições do P1. Instalação Linux por terminal entrou na rodada desktop acima. O port Windows e seu instalador .exe terão escopo próprio.
