@@ -12,7 +12,7 @@ A revisão foi feita na branch `feature/auditoria-codigo`, criada de `developmen
 
 ## Verificação de 11 de dezembro
 
-- Rust passou com 422 testes aprovados e 47 ignorados na suíte padrão. Um dos testes ignorados, de edição de vídeo com FFmpeg, passou separadamente.
+- Rust passou com 423 testes aprovados e 47 ignorados na suíte padrão. Um dos testes ignorados, de edição de vídeo com FFmpeg, passou separadamente.
 - A criação e importação concorrentes passaram no conjunto de 19 testes focados da Athena.
 - O cliente passou com 80 testes, checagem de tipos, lint e build.
 - A release Linux compilou. A inicialização, o encerramento e a integridade do SQLite passaram em perfil descartável. O executável local foi substituído e comparado byte a byte com a compilação.
@@ -23,7 +23,7 @@ A revisão foi feita na branch `feature/auditoria-codigo`, criada de `developmen
 
 ## Cobertura da revisão defensiva
 
-O relatório consolidado da Cloudflare registrou 52 de 52 unidades revisadas no commit de referência `f827f4c`. Ele reuniu 62 achados iniciais dos revisores, classificados como 2 críticos, 9 altos, 11 médios e 40 baixos. As 7 solicitações de segunda verificação ficaram sem resposta e a etapa entre unidades não produziu relatório. As classificações abaixo são as do relatório inicial. A situação foi conferida na branch atual pelo código e pelas verificações já registradas.
+O relatório consolidado da Cloudflare registrou 52 de 52 unidades revisadas no commit de referência `f827f4c`. Ele reuniu 62 achados iniciais dos revisores, classificados como 2 críticos, 9 altos, 11 médios e 40 baixos. A segunda verificação recebeu as sete respostas e examinou os 62 achados. Ela confirmou 49, classificou quatro como fraquezas que dependem de outra condição, refutou sete, descartou um por estar fora da segurança e deixou um inconclusivo. A consolidação entre unidades recebeu três das seis respostas e registrou sete novos achados preliminares. Faltam as três respostas e a segunda checagem dos achados novos. As classificações abaixo são as do relatório inicial. A situação foi conferida na branch atual pelo código e pelas verificações já registradas.
 
 | Achados críticos ou altos | Situação na branch |
 | --- | --- |
@@ -36,9 +36,14 @@ O relatório consolidado da Cloudflare registrou 52 de 52 unidades revisadas no 
 | Confirmação de ações do agente de tela do Hand (1) | O modelo ainda participa da classificação que determina se a ação exige confirmação. |
 | Política da janela principal do Tauri (1) | A configuração de produção continua aberta. Há resultados parciais no experimento descrito acima. |
 
+## Correções registradas durante a interrupção
+
+O commit `0c15510` passou a manter localmente pedidos com endereços privados explícitos ou links assinados reconhecidos. Também limitou respostas da busca reversa do Odin, conferiu os destinos das miniaturas, reduziu o custo de decodificar entidades HTML, aplicou um tempo limite à extração de texto de fichas e conferiu caminhos ao remover a proteção de pastas. Os testes usaram dados sintéticos e nenhuma consulta de rede foi necessária para classificar os links.
+
 ## Pendências
 
 - Decidir o fluxo de confirmação ao editar ou gerar outra resposta na nuvem manual. Também está em aberto a portabilidade da aprovação de comandos de rotinas entre computadores.
+- Confirmar por inspeção a política de acesso aos comandos IPC na janela e no iframe da Moneta. Esse é um achado preliminar da revisão entre unidades.
 - Validar a política de conteúdo na janela nativa e nos protocolos personalizados. Revisar a troca de chaves de pastas protegidas, a identificação de serviços locais e os casos ambíguos do classificador de privacidade.
 - Os testes desta rodada usaram arquivos e perfis sintéticos, sem provedores reais ou contas conectadas.
 
