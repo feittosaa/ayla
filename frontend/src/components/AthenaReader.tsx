@@ -12,7 +12,9 @@ function harden(book: BookObject) {
   book.transformTarget?.addEventListener('data', event => {
     const detail = (event as CustomEvent<Detail>).detail;
     const type = String(detail.type);
-    const change = /html/i.test(type) ? withPolicy : /svg/i.test(type) ? cleanSvg : null;
+    // Todo texto que não é estilo passa pela política, qualquer que seja o tipo declarado no livro
+    // (um capítulo com tipo "application/xml" também é desenhado como página).
+    const change = /svg/i.test(type) ? cleanSvg : /css/i.test(type) ? null : (text: string) => withPolicy(text, type);
     if (change) detail.data = Promise.resolve(detail.data).then(data => typeof data === 'string' ? change(data) : data);
   });
 }
