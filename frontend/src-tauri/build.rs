@@ -1,3 +1,7 @@
+#[macro_use]
+#[path = "src/commands.rs"]
+mod commands;
+
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
@@ -24,5 +28,28 @@ fn main() {
         build.include(&out).file(out.join("focus-grab.c")).file("linux/panel.c")
             .flag_if_supported("-Wno-unused-parameter").compile("ayla_panel");
     }
-    tauri_build::build()
+    println!("cargo:rerun-if-changed=src/commands.rs");
+    let permissions = write_app_permissions();
+    let app = tauri_build::AppManifest::new().permissions_path_pattern(permissions);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app))
+        .expect("Não foi possível preparar as permissões da Ayla");
+}
+
+fn write_app_permissions() -> &'static str {
+    use std::fmt::Write as _;
+    macro_rules! command_paths {
+        ($($command:path),* $(,)?) => { &[ $(stringify!($command)),* ] };
+    }
+
+    let mut toml = String::from("[[permission]]\nidentifier = \"ayla-local-commands\"\ncommands.allow = [\n");
+    let mut names = std::collections::HashSet::new();
+    for path in ayla_commands!(command_paths) {
+        let name = path.rsplit("::").next().unwrap().trim();
+        assert!(names.insert(name), "Comando IPC duplicado: {name}");
+        writeln!(toml, "  \"{name}\",").unwrap();
+    }
+    toml.push_str("]\n");
+    let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("ayla-local-commands.toml");
+    std::fs::write(&path, toml).expect("Não foi possível gravar o manifesto da Ayla");
+    Box::leak(path.to_string_lossy().into_owned().into_boxed_str())
 }
