@@ -340,7 +340,7 @@ impl Core {
         let nome = super::recuperacao::palavras(&c.titulo);
         let pasta_dita = c.pastas.iter().flat_map(|p| super::recuperacao::palavras(p)).any(|w| !nome.contains(&w) && ditas.iter().any(|d| super::recuperacao::cita(d, &w)));
         let nome_dito = nome.iter().any(|w| ditas.iter().any(|d| super::recuperacao::cita(d, w)));
-        Some(NotaCitada { titulo: c.titulo.clone(), inicio: texto, contexto, certa: pasta_dita && nome_dito })
+        Some(NotaCitada { titulo: c.titulo.clone(), caminho: c.nota.clone(), inicio: texto, contexto, certa: pasta_dita && nome_dito })
     }
     /// Raízes de notas que a conversa enxerga, já indexadas: (chave, nome).
     async fn note_roots(&self, prefs: &Preferences, project: Option<&str>) -> Vec<(String, String)> {
@@ -1308,7 +1308,7 @@ pub const DEFAULT_TITLE: &str = "Nova conversa";
 /// Título provisório: primeiras palavras do pedido, sem quebras nem pontuação final.
 /// Pedido para a resposta virar nota: o modelo escreve a nota inteira, pronta para guardar.
 const NO_ACTIONS: &str = "\n\nNesta resposta você só escreve texto: não mexe no computador, nos arquivos nem no sistema da pessoa. Nunca diga que fez, definiu, moveu, abriu, apagou ou mudou algo no computador. Se ela pedir uma ação dessas, diga que ainda não fez e que ela pode pedir de novo marcando \"Usar o computador\" (ícone do Hand, embaixo da caixa de mensagem) para você mostrar os passos antes.";
-const NOTE_WRITING: &str = "\n\nA pessoa pediu que esta resposta vire uma nota na Athena; a Ayla guarda a nota sozinha depois. Escreva a nota completa em Markdown, começando por um título com \"# \", com o conteúdo pedido (crie o que ela pediu, usando as notas dela como base quando houver). Não diga que vai criar ou que criou a nota e não escreva frases de conversa antes ou depois. Escreva conteúdo novo, seguindo o que a pessoa pediu: não copie o texto de notas existentes nem de respostas anteriores (use-os só como base para continuar a história).";
+const NOTE_WRITING: &str = "\n\nA pessoa pediu que esta resposta vire uma nota na Athena; a Ayla guarda a nota sozinha depois. Escreva a nota completa em Markdown, começando por um título com \"# \", com o conteúdo pedido (crie o que ela pediu, usando as notas dela como base quando houver). Não diga que vai criar ou que criou a nota e não escreva frases de conversa antes ou depois. Numa nota nova (o próximo gancho, um capítulo, um texto novo), escreva conteúdo novo, seguindo o que a pessoa pediu: não copie o texto de notas existentes nem de respostas anteriores (use-os só como base para continuar a história). Se ela pedir para corrigir, revisar ou refazer uma nota que já existe, reescreva essa nota inteira, do começo ao fim: mantenha tudo o que ela não pediu para mudar, aplique a mudança em todas as partes que ela afeta e não pare no começo nem resuma.";
 
 /// Guarda a resposta como nota: na pasta da nota em que se baseou (no cofre ou projeto dela) ou,
 /// sem base, nas notas da Athena (ou do projeto da conversa). Devolve a linha que avisa onde ficou.
@@ -2453,6 +2453,18 @@ pub async fn chat<R: tauri::Runtime>(
                 notes.retain(|(_,_,p)|*p!=path);
                 if let Ok(note)=super::note_offer::read(&state,&prefs,&path,project.as_ref().map(|p|p.id.as_str())){notes.insert(0,(note.title,note.text,path));}
                 if writing_note{system.push_str(&format!("\nTítulo da nova nota: {next}."));}
+            }else if writing_note{
+                // Corrigir ou refazer uma nota citada: ela entra inteira. Só com o primeiro trecho, o
+                // modelo reescrevia o começo e parava ("recria o gancho 10.2 inteiro").
+                let recente=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+                if let Some(citada)=state.nota_citada(&prefs,&request.message,&recente,project.as_ref().map(|p|p.id.as_str())).await{
+                    let limite=selection.as_ref().map_or(super::note_offer::MAX_CHARS,|m|state.runtime.context_for(m,&prefs) as usize).max(super::note_offer::MAX_CHARS);
+                    if let Ok(note)=super::note_offer::read_up_to(&state,&prefs,&citada.caminho,project.as_ref().map(|p|p.id.as_str()),limite){
+                        notes.retain(|(_,_,p)|*p!=citada.caminho);
+                        let aviso=if note.cut{"\n\n(A nota é maior que o que cabe aqui: este é o começo dela.)"}else{""};
+                        notes.insert(0,(note.title,format!("{}{aviso}",note.text),citada.caminho));
+                    }
+                }
             }
             // A ficha do personagem citado vem primeiro (só as páginas dele).
             if let Some(chave)=&ficha_do_pedido{if let Ok(f)=super::note_offer::read(&state,&prefs,chave,project.as_ref().map(|p|p.id.as_str())){notes.insert(0,(f.title,f.text,chave.clone()));}}
@@ -3665,6 +3677,29 @@ mod tests {
 
     /// Relato de 10/12/2026: numa pergunta sobre o RPG, uma nota de outra raiz que só dividia a
     /// palavra "combate" foi junto. Sem modelo (citação e palavras): o nome dito pela metade acha o
+    /// "Corrige o gancho 10.2 todo": a nota citada é achada pelo caminho e lida inteira, mesmo
+    /// maior que o limite de uma nota oferecida (antes só o primeiro trecho chegava ao modelo).
+    #[tokio::test]
+    async fn nota_citada_para_reescrever_vem_inteira() {
+        let root = std::env::temp_dir().join(format!("ayla-nota-inteira-{}", store::id()));
+        let core = Core::open(root.clone()).unwrap();
+        let rpg = root.join("cofres/wilderfeast");
+        let prefs = Preferences { athena_vaults: vec![rpg.to_string_lossy().into_owned()], ..Preferences::default() };
+        let arquivo = rpg.join("Ganchos/Ato 1/Gancho 10.2.md");
+        fs::create_dir_all(arquivo.parent().unwrap()).unwrap();
+        let meio = "O grupo atravessa a ilha e conversa ao redor da fogueira. ".repeat(400);
+        fs::write(&arquivo, format!("# A Última Noite de Estrelas\n\n## Reencontro incompleto\nAdam salvou Kael e Boreas.\n\n{meio}\n\n# Time skip\nUm ano se passa.")).unwrap();
+        fs::write(rpg.join("Ganchos/Ato 1/Gancho 9.md"), "# Gancho 9\nOutra cena.").unwrap();
+        let pedido = "ayla, no gancho 10.2 o Boreas vai sim estar presente, corrige pra mim o gancho todo";
+        let citada = core.nota_citada(&prefs, pedido, "", None).await.expect("a nota citada");
+        assert_eq!(citada.titulo, "Gancho 10.2");
+        assert!(citada.caminho.ends_with("Ganchos/Ato 1/Gancho 10.2.md"), "{}", citada.caminho);
+        let nota = super::super::note_offer::read_up_to(&core, &prefs, &citada.caminho, None, 32_768).unwrap();
+        assert!(!nota.cut && nota.text.contains("# Time skip") && nota.text.len() > super::super::note_offer::MAX_CHARS, "a nota inteira, até o fim");
+        assert!(super::super::note_offer::read(&core, &prefs, &citada.caminho, None).unwrap().cut, "a leitura comum continua com o limite");
+        let _ = fs::remove_dir_all(root);
+    }
+
     /// personagem; o cofre citado pelo nome deixa só as notas dele; nada de outra raiz entra.
     #[tokio::test]
     async fn notas_do_pedido_pela_citacao_e_do_mesmo_cofre() {

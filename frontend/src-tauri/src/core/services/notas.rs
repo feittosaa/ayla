@@ -171,7 +171,7 @@ pub async fn athena_set_banner(app: tauri::AppHandle, state: tauri::State<'_, Co
 
 /// Nota citada com clareza no pedido: título, começo, onde fica (pasta e vizinhas) e se o pedido
 /// cita o nome e a pasta juntos (aí não há o que desempatar).
-pub(in crate::core) struct NotaCitada { pub titulo: String, pub inicio: String, pub contexto: String, pub certa: bool }
+pub(in crate::core) struct NotaCitada { pub titulo: String, pub caminho: String, pub inicio: String, pub contexto: String, pub certa: bool }
 
 /// Notas indexadas das raízes como candidatas (título, apelidos, pastas) e o primeiro trecho de
 /// cada uma. Um cofre citado pelo nome ("as ideias do antaris"), no pedido ou na conversa recente,

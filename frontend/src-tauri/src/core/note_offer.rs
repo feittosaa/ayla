@@ -125,10 +125,15 @@ fn title_of(path: &str) -> String {
 /// Lê a nota só se ela estiver numa raiz visível da Athena (o projeto da conversa, cofres
 /// disponíveis e as notas da Ayla) e aparecer na lista dela, que já deixa de fora o que é trancado.
 pub fn read(state: &Core, prefs: &Preferences, path: &str, project: Option<&str>) -> Result<Note, String> {
+    read_up_to(state, prefs, path, project, MAX_CHARS)
+}
+
+/// `read` com outro limite de caracteres (uma nota inteira para reescrever).
+pub fn read_up_to(state: &Core, prefs: &Preferences, path: &str, project: Option<&str>, max: usize) -> Result<Note, String> {
     // Ficha de personagem (PDF do cofre): só as páginas dele, em texto.
     if path.starts_with("ficha:") {
         let (title, text) = super::services::ficha_como_texto(state, prefs, path)?;
-        let (text, cut) = cut(&text, MAX_CHARS);
+        let (text, cut) = cut(&text, max);
         return Ok(Note { title, path: path.to_string(), text, cut });
     }
     let full = Path::new(path);
@@ -139,7 +144,7 @@ pub fn read(state: &Core, prefs: &Preferences, path: &str, project: Option<&str>
         let relative = relative.to_string_lossy().to_string();
         if !athena::list(&root.path).iter().any(|n| n.path == relative) { continue; }
         let (text, _) = athena::read(&root.path, &relative)?;
-        let (text, cut) = cut(&text, MAX_CHARS);
+        let (text, cut) = cut(&text, max);
         return Ok(Note { title: title_of(&relative), path: path.to_string(), text, cut });
     }
     Err("Essa nota não está mais na Athena".into())
