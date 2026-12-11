@@ -382,25 +382,6 @@ pub fn png(pdf: &Path, pagina: u32, dpi: u32) -> Result<Vec<u8>, String> {
 }
 
 
-/// Confere um mapa vindo da interface: nome, páginas, campos com chave única e caixas válidas.
-pub fn validar(mapa: &Mapa) -> Result<(), String> {
-    if mapa.nome.trim().is_empty() || mapa.nome.chars().count() > 80 { return Err("Dê um nome ao modelo de ficha (até 80 letras)".into()); }
-    if !(1..=20).contains(&mapa.paginas) { return Err("Uma ficha ocupa de 1 a 20 páginas".into()); }
-    if mapa.campos.is_empty() || mapa.campos.len() > 300 { return Err("O mapa precisa de 1 a 300 campos".into()); }
-    let mut ids = std::collections::BTreeSet::new();
-    for campo in &mapa.campos {
-        if campo.id.is_empty() || slug(&campo.id) != campo.id || !ids.insert(campo.id.as_str()) {
-            return Err(format!("Campo “{}”: a chave precisa ser única, sem acentos nem espaços", campo.rotulo));
-        }
-        let [x0, y0, x1, y1] = campo.caixa;
-        if campo.rotulo.trim().is_empty() || campo.pagina >= mapa.paginas || !(x0 < x1 && y0 < y1) || campo.caixa.iter().any(|v| !v.is_finite() || *v < 0.0 || *v > 20_000.0) {
-            return Err(format!("Campo “{}”: posição ou página inválida", campo.rotulo));
-        }
-        if let Tipo::Bolinhas { maximo } = campo.tipo { if !(1..=20).contains(&maximo) { return Err(format!("Campo “{}”: de 1 a 20 bolinhas", campo.rotulo)); } }
-    }
-    Ok(())
-}
-
 /// Valores vindos da interface ou da IA, conferidos contra o mapa: só campos que existem, do tipo
 /// certo, bolinhas entre 0 e o máximo, textos com tamanho razoável.
 pub fn conferir(mapa: &Mapa, valores: &Valores) -> Result<Valores, String> {

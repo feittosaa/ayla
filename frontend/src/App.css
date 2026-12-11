@@ -1148,43 +1148,6 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .iris-move-row small { margin-left: auto; font-weight: 400; opacity: .7; }
 .iris-move-warning { color: var(--ayla-warning, var(--ayla-move-warning)) !important; }
 
-/* Fichas de RPG (Iris): ligar, editar valores com prévia e montar o mapa do modelo. */
-.iris-ficha-error { margin: var(--space-8) var(--space-24) 0; }
-.iris-ficha-stage { overflow-y: auto; padding: var(--space-8) var(--space-24) var(--space-24); display: flex; flex-direction: column; align-items: center; gap: var(--space-16); }
-.iris-ficha-page { position: relative; width: min(100%, 760px); flex: none; background: var(--ayla-white); box-shadow: 0 4px 18px var(--ayla-shade-40); }
-.iris-ficha-page > img { display: block; width: 100%; height: auto; user-select: none; }
-.iris-ficha-page > p { padding: var(--space-40); color: var(--ayla-preview-ink); text-align: center; }
-.iris-ficha-box { position: absolute; border: 1.5px solid var(--ayla-field-outline); background: var(--ayla-field-fill); border-radius: 2px; cursor: move; touch-action: none; }
-.iris-ficha-box small { position: absolute; left: 0; bottom: 100%; padding: 0 var(--space-4); font-size: 10px; line-height: 14px; white-space: nowrap; color: var(--ayla-white); background: var(--ayla-field-outline); border-radius: 2px 2px 0 0; pointer-events: none; opacity: 0; }
-.iris-ficha-box:hover small, .iris-ficha-box.selected small { opacity: 1; }
-.iris-ficha-box.selected { border-color: var(--ayla-accent); background: var(--ayla-field-selected-fill); z-index: 2; }
-.iris-ficha-box.selected small { background: var(--ayla-accent); color: var(--ayla-on-accent); }
-.iris-ficha-resize { position: absolute; right: -5px; bottom: -5px; width: 10px; height: 10px; background: var(--ayla-accent); border-radius: 2px; cursor: nwse-resize; opacity: 0; }
-.iris-ficha-box.selected .iris-ficha-resize { opacity: 1; }
-.iris-ficha-tabs { display: flex; gap: var(--space-6); }
-.app-shell .iris-ficha-tabs button { padding: var(--space-4) var(--space-12); border: 1px solid var(--ayla-tint-14); border-radius: 6px; background: transparent; color: var(--ayla-media-text-soft); font-size: 13px; }
-.app-shell .iris-ficha-tabs button[aria-selected="true"] { border-color: var(--ayla-accent); color: var(--ayla-accent); }
-.iris-ficha .iris-editor-panel label { display: flex; flex-direction: column; gap: var(--space-4); color: var(--ayla-media-muted); }
-.iris-ficha .iris-editor-panel input, .iris-ficha .iris-editor-panel select, .iris-ficha .iris-editor-panel textarea { font: inherit; color: var(--ayla-media-text); background: var(--ayla-tint-5); border: 1px solid var(--ayla-tint-14); border-radius: 6px; padding: var(--space-6) var(--space-8); min-width: 0; }
-.iris-ficha .iris-editor-panel textarea { resize: vertical; }
-.iris-ficha .iris-editor-row label { flex: 1; }
-.app-shell .iris-ficha-item { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-8) var(--space-10); border: 1px solid var(--ayla-tint-12); border-radius: 8px; background: var(--ayla-tint-3); color: var(--ayla-media-text); text-align: left; }
-.app-shell .iris-ficha-item:hover { border-color: var(--ayla-accent); }
-.iris-ficha-item small { color: var(--ayla-media-hint); overflow-wrap: anywhere; }
-.iris-ficha-form section { gap: var(--space-10); }
-.iris-ficha-field { display: flex; flex-direction: column; gap: var(--space-4); color: var(--ayla-media-label); }
-.iris-ficha-field > span { font-size: 12px; color: var(--ayla-media-muted); }
-.iris-ficha-dots { display: flex; align-items: center; gap: var(--space-6); }
-.app-shell .iris-ficha-dots button { flex: 0 0 20px; width: 20px; height: 20px; min-width: 0; min-height: 0; box-sizing: border-box; aspect-ratio: 1; padding: 0; border-radius: 50%; border: 2px solid var(--ayla-media-disabled); background: transparent; }
-.app-shell .iris-ficha-dots button[aria-pressed="true"] { background: var(--ayla-accent); border-color: var(--ayla-accent); }
-.iris-ficha-traco { display: grid; grid-template-columns: 1fr auto; gap: var(--space-4); padding: var(--space-6); border: 1px solid var(--ayla-tint-8); border-radius: 6px; }
-.iris-ficha-traco textarea { grid-column: 1 / -1; }
-.iris-ficha-list { display: flex; flex-direction: column; gap: var(--space-2); max-height: 260px; overflow-y: auto; }
-.app-shell .iris-ficha-list button { display: flex; justify-content: space-between; gap: var(--space-8); padding: var(--space-4) var(--space-8); border: 0; border-radius: 6px; background: transparent; color: var(--ayla-media-text-soft); text-align: left; font-size: 12.5px; }
-.app-shell .iris-ficha-list button[aria-pressed="true"] { background: var(--ayla-tint-8); color: var(--ayla-accent); }
-.iris-ficha-list small { color: var(--ayla-media-disabled); white-space: nowrap; }
-.iris-ficha-actions { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: var(--space-8); padding-top: var(--space-10); background: var(--ayla-media-bg); }
-.app-shell .iris-ficha .ghost-button.iris-outline-button { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-6); }
 /* Cartão da conversa. */
 .chat-ficha { display: flex; flex-direction: column; gap: var(--space-10); margin-top: var(--space-10); padding: var(--space-12) var(--space-14); border: 1px solid var(--ayla-border); border-radius: calc(12px * var(--ayla-round, 1)); background: var(--ayla-panel); max-width: 560px; }
 .chat-ficha header { display: flex; flex-direction: column; gap: var(--space-2); }
