@@ -194,6 +194,19 @@ pub fn embeddable_csp(policy: &str) -> String {
         .join("; ")
 }
 
+/// Confere a origem da página antes de adaptar o cabeçalho para o serviço local.
+fn embedded_post(headers: &tauri::http::HeaderMap) -> bool {
+    use tauri::http::header;
+    let origin = if cfg!(windows) { "http://moneta.localhost" } else { "moneta://localhost" };
+    if let Some(value) = headers.get(header::ORIGIN) {
+        return value.as_bytes() == origin.as_bytes();
+    }
+    // No WebKitGTK, fetch no protocolo interno pode trazer Referer sem Origin.
+    headers.get(header::REFERER).is_some_and(|value| {
+        value.to_str().ok().and_then(|url| url.strip_prefix(origin)).is_some_and(|path| path.starts_with('/'))
+    })
+}
+
 /// Caminho pedido pela página; recusa o que não for caminho absoluto simples e a entrada por URL
 /// com chave, que a Ayla não usa (ela envia a chave no cabeçalho).
 pub fn safe_path(path_and_query: &str) -> Option<&str> {
@@ -621,6 +634,9 @@ impl Organ {
         if ![Method::GET, Method::HEAD, Method::POST].contains(&method) {
             return reply(StatusCode::METHOD_NOT_ALLOWED, "Método não permitido.");
         }
+        if method == Method::POST && !embedded_post(request.headers()) {
+            return reply(StatusCode::FORBIDDEN, "Origem da solicitação inválida.");
+        }
         let Some(key) = self.access_key() else {
             return reply(StatusCode::SERVICE_UNAVAILABLE, "A Moneta ainda não está pronta.");
         };
@@ -641,7 +657,8 @@ impl Organ {
             Ok(response) => response,
             Err(_) => return reply(StatusCode::BAD_GATEWAY, "A Moneta não está respondendo."),
         };
-        let mut builder = Response::builder().status(response.status());
+        let mut builder = Response::builder().status(response.status())
+            .header(header::REFERRER_POLICY, "same-origin");
         for (name, value) in response.headers() {
             if name == header::CONTENT_SECURITY_POLICY {
                 if let Ok(policy) = value.to_str() {
@@ -655,7 +672,6 @@ impl Organ {
                 header::CONTENT_DISPOSITION,
                 header::CACHE_CONTROL,
                 header::X_CONTENT_TYPE_OPTIONS,
-                header::REFERRER_POLICY,
             ]
             .contains(name)
                 || name.as_str() == "permissions-policy"
@@ -679,6 +695,20 @@ impl Organ {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moneta_proxy_requires_the_embedded_page_for_post() {
+        use tauri::http::{header, HeaderMap};
+        let origin = if cfg!(windows) { "http://moneta.localhost" } else { "moneta://localhost" };
+        let mut headers = HeaderMap::new();
+        assert!(!embedded_post(&headers));
+        headers.insert(header::REFERER, format!("{origin}/contas").parse().unwrap());
+        assert!(embedded_post(&headers));
+        headers.insert(header::ORIGIN, "https://example.invalid".parse().unwrap());
+        assert!(!embedded_post(&headers));
+        headers.insert(header::ORIGIN, origin.parse().unwrap());
+        assert!(embedded_post(&headers));
+    }
 
     #[test]
     fn spending_is_summed_exactly_by_month_and_category() {
@@ -861,7 +891,7 @@ mod tests {
         assert_eq!(organ.forward(get("/entrar?chave=x")).await.status(), 403);
 
         let post = tauri::http::Request::builder().method("POST").uri("moneta://localhost/api/naoexiste")
-            .header("content-type", "application/json").body(b"{}".to_vec()).unwrap();
+            .header("content-type", "application/json").header("origin", "moneta://localhost").body(b"{}".to_vec()).unwrap();
         assert_ne!(organ.forward(post).await.status(), 403, "a origem da Moneta é aceita nas escritas");
 
         organ.stop(true);
