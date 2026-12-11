@@ -833,6 +833,8 @@ Revisão de segurança, correção, desempenho e organização com as skills sec
 
 - **Moneta:** a Ayla confere a origem antes de encaminhar uma escrita. O cabeçalho de referência fica restrito à própria origem da Moneta e dá suporte às versões do WebKitGTK que o enviam no lugar de Origin em pedidos JavaScript. Um formulário e um pedido JavaScript sintéticos confirmaram os dois casos no WebKitGTK. Os nove testes focados e 421 testes da suíte Rust passaram. A nova release foi instalada após verificar inicialização, encerramento e integridade do SQLite. O teste de contrato também passou com o servidor oficial da Moneta no commit fixado, executado por Node 22 em perfil descartável. GET autenticado e POSTs válidos chegaram ao servidor, e a Ayla recusou um POST sem origem. A execução via Docker e o Windows ainda precisam de validação.
 
+- **Notas na nuvem:** no envio, a Ayla repete a checagem local na versão recém-lida da nota. Sem modelo local, veredito válido ou uma nota classificada como pública, o envio é interrompido. Os três testes focados e 421 testes Rust passaram. A release foi instalada após o teste desktop em perfil descartável. A vinculação entre os caminhos oferecidos e a confirmação do pedido segue pendente.
+
 ### Depois
 
 Athena e outros órgãos → Biblioteca e retrospectivas. Mercúrio permanece como proposta de comparação de preços. Evolução de voz e multimodalidade será guiada pelos casos de uso e medições do P1. Instalação Linux por terminal entrou na rodada desktop acima. O port Windows e seu instalador .exe terão escopo próprio.
