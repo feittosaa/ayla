@@ -17,10 +17,12 @@ A revisão foi feita na branch `feature/auditoria-codigo`, criada de `developmen
 - A release Linux compilou. A inicialização, o encerramento e a integridade do SQLite passaram em perfil descartável. O executável local foi substituído e comparado byte a byte com a compilação.
 - No WebKitGTK sobre um monitor Wayland virtual, os dois layouts abriram, permitiram seleção de texto e passaram pela troca de capítulos com eventos de teclado e roda no contêiner e por navegação direta. O teste conferiu que os iframes estavam com scripts desativados. A falha anterior ocorreu porque o ambiente Broadway entregou ao paginador uma área de exibição de tamanho zero.
 
+- Uma política de conteúdo experimental em WebKitGTK passou com Mermaid, PDF.js e os dois layouts de EPUB, servidos por HTTP local. A adoção na janela principal ainda depende de testes no Tauri com a ponte IPC, os protocolos internos e as imagens HTTPS da interface.
+
 ## Pendências
 
 - Decidir o fluxo de confirmação ao editar ou gerar outra resposta na nuvem manual. Também está em aberto a portabilidade da aprovação de comandos de rotinas entre computadores.
-- Validar a compatibilidade de uma política de conteúdo na janela principal, incluindo Mermaid, PDF.js e EPUB. Revisar a troca de chaves de pastas protegidas, a identificação de serviços locais e os casos ambíguos do classificador de privacidade.
+- Validar a política de conteúdo na janela nativa e nos protocolos personalizados. Revisar a troca de chaves de pastas protegidas, a identificação de serviços locais e os casos ambíguos do classificador de privacidade.
 - Os testes desta rodada usaram arquivos e perfis sintéticos, sem provedores reais ou contas conectadas.
 
 Os commits da branch e a seção **Auditoria do código** de `pipeline.md` registram a relação entre as mudanças e suas verificações.
