@@ -1032,7 +1032,10 @@ pub async fn run(command: &str, cwd: &Path, timeout: Duration) -> Result<Saida, 
     if command.trim().is_empty() { return Err("Comando vazio".into()); }
     let mut child = tokio::process::Command::new("bash").arg("-lc").arg(command).current_dir(cwd)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        // Grupo próprio: no fim do tempo, os filhos (pipeline, `&`) saem junto com o bash.
+        .process_group(0)
         .kill_on_drop(true).spawn().map_err(|_| "Não foi possível rodar o comando")?;
+    let group = child.id();
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else { return Err("Não foi possível rodar o comando".into()) };
     // Guarda só o começo da saída e descarta o resto enquanto o comando roda: um `cat` de um
     // arquivo grande não enche a memória (antes, tudo era juntado e só depois cortado).
@@ -1043,7 +1046,10 @@ pub async fn run(command: &str, cwd: &Path, timeout: Duration) -> Result<Saida, 
     match tokio::time::timeout(timeout, work).await {
         Ok(Ok((status, stdout, a, stderr, b))) => Ok(Saida { code: status.code(), stdout, stderr, cortado: a || b, tempo_esgotado: false }),
         Ok(Err(_)) => Err("O comando parou".into()),
-        Err(_) => Ok(Saida { code: None, stdout: String::new(), stderr: String::new(), cortado: false, tempo_esgotado: true }),
+        Err(_) => {
+            if let Some(pid) = group { let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).status(); }
+            Ok(Saida { code: None, stdout: String::new(), stderr: String::new(), cortado: false, tempo_esgotado: true })
+        }
     }
 }
 
@@ -1468,6 +1474,12 @@ mod tests {
         let curta = run("printf 'olá'", &home, Duration::from_secs(5)).await.unwrap();
         assert_eq!((curta.stdout.as_str(), curta.cortado), ("olá", false));
         assert!(run("sleep 5", &home, Duration::from_millis(200)).await.unwrap().tempo_esgotado);
+        // Os filhos do pipeline também saem no fim do tempo.
+        let marca = format!("sleep 29.{}", std::process::id());
+        assert!(run(&format!("{marca} | cat"), &home, Duration::from_millis(300)).await.unwrap().tempo_esgotado);
+        std::thread::sleep(Duration::from_millis(300));
+        let vivos = std::process::Command::new("pgrep").args(["-f", &marca]).output().unwrap();
+        assert!(vivos.stdout.is_empty(), "filhos ainda rodando");
     }
 
     #[test]
