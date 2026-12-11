@@ -12,7 +12,7 @@ A revisão foi feita na branch `feature/auditoria-codigo`, criada de `developmen
 
 ## Verificação de 11 de dezembro
 
-- Rust passou com 423 testes aprovados e 47 ignorados na suíte padrão. Um dos testes ignorados, de edição de vídeo com FFmpeg, passou separadamente.
+- Rust passou com 424 testes aprovados e 47 ignorados na suíte padrão. Um dos testes ignorados, de edição de vídeo com FFmpeg, passou separadamente.
 - A criação e importação concorrentes passaram no conjunto de 19 testes focados da Athena.
 - O cliente passou com 80 testes, checagem de tipos, lint e build.
 - A release Linux compilou. A inicialização, o encerramento e a integridade do SQLite passaram em perfil descartável. O executável local foi substituído e comparado byte a byte com a compilação.
@@ -43,7 +43,7 @@ O commit `0c15510` passou a manter localmente pedidos com endereços privados ex
 ## Pendências
 
 - Decidir o fluxo de confirmação ao editar ou gerar outra resposta na nuvem manual. Também está em aberto a portabilidade da aprovação de comandos de rotinas entre computadores.
-- Confirmar por inspeção a política de acesso aos comandos IPC na janela e no iframe da Moneta. Esse é um achado preliminar da revisão entre unidades.
+- O manifesto IPC passou a limitar os comandos da Ayla à janela principal e à Athena, com um teste que recusa um comando na janela separada da Moneta. A integração no iframe da janela principal continua em revisão.
 - Validar a política de conteúdo na janela nativa e nos protocolos personalizados. Revisar a troca de chaves de pastas protegidas, a identificação de serviços locais e os casos ambíguos do classificador de privacidade.
 - Os testes desta rodada usaram arquivos e perfis sintéticos, sem provedores reais ou contas conectadas.
 

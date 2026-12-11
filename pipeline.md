@@ -837,6 +837,8 @@ Revisão de segurança, correção, desempenho e organização com as skills sec
 
 - **Revalidação de `0c15510`:** links com rede local explícita ou assinatura reconhecida ficam no computador. A revisão também corrigiu leitura de entidades HTML, tamanho das respostas da busca reversa, origem das miniaturas, tempo limite do leitor de fichas e caminhos ao remover a proteção da Athena. A suíte Rust passou com 423 testes aprovados e 47 ignorados. A release correspondente passou no desktop descartável e foi instalada.
 
+- **Permissões IPC:** o Tauri passou a aplicar um manifesto de comandos da Ayla gerado a partir do mesmo registro do handler. Os comandos estão liberados apenas para as janelas locais principal e Athena. Um teste da política permitiu a leitura de conversas nas duas janelas e recusou a chamada na janela separada da Moneta. O enquadramento da Moneta dentro da janela principal continua em revisão. A suíte Rust passou com 424 testes. A release passou pela inicialização, pelo encerramento e pela conferência do banco em perfil descartável e foi instalada.
+
 ### Depois
 
 Athena e outros órgãos → Biblioteca e retrospectivas. Mercúrio permanece como proposta de comparação de preços. Evolução de voz e multimodalidade será guiada pelos casos de uso e medições do P1. Instalação Linux por terminal entrou na rodada desktop acima. O port Windows e seu instalador .exe terão escopo próprio.
