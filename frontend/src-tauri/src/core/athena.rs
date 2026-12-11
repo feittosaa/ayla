@@ -218,7 +218,7 @@ pub fn collect_files(sources: &[PathBuf]) -> (Vec<(String, PathBuf)>, usize) {
 }
 
 /// Copia os anexos coletados para a pasta da raiz, sem sobrescrever ("Foto 2.png"); a cópia passa
-/// por um temporário oculto, então um arquivo pela metade nunca aparece.
+/// por um temporário oculto antes de tentar publicar o arquivo com um nome livre.
 pub fn import_files(root: &Path, folder: &str, files: &[(String, PathBuf)]) -> Result<usize, String> {
     let folder = safe_folder(folder).ok_or("Pasta inválida")?;
     let mut count = 0;
@@ -228,14 +228,18 @@ pub fn import_files(root: &Path, folder: &str, files: &[(String, PathBuf)]) -> R
         let stem = wanted.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = wanted.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let parent = wanted.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut target = wanted.clone();
-        let mut n = 2;
-        while root.join(&target).exists() { target = parent.join(format!("{stem} {n}.{ext}")); n += 1; }
-        let destination = root.join(&target);
-        fs::create_dir_all(root.join(&parent)).map_err(|_| "Não foi possível criar a pasta")?;
-        let temporary = root.join(&parent).join(format!(".{stem}.{ext}.ayla-tmp"));
-        fs::copy(source, &temporary).and_then(|_| fs::rename(&temporary, &destination))
-            .map_err(|_| { let _ = fs::remove_file(&temporary); format!("Não foi possível copiar {}", relative) })?;
+        let wanted = root.join(wanted);
+        let parent = root.join(parent);
+        fs::create_dir_all(&parent).map_err(|_| "Não foi possível criar a pasta")?;
+        super::atomic_file::create_unique(
+            &wanted,
+            |file| {
+                let mut source = fs::File::open(source)?;
+                std::io::copy(&mut source, file)?;
+                file.set_permissions(source.metadata()?.permissions())
+            },
+            |n| if n == 1 { wanted.clone() } else { parent.join(format!("{stem} {n}.{ext}")) },
+        ).map_err(|_| format!("Não foi possível copiar {relative}"))?;
         count += 1;
     }
     Ok(count)
@@ -248,13 +252,7 @@ pub fn import_into(root: &Path, folder: &str, notes: &[(String, String)]) -> Res
     for (relative, content) in notes {
         let base = folder.join(relative);
         // `with_extension` trocaria o ".2" de "Gancho 10.2" e conferiria o nome errado.
-        let mut target = PathBuf::from(format!("{}.md", base.to_string_lossy()));
-        let mut n = 2;
-        while root.join(&target).exists() {
-            target = PathBuf::from(format!("{} {n}.md", base.to_string_lossy()));
-            n += 1;
-        }
-        write(root, &relative_string(&target), content, None)?;
+        create_named_note(root, &base, content)?;
         count += 1;
     }
     Ok(count)
@@ -504,16 +502,24 @@ pub fn create(root: &Path, title: &str, content: &str) -> Result<String, String>
 /// Cria a nota dentro de uma pasta da raiz.
 pub fn create_in(root: &Path, folder: &str, title: &str, content: &str) -> Result<String, String> {
     let folder = safe_folder(folder).ok_or("Pasta inválida")?;
-    let base = file_name(title);
-    let mut relative = folder.join(format!("{base}.md"));
-    let mut n = 2;
-    while root.join(&relative).exists() {
-        relative = folder.join(format!("{base} {n}.md"));
-        n += 1;
+    create_named_note(root, &folder.join(file_name(title)), content)
+}
+
+fn create_named_note(root: &Path, base: &Path, content: &str) -> Result<String, String> {
+    let base = base.to_str().ok_or("Nota inválida")?;
+    let first = safe_relative(&format!("{base}.md")).ok_or("Nota inválida")?;
+    if content.len() as u64 > MAX_NOTE_BYTES {
+        return Err("Nota grande demais".into());
     }
-    let relative = relative_string(&relative);
-    write(root, &relative, content, None)?;
-    Ok(relative)
+    let path = root.join(&first);
+    let dir = path.parent().ok_or("Nota inválida")?;
+    fs::create_dir_all(dir).map_err(|_| "Não foi possível criar a pasta da nota")?;
+    let result = super::atomic_file::create_unique(
+        &path,
+        |file| file.write_all(content.as_bytes()),
+        |n| if n == 1 { path.clone() } else { root.join(format!("{base} {n}.md")) },
+    ).map_err(|_| "Não foi possível salvar a nota")?;
+    Ok(relative_string(result.strip_prefix(root).map_err(|_| "Nota inválida")?))
 }
 
 /// Links wiki de uma nota: alvos de `[[alvo]]`, `[[alvo|apelido]]` e `[[alvo#seção]]`.
@@ -1434,6 +1440,26 @@ mod tests {
             assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o640);
         }
         assert_eq!(fs::read_to_string(vizinho).unwrap(), "rascunho");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn criacao_e_importacao_concorrentes_preservam_as_duas_notas() {
+        let dir = temp();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                barrier.wait();
+                create(&dir, "Ideias", "nova").unwrap()
+            });
+            barrier.wait();
+            assert_eq!(import_into(&dir, "", &[("Ideias".into(), "importada".into())]).unwrap(), 1);
+            a.join().unwrap();
+        });
+        let mut notes = [read(&dir, "Ideias.md").unwrap().0, read(&dir, "Ideias 2.md").unwrap().0];
+        notes.sort();
+        assert_eq!(notes, ["importada", "nova"]);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         fs::remove_dir_all(dir).unwrap();
     }
 

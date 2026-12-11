@@ -2,7 +2,51 @@
 use std::{fs, io::{self, Write}, path::Path};
 
 pub(super) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let temp = path.with_file_name(format!(".ayla-{}.tmp", super::store::id()));
+    stage(path, |file| file.write_all(bytes), |temp| fs::rename(temp, path), Some(path))
+}
+
+/// Prepara um arquivo uma vez e escolhe um destino que ainda não existe.
+pub(super) fn create_unique(
+    first: &Path,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    mut candidate: impl FnMut(usize) -> std::path::PathBuf,
+) -> io::Result<std::path::PathBuf> {
+    stage(first, fill, |temp| {
+        for attempt in 1..=usize::MAX {
+            let path = candidate(attempt);
+            let result = match fs::hard_link(temp, &path) {
+                Err(error) if matches!(error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied) => {
+                    copy_new(temp, &path)
+                }
+                result => result,
+            };
+            match result {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "Sem nome disponível"))
+    }, None)
+}
+
+// Alguns volumes não oferecem hard links. Neles, reserva-se o destino sem sobrescrever.
+fn copy_new(source: &Path, destination: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(source)?;
+    let mut file = open_new(destination)?;
+    let result = (|| {
+        io::copy(&mut source, &mut file)?;
+        file.set_permissions(source.metadata()?.permissions())?;
+        file.sync_all()
+    })();
+    drop(file);
+    if result.is_err() {
+        let _ = fs::remove_file(destination);
+    }
+    result
+}
+
+fn open_new(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -10,11 +54,21 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    options.open(path)
+}
+
+fn stage<T>(
+    path: &Path,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    publish: impl FnOnce(&Path) -> io::Result<T>,
+    preserve_mode: Option<&Path>,
+) -> io::Result<T> {
+    let temp = path.with_file_name(format!(".ayla-{}.tmp", super::store::id()));
     // Só limpar depois que esta chamada tiver criado o arquivo.
-    let mut file = options.open(&temp)?;
+    let mut file = open_new(&temp)?;
     let result = (|| {
-        file.write_all(bytes)?;
-        if let Ok(metadata) = fs::symlink_metadata(path) {
+        fill(&mut file)?;
+        if let Some(metadata) = preserve_mode.and_then(|p| fs::symlink_metadata(p).ok()) {
             if metadata.is_file() {
                 #[cfg(unix)]
                 {
@@ -27,10 +81,8 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
         file.sync_all()?;
         drop(file);
-        fs::rename(&temp, path)
+        publish(&temp)
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
+    let _ = fs::remove_file(temp);
     result
 }
