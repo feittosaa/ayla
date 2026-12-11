@@ -1508,8 +1508,12 @@ fn send_kept(events: &Channel<Value>, extras: &std::sync::Mutex<Value>, event: V
 }
 
 /// Cliente das buscas externas: identificação genérica, sem dados da pessoa.
+/// Cliente das buscas de imagens e trabalhos: só internet pública, também depois de redirecionar.
 fn search_client() -> Result<reqwest::Client, String> {
+    use super::hand_abas::{endereco_publico, SoPublico};
     reqwest::Client::builder().user_agent("Ayla/0.1 (assistente local)").connect_timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::custom(|a| if a.previous().len() < 6 && endereco_publico(a.url().as_str()) { a.follow() } else { a.stop() }))
+        .dns_resolver(SoPublico)
         .timeout(std::time::Duration::from_secs(20)).build().map_err(|_| "Falha ao preparar a busca".into())
 }
 

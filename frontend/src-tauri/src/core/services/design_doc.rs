@@ -183,9 +183,8 @@ fn gravar_extra(state: &Core, file: &Option<String>, root: &Option<String>, path
     }
     let destino = super::free_path(pasta, &sugerido);
     let nome = destino.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or("Nome inválido")?;
-    let tmp = pasta.join(format!(".{nome}.ayla-tmp"));
-    fs::write(&tmp, bytes).map_err(|_| "Não foi possível gravar a página")?;
-    fs::rename(&tmp, &destino).map_err(|_| { let _ = fs::remove_file(&tmp); "Não foi possível gravar a página".to_string() })?;
+    // Temporário exclusivo (um nome previsível seguiria um link plantado na pasta).
+    crate::core::atomic_file::write(&destino, bytes).map_err(|_| "Não foi possível gravar a página")?;
     Ok(json!({"arquivo": junta(&nome), "hash": hash(bytes), "nome": nome}))
 }
 

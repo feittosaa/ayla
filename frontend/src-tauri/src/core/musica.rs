@@ -414,13 +414,17 @@ pub fn genius_pagina(html: &str) -> String {
     texto.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-fn andar(el: scraper::ElementRef<'_>, texto: &mut String) {
+/// Texto da letra; para em 256 níveis (HTML muito aninhado estouraria a pilha).
+fn andar(el: scraper::ElementRef<'_>, texto: &mut String) { andar_ate(el, texto, 0) }
+
+fn andar_ate(el: scraper::ElementRef<'_>, texto: &mut String, nivel: usize) {
+    if nivel > 256 { return; }
     for filho in el.children() {
         if let Some(t) = filho.value().as_text() { texto.push_str(t); continue; }
         if let Some(e) = scraper::ElementRef::wrap(filho) {
             if e.value().attr("data-exclude-from-selection").is_some() { continue; }
             if e.value().name() == "br" { texto.push('\n'); continue; }
-            andar(e, texto);
+            andar_ate(e, texto, nivel + 1);
         }
     }
 }
