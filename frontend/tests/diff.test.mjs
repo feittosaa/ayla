@@ -47,3 +47,13 @@ test('inserção longa entre linhas iguais preserva o índice de cada lado', () 
   assert.deepEqual(ops[5000], { op: 'add', b: 5000 });
   assert.deepEqual(ops[5001], { op: 'same', a: 1, b: 5001 });
 });
+
+test('arquivos grandes e muito diferentes não travam a comparação', () => {
+  const antes = Array.from({ length: 20000 }, (_, i) => `a${i}`);
+  const depois = Array.from({ length: 20000 }, (_, i) => `b${i}`);
+  const t = performance.now();
+  const passos = diffLines(antes, depois);
+  assert.ok(performance.now() - t < 2000, 'sem o rastro do Myers');
+  assert.equal(passos.filter(p => p.op === 'del').length, 20000);
+  assert.equal(passos.filter(p => p.op === 'add').length, 20000);
+});

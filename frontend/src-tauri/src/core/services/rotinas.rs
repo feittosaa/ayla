@@ -162,9 +162,14 @@ async fn checar_preco(state: &Core, r: &Rotina, url: &str, produto: &str) -> Res
     preco_pela_nuvem(state, url, produto).await.map_err(|e| if erro.is_empty() { e } else { format!("{erro}; pela nuvem: {e}") })
 }
 
+/// Página da loja, só da internet pública (o link pode ter vindo de uma rotina proposta pelo modelo).
 async fn baixar_pagina(url: &str) -> Result<String, String> {
+    use crate::core::hand_abas::{endereco_publico, SoPublico};
+    if !endereco_publico(url) { return Err("Use um link público da loja (http ou https)".into()); }
     let client = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+        .redirect(reqwest::redirect::Policy::custom(|a| if a.previous().len() < 6 && endereco_publico(a.url().as_str()) { a.follow() } else { a.stop() }))
+        .dns_resolver(SoPublico)
         .connect_timeout(std::time::Duration::from_secs(10)).timeout(std::time::Duration::from_secs(25)).build().map_err(|_| "Falha ao preparar o acesso")?;
     let response = client.get(url).header("Accept-Language", "pt-BR,pt;q=0.9").send().await.map_err(|_| "A loja não respondeu")?;
     if !response.status().is_success() { return Err(format!("A loja recusou o acesso (HTTP {})", response.status().as_u16())); }

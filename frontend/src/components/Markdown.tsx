@@ -59,6 +59,12 @@ type Props = {
 
 /** Links da web abrem no navegador do sistema (só http/https). Imagens remotas nunca são carregadas
  * (evita rastreamento), só o texto alternativo; imagens anexadas às notas vêm da pasta da nota. */
+/** Endereço sem os escapes; um escape malformado (`%E0%A4%A`) fica como veio em vez de lançar
+ * um erro no meio da renderização, que derrubava a tela inteira. */
+function decoded(text: string) {
+  try { return decodeURIComponent(text); } catch { return text; }
+}
+
 /** Memoizado: na conversa, cada pedaço da resposta não reanalisa as outras mensagens. */
 export default memo(function Markdown({ text, onNoteLink, onTag, media, onAttachment, onWebError, privateLinks, embed, missing }: Props) {
   const source = onNoteLink ? wikiToMarkdown(text, embed) : text;
@@ -70,14 +76,14 @@ export default memo(function Markdown({ text, onNoteLink, onTag, media, onAttach
       const web = href && (/^http:\/\/www\./i.test(href) ? `https://${href.slice(7)}` : /^https?:\/\//i.test(href) ? href : href.startsWith('//') ? `https:${href}` : undefined);
       // Clique com o scroll: abre em segundo plano, sem sair da Ayla.
       const openWeb = (background = false) => { if (web) void native(privateLinks ? 'open_private' : 'open_web', { url: web, background }).catch(e => onWebError?.(errorText(e))); };
-      return <a href={web || href} title={href?.startsWith(WIKI) ? decodeURIComponent(href.slice(WIKI.length)) : web || href} className={href?.startsWith(TAG) ? 'note-tag' : internal ? (href?.startsWith(WIKI) && missing && !isAttachment(decodeURIComponent(href.slice(WIKI.length))) && missing(decodeURIComponent(href.slice(WIKI.length))) ? 'note-link missing' : 'note-link') : undefined} onAuxClick={web ? event => { if (event.button === 1) { event.preventDefault(); openWeb(true); } } : undefined} onClick={event => {
+      return <a href={web || href} title={href?.startsWith(WIKI) ? decoded(href.slice(WIKI.length)) : web || href} className={href?.startsWith(TAG) ? 'note-tag' : internal ? (href?.startsWith(WIKI) && missing && !isAttachment(decoded(href.slice(WIKI.length))) && missing(decoded(href.slice(WIKI.length))) ? 'note-link missing' : 'note-link') : undefined} onAuxClick={web ? event => { if (event.button === 1) { event.preventDefault(); openWeb(true); } } : undefined} onClick={event => {
         event.preventDefault();
         if (!href) return;
-        if (href.startsWith(WIKI)) { const target = decodeURIComponent(href.slice(WIKI.length)); if (onAttachment && isAttachment(target)) onAttachment(target); else onNoteLink?.(target); }
-        else if (href.startsWith(TAG)) onTag?.(decodeURIComponent(href.slice(TAG.length)));
+        if (href.startsWith(WIKI)) { const target = decoded(href.slice(WIKI.length)); if (onAttachment && isAttachment(target)) onAttachment(target); else onNoteLink?.(target); }
+        else if (href.startsWith(TAG)) onTag?.(decoded(href.slice(TAG.length)));
         else if (web) openWeb();
-        else if (onAttachment && relative(href) && isAttachment(href)) onAttachment(decodeURIComponent(href.split('#')[0]));
-        else if (onNoteLink && /\.md$/i.test(href.split('#')[0])) onNoteLink(decodeURIComponent(href.split('#')[0]));
+        else if (onAttachment && relative(href) && isAttachment(href)) onAttachment(decoded(href.split('#')[0]));
+        else if (onNoteLink && /\.md$/i.test(href.split('#')[0])) onNoteLink(decoded(href.split('#')[0]));
       }}>{children}</a>;
     },
     // ```mermaid vira o diagrama desenhado (como no Obsidian).
@@ -92,7 +98,7 @@ export default memo(function Markdown({ text, onNoteLink, onTag, media, onAttach
     },
     img: ({ src, alt, title }) => {
       if (typeof src !== 'string') return null;
-      const target = src.startsWith(WIKI) ? decodeURIComponent(src.slice(WIKI.length)) : media && relative(src) ? decodeURIComponent(src.split('#')[0]) : null;
+      const target = src.startsWith(WIKI) ? decoded(src.slice(WIKI.length)) : media && relative(src) ? decoded(src.split('#')[0]) : null;
       if (target && media) return <Attachment target={target} alt={alt || ''} size={imageWidth(title)} media={media(target)} onOpen={onAttachment} />;
       return alt ? <span className="md-image-alt">[imagem: {alt}]</span> : null;
     },

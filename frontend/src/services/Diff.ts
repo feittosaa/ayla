@@ -9,6 +9,9 @@ export type Gap = { kind: 'gap'; rows: Row[] };
 
 const lines = (text: string) => { const out = text.replace(/\r\n/g, '\n').split('\n'); if (out.at(-1) === '') out.pop(); return out; };
 
+/** Linhas diferentes (somando os dois lados) que ainda são alinhadas uma a uma. */
+export const MAX_ALIGNED = 5000;
+
 type Step = { op: 'same' | 'del' | 'add'; a?: number; b?: number };
 
 /** Operações mínimas na ordem das duas versões. */
@@ -24,7 +27,9 @@ export function diffLines(a: string[], b: string[]): Step[] {
     endA--;
     endB--;
   }
-  if (start === endA || start === endB) {
+  // O Myers guarda o rastro de cada passo (memória proporcional a alterações × linhas): acima do
+  // teto, o trecho diferente aparece como removido e adicionado, sem alinhar, e a tela não trava.
+  if (start === endA || start === endB || (endA - start) + (endB - start) > MAX_ALIGNED) {
     for (let i = start; i < endA; i++) out.push({ op: 'del', a: i });
     for (let i = start; i < endB; i++) out.push({ op: 'add', b: i });
   } else {
