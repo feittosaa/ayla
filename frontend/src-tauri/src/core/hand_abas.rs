@@ -137,13 +137,19 @@ pub fn ip_publico(ip: std::net::IpAddr) -> bool {
             !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast()
                 || ip.is_documentation() || ip.is_multicast() || a == 0 || a >= 240 || (a == 100 && (b & 0xc0) == 64))
         }
-        std::net::IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(v4) => ip_publico(v4.into()),
-            None => {
-                let first = ip.segments()[0];
-                !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80)
-            }
-        },
+        std::net::IpAddr::V6(ip) => {
+            let s = ip.segments();
+            let v4 = |hi: u16, lo: u16| std::net::Ipv4Addr::from(((hi as u32) << 16) | lo as u32);
+            if let Some(v4) = ip.to_ipv4_mapped() { return ip_publico(v4.into()); }
+            // Endereços que levam a um IPv4: compatível (::a.b.c.d), NAT64 (64:ff9b::/96) e 6to4 (2002::/16).
+            if s[..6] == [0; 6] && !ip.is_loopback() && !ip.is_unspecified() { return ip_publico(v4(s[6], s[7]).into()); }
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] { return ip_publico(v4(s[6], s[7]).into()); }
+            if s[0] == 0x2002 { return ip_publico(v4(s[1], s[2]).into()); }
+            let first = s[0];
+            !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+                // Site-local (obsoleto, ainda roteado em redes antigas) e Teredo (túnel para IPv4).
+                || (first & 0xffc0) == 0xfec0 || (first == 0x2001 && s[1] == 0))
+        }
     }
 }
 
@@ -271,6 +277,10 @@ mod tests {
         assert!(endereco_publico("https://media.desktophut.com/a.mp4"));
         assert!(endereco_publico("http://8.8.8.8/a") && endereco_publico("https://exemplo.com.br:8443/x?y=1"));
         assert!(ip_publico("2001:4860:4860::8888".parse().unwrap()) && !ip_publico("::ffff:127.0.0.1".parse().unwrap()) && !ip_publico("fd00::1".parse().unwrap()));
+        for local in ["64:ff9b::7f00:1", "64:ff9b::c0a8:101", "2002:7f00:1::1", "2002:c0a8:101::1", "fec0::1", "2001:0:4136:e378::1", "::7f00:1", "::c0a8:101"] {
+            assert!(!ip_publico(local.parse().unwrap()), "{local}");
+        }
+        assert!(ip_publico("64:ff9b::808:808".parse().unwrap()) && ip_publico("2002:808:808::1".parse().unwrap()), "NAT64 e 6to4 de IP público");
         for ruim in ["http://localhost/a.mp4", "http://127.0.0.1/a", "http://192.168.0.2/a", "http://10.0.0.1/a", "http://169.254.169.254/x", "file:///etc/passwd", "https://intranet/a", "http://[::1]/a",
             // Formas que o cliente HTTP lê como 127.0.0.1 ou rede local.
             "http://127.1/a", "http://0x7f.1/a", "http://0177.0.0.1/a", "http://2130706433/a", "http://192.168.1/a", "http://user@127.0.0.1/a", "http://app.localhost/a", "http://localhost./a", "http://100.64.0.1/a", "ftp://exemplo.com/a"] {
