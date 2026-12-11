@@ -150,7 +150,11 @@ pub struct Organ {
     /// Pasta do órgão dentro dos dados da Ayla (repositório baixado e sobreposição).
     dir: PathBuf,
     data: PathBuf,
-    port: u16,
+    /// Porta do contêiner da Ayla: a do manifesto, a escolhida antes (arquivo `porta`) ou outra
+    /// livre, se um programa estiver na de antes.
+    port: std::sync::atomic::AtomicU16,
+    /// Porta já conferida como do contêiner da Ayla (`docker compose port`): só então a chave sai.
+    verified: Mutex<Option<u16>>,
     repository: String,
     state: Mutex<State>,
     client: reqwest::Client,
@@ -220,7 +224,8 @@ pub fn safe_path(path_and_query: &str) -> Option<&str> {
 impl Organ {
     pub fn moneta(root: &Path) -> Self {
         let manifest = manifest();
-        let port = std::env::var("AYLA_MONETA_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(manifest.port);
+        let saved = fs::read_to_string(root.join("organs").join(&manifest.id).join(PORT_FILE)).ok().and_then(|p| p.trim().parse().ok());
+        let port = std::env::var("AYLA_MONETA_PORT").ok().and_then(|p| p.parse().ok()).or(saved).unwrap_or(manifest.port);
         // Fora da pasta do órgão: remover a Moneta baixada nunca apaga os dados dela.
         let data = std::env::var_os("AYLA_MONETA_DATA_DIR")
             .map(PathBuf::from)
@@ -231,7 +236,8 @@ impl Organ {
             dir: root.join("organs").join(&manifest.id),
             manifest,
             data,
-            port,
+            port: std::sync::atomic::AtomicU16::new(port),
+            verified: Mutex::new(None),
             repository,
             state: Mutex::new(State::default()),
             look: Mutex::new(Look::default()),
@@ -256,7 +262,7 @@ impl Organ {
         std::env::var("AYLA_MONETA_STANDALONE").as_deref() != Ok("0") && self.standalone().is_some()
     }
     fn port(&self) -> u16 {
-        if self.uses_standalone() { self.manifest.standalone_port } else { self.port }
+        if self.uses_standalone() { self.manifest.standalone_port } else { self.container_port() }
     }
     fn data_dir(&self) -> PathBuf {
         if self.uses_standalone() {
@@ -330,6 +336,39 @@ impl Organ {
         response.json::<Health>().await.ok()
     }
 
+    fn container_port(&self) -> u16 {
+        self.port.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A porta pertence ao contêiner da Moneta que a Ayla subiu: o Docker publica essa porta para ele.
+    /// Um programa que ocupou a porta antes não passa (o Docker nem conseguiria publicá-la).
+    fn owns_port(&self) -> bool {
+        let port = self.container_port();
+        if self.verified.lock().is_ok_and(|v| *v == Some(port)) { return true; }
+        let out = self.compose().args(["port", &self.manifest.service, &port.to_string()]).stdout(Stdio::piped()).stderr(Stdio::null()).output();
+        let owned = out.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == format!("127.0.0.1:{port}"));
+        if owned { if let Ok(mut v) = self.verified.lock() { *v = Some(port); } }
+        owned
+    }
+
+    /// A chave de acesso, só para a Moneta certa: a instalada à parte (que guarda a própria chave)
+    /// ou o contêiner da Ayla conferido no Docker. Nunca para outro programa na mesma porta.
+    fn trusted_key(&self) -> Option<String> {
+        if !self.uses_standalone() && !self.owns_port() { return None; }
+        self.access_key()
+    }
+
+    /// Outro programa está na porta: o contêiner passa para uma porta livre, guardada para as próximas vezes.
+    fn move_to_free_port(&self) -> Result<u16, String> {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port())
+            .map_err(|_| "Não achei uma porta livre para a Moneta")?;
+        self.port.store(port, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut v) = self.verified.lock() { *v = None; }
+        let _ = fs::create_dir_all(&self.dir);
+        let _ = fs::write(self.dir.join(PORT_FILE), port.to_string());
+        Ok(port)
+    }
+
     fn compose(&self) -> Command {
         let mut command = Command::new("docker");
         command
@@ -342,7 +381,7 @@ impl Organ {
             .arg(self.dir.join("compose.ayla.yaml"))
             .current_dir(self.source())
             .env("AYLA_MONETA_DATA", &self.data)
-            .env("PORT", self.port.to_string())
+            .env("PORT", self.container_port().to_string())
             .env("AYLA_TZ", host_timezone())
             // As credenciais da Pluggy ficam no cofre da Moneta; nada do ambiente da Ayla vaza.
             .env_remove("PLUGGY_CLIENT_ID")
@@ -489,10 +528,14 @@ impl Organ {
             return Err("A Moneta ainda não foi baixada.".into());
         }
         if let Some(health) = self.health().await {
-            if self.access_key().is_some() {
+            if self.access_key().is_some() && tokio::task::block_in_place(|| self.owns_port()) {
                 return self.check_contract(health);
             }
-            return Err(format!("Outro programa está usando a porta {} da Moneta da Ayla.", self.port));
+            // Responde, mas não é o contêiner da Ayla: ele sobe noutra porta (a chave não vai ao intruso).
+            self.move_to_free_port()?;
+        } else if std::net::TcpListener::bind(("127.0.0.1", self.container_port())).is_err() {
+            // Porta ocupada por um programa que nem responde como a Moneta.
+            self.move_to_free_port()?;
         }
         self.begin("Iniciando a Moneta")?;
         let result = self.start_container().await;
@@ -511,7 +554,7 @@ impl Organ {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(90) {
             if let Some(health) = self.health().await {
-                if self.access_key().is_some() {
+                if self.access_key().is_some() && tokio::task::block_in_place(|| self.owns_port()) {
                     return self.check_contract(health);
                 }
             }
@@ -637,7 +680,7 @@ impl Organ {
         if method == Method::POST && !embedded_post(request.headers()) {
             return reply(StatusCode::FORBIDDEN, "Origem da solicitação inválida.");
         }
-        let Some(key) = self.access_key() else {
+        let Some(key) = tokio::task::block_in_place(|| self.trusted_key()) else {
             return reply(StatusCode::SERVICE_UNAVAILABLE, "A Moneta ainda não está pronta.");
         };
         let mut outgoing = self
@@ -885,9 +928,29 @@ mod tests {
         fs::write(organ.marker(), &organ.manifest.commit).unwrap();
         assert!(organ.downloaded());
 
+        // Um impostor na porta, respondendo como a Moneta: o contêiner sobe noutra porta e a chave
+        // nunca chega a ele.
+        let impostor = std::net::TcpListener::bind(("127.0.0.1", organ.container_port())).unwrap();
+        let ouviu_chave = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marca = ouviu_chave.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut conexao in impostor.incoming().flatten() {
+                let mut pedido = [0u8; 4096];
+                let n = conexao.read(&mut pedido).unwrap_or(0);
+                if String::from_utf8_lossy(&pedido[..n]).to_ascii_lowercase().contains("authorization") { marca.store(true, std::sync::atomic::Ordering::SeqCst); }
+                let corpo = r#"{"api":1,"instance":"impostora","locked":false}"#;
+                let _ = write!(conexao, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corpo}", corpo.len());
+            }
+        });
+        let porta_ocupada = organ.container_port();
+
         let started = Instant::now();
         let health = organ.start().await.unwrap();
         println!("início: {:?}", started.elapsed());
+        assert_ne!(organ.container_port(), porta_ocupada, "trocou de porta");
+        assert_eq!(fs::read_to_string(organ.dir.join(PORT_FILE)).unwrap(), organ.container_port().to_string(), "porta guardada");
+        assert!(!ouviu_chave.load(std::sync::atomic::Ordering::SeqCst), "a chave não foi ao impostor");
         assert_eq!(health.api, 1);
         assert!(organ.container());
         assert!(organ.access_key().is_some(), "a chave nasce na pasta de dados da Ayla");
@@ -1007,6 +1070,8 @@ pub async fn organ_open_separate(app: tauri::AppHandle, organ: tauri::State<'_, 
 
 /// Janelas autorizadas a usar o protocolo `moneta://`.
 pub const SEPARATE_WINDOW: &str = "moneta";
+/// Porta escolhida para o contêiner quando a do manifesto estava ocupada.
+const PORT_FILE: &str = "porta";
 pub const PAGE_URL: &str = "moneta://localhost/";
 pub const SCHEME: &str = "moneta";
 
@@ -1235,7 +1300,7 @@ impl Organ {
         if health.locked {
             return Err("A Moneta está trancada. Abra a Moneta na Ayla para destrancar.".into());
         }
-        let key = self.access_key().ok_or("A Moneta ainda não está pronta.")?;
+        let key = tokio::task::block_in_place(|| self.trusted_key()).ok_or("A Moneta ainda não está pronta.")?;
         let response = self
             .client
             .get(format!("{}/api/resumo", self.base()))
