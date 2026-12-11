@@ -710,6 +710,35 @@ mod tests {
         assert!(embedded_post(&headers));
     }
 
+    #[tokio::test]
+    #[ignore = "requer backend Moneta local com dados descartáveis"]
+    async fn moneta_real_checks_browser_origin_and_preserves_local_contract() {
+        let root = PathBuf::from(std::env::var_os("AYLA_ORGAN_TEST_ROOT").expect("perfil descartável"));
+        assert_eq!(std::env::var("AYLA_MONETA_STANDALONE").as_deref(), Ok("0"));
+        let organ = Organ::moneta(&root);
+        assert_eq!(organ.health().await.expect("Moneta local").api, 1);
+        let embedded = if cfg!(windows) { "http://moneta.localhost" } else { "moneta://localhost" };
+        let get = tauri::http::Request::builder().uri(format!("{embedded}/api/status"))
+            .body(Vec::new()).unwrap();
+        let status = organ.forward(get).await;
+        assert_eq!(status.status(), 200);
+        let status: serde_json::Value = serde_json::from_slice(status.body()).unwrap();
+        assert_eq!(status["authorized"], true);
+
+        let request = |origin: Option<&str>, referer: Option<&str>| {
+            let mut request = tauri::http::Request::builder()
+                .method("POST").uri(format!("{embedded}/api/vault/password/check"))
+                .header("content-type", "application/json");
+            if let Some(origin) = origin { request = request.header("origin", origin); }
+            if let Some(referer) = referer { request = request.header("referer", referer); }
+            request.body(b"{}".to_vec()).unwrap()
+        };
+        // Com o cofre desligado, 409 confirma que a rota foi autorizada e alcançou o backend.
+        assert_eq!(organ.forward(request(Some(embedded), None)).await.status(), 409);
+        assert_eq!(organ.forward(request(None, Some(&format!("{embedded}/")))).await.status(), 409);
+        assert_eq!(organ.forward(request(None, None)).await.status(), 403);
+    }
+
     #[test]
     fn spending_is_summed_exactly_by_month_and_category() {
         let resumo = serde_json::json!({"months":[
