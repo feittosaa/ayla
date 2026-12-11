@@ -831,6 +831,8 @@ Revisão de segurança, correção, desempenho e organização com as skills sec
 
 - **Sessão do editor da Athena:** ao salvar, o núcleo confere se todos os caminhos das abas e da lista de recentes já foram liberados. A sessão anterior é preservada quando a checagem falha. Sessões antigas e rascunhos continuam restauráveis. Os quatro testes focados e 420 testes da suíte Rust passaram. A release foi instalada após validar inicialização, encerramento e integridade do SQLite em perfil descartável.
 
+- **Moneta:** a Ayla confere a origem antes de encaminhar uma escrita. O cabeçalho de referência fica restrito à própria origem da Moneta e dá suporte às versões do WebKitGTK que o enviam no lugar de Origin em pedidos JavaScript. Um formulário e um pedido JavaScript sintéticos confirmaram os dois casos no WebKitGTK. Os nove testes focados e 421 testes da suíte Rust passaram. A nova release foi instalada após verificar inicialização, encerramento e integridade do SQLite. O contêiner real e o Windows ainda precisam de validação.
+
 ### Depois
 
 Athena e outros órgãos → Biblioteca e retrospectivas. Mercúrio permanece como proposta de comparação de preços. Evolução de voz e multimodalidade será guiada pelos casos de uso e medições do P1. Instalação Linux por terminal entrou na rodada desktop acima. O port Windows e seu instalador .exe terão escopo próprio.
