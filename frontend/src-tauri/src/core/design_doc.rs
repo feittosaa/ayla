@@ -11,8 +11,9 @@ fn erro(_: lopdf::Error) -> String { "Não foi possível montar o PDF".into() }
 /// Atributo herdável da página (procura nos pais).
 fn herdado<'a>(doc: &'a Document, page: ObjectId, key: &[u8]) -> Option<&'a Object> {
     let mut node = Some(page);
-    while let Some(id) = node {
-        let dict = doc.get_dictionary(id).ok()?;
+    // Árvore de páginas com ciclo (`Parent` apontando para trás) não prende a leitura.
+    for _ in 0..64 {
+        let dict = doc.get_dictionary(node?).ok()?;
         if let Ok(value) = dict.get(key) { return Some(value); }
         node = dict.get(b"Parent").and_then(Object::as_reference).ok();
     }
@@ -236,6 +237,15 @@ pub fn mesmo_formato(extensao: &str, bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn arvore_de_paginas_com_ciclo_nao_prende() {
+        use lopdf::{dictionary, Object};
+        let mut doc = Document::with_version("1.5");
+        let page = doc.new_object_id();
+        doc.objects.insert(page, Object::Dictionary(dictionary! { "Type" => "Page", "Parent" => Object::Reference(page) }));
+        assert!(herdado(&doc, page, b"MediaBox").is_none());
+    }
+
     use super::*;
 
     fn pdf(paginas: &[(&str, i64)]) -> Vec<u8> {

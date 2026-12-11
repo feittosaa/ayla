@@ -1327,7 +1327,8 @@ fn to_unicode(cmap: &str) -> BTreeMap<char, u16> {
         let parts: Vec<&str> = line.split_whitespace().collect();
         match (modo, parts.as_slice()) {
             ("char", [g, u]) => if let (Some(g), Some(c)) = (hex(g), letra(u)) { put(c, g) },
-            ("range", [a, b, u]) if !u.starts_with('[') => if let (Some(a), Some(b), Some(start)) = (hex(a), hex(b), hex(u)) {
+            // Códigos de 16 bits: uma faixa maior (até 2^32 passos) só travaria a leitura.
+            ("range", [a, b, u]) if !u.starts_with('[') => if let (Some(a), Some(b), Some(start)) = (hex(a), hex(b).map(|b| b.min(0xFFFF)), hex(u)) {
                 for (k, g) in (a..=b).enumerate() { if let Some(c) = char::from_u32(start + k as u32) { put(c, g) } }
             },
             ("range", [a, _b, rest @ ..]) => if let Some(a) = hex(a) {
@@ -1697,7 +1698,11 @@ fn dict_of(doc: &lopdf::Document, object: Option<&lopdf::Object>) -> lopdf::Dict
 /// Tira o texto antigo de um conteúdo e dos objetos de desenho que ele usa (o Canva põe a página
 /// inteira dentro deles). Objetos mudados viram cópias novas (podem ser usados em outras páginas).
 /// Devolve o conteúdo novo e os recursos novos, ou `None` se nada mudou.
-fn limpar(doc: &mut lopdf::Document, conteudo: &[u8], resources: &lopdf::Dictionary, ctm: Matriz, caixas: &[[f64; 4]], mbox: [f64; 4], depth: u32) -> Option<(Vec<u8>, lopdf::Dictionary)> {
+/// Formulários (Form XObjects) limpos por página, somando todos os níveis: um formulário que
+/// desenha outro várias vezes, em 8 níveis, seria exponencial.
+const MAX_FORMULARIOS: u32 = 2000;
+
+fn limpar(doc: &mut lopdf::Document, conteudo: &[u8], resources: &lopdf::Dictionary, ctm: Matriz, caixas: &[[f64; 4]], mbox: [f64; 4], depth: u32, orcamento: &mut u32) -> Option<(Vec<u8>, lopdf::Dictionary)> {
     use lopdf::{Object, Stream};
     let (content, removed, draws) = sem_texto(conteudo, caixas, mbox, ctm)?;
     let mut xobjects = dict_of(doc, resources.get(b"XObject").ok());
@@ -1711,7 +1716,9 @@ fn limpar(doc: &mut lopdf::Document, conteudo: &[u8], resources: &lopdf::Diction
                 .map(|a| numeros(a)).filter(|n| n.len() == 6).map(|n| [n[0], n[1], n[2], n[3], n[4], n[5]]).unwrap_or(IDENTIDADE);
             let inner = stream.decompressed_content().unwrap_or_else(|_| stream.content.clone());
             let form_resources = dict_of(doc, stream.dict.get(b"Resources").ok());
-            let Some((new_content, new_resources)) = limpar(doc, &inner, &form_resources, mult(matrix, at), caixas, mbox, depth + 1) else { continue };
+            if *orcamento == 0 { break; }
+            *orcamento -= 1;
+            let Some((new_content, new_resources)) = limpar(doc, &inner, &form_resources, mult(matrix, at), caixas, mbox, depth + 1, orcamento) else { continue };
             let mut dict = stream.dict.clone();
             dict.remove(b"Filter");
             dict.remove(b"DecodeParms");
@@ -1764,7 +1771,7 @@ pub fn aplicar(original: &Path, destino: &Path, fichas: &[Ficha]) -> Result<(), 
         let caixas: Vec<[f64; 4]> = campos.iter().filter(|(c, _)| !matches!(c.tipo, Tipo::Bolinhas { .. })).map(|(c, _)| c.caixa).collect();
         let current = doc.get_page_content(page).map_err(lopdf_error)?;
         let page_resources = recursos(&doc, page)?;
-        let (content, resources) = limpar(&mut doc, &current, &page_resources, IDENTIDADE, &caixas, mbox, 0).unwrap_or((current, page_resources));
+        let (content, resources) = limpar(&mut doc, &current, &page_resources, IDENTIDADE, &caixas, mbox, 0, &mut MAX_FORMULARIOS.clone()).unwrap_or((current, page_resources));
         doc.get_object_mut(page).and_then(Object::as_dict_mut).map_err(lopdf_error)?.set("Resources", Object::Dictionary(resources));
         let mut body = b"q\n".to_vec();
         body.extend(content);
@@ -2099,6 +2106,10 @@ pub(crate) mod tests {
         let cmap = "/CIDInit /ProcSet findresource begin\n2 beginbfchar\n<0003> <0020>\n<0010> <00C7>\nendbfchar\n2 beginbfrange\n<0024> <0026> <0041>\n<0030> <0031> [<0035> <0036>]\nendbfrange\nend";
         let glifos = to_unicode(cmap);
         assert_eq!((glifos[&' '], glifos[&'Ç'], glifos[&'A'], glifos[&'C'], glifos[&'5'], glifos[&'6']), (3, 0x10, 0x24, 0x26, 0x30, 0x31));
+        // Faixa com fim de 32 bits: antes eram até 2^32 voltas; agora para no último código de 16 bits.
+        let t = std::time::Instant::now();
+        let enorme = to_unicode("1 beginbfrange\n<0000> <FFFFFFFF> <0041>\nendbfrange");
+        assert!(t.elapsed() < std::time::Duration::from_secs(5) && enorme[&'A'] == 0);
         let fonte = Fonte { glifos, larguras: BTreeMap::from([(0x24, 600.0)]), padrao: 500.0 };
         assert_eq!(fonte.largura("A C"), Some(1600.0));
         assert_eq!(fonte.largura("AZ"), None, "letra fora da fonte: a linha vai em Helvetica");
