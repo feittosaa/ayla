@@ -443,7 +443,8 @@ async fn preparar_audio(state: &Core, audio: Option<String>, arquivo: Option<Str
     match state.runtime.tool("ffmpeg", "ffmpeg") {
         Some(ffmpeg) => {
             let mut c = std::process::Command::new(ffmpeg);
-            c.args(["-nostdin", "-y", "-loglevel", "error", "-t", "600", "-i"]).arg(&origem).args(["-vn", "-ac", "1", "-ar", "16000", "-sample_fmt", "s16"]).arg(&saida);
+            // Só arquivos locais: uma playlist (.m3u8, concat) não faz o ffmpeg buscar endereços na rede.
+            c.args(["-nostdin", "-y", "-loglevel", "error", "-protocol_whitelist", "file", "-t", "600", "-i"]).arg(&origem).args(["-vn", "-ac", "1", "-ar", "16000", "-sample_fmt", "s16"]).arg(&saida);
             let (ok, erro) = crate::core::runtime::run_tool(c, token, Duration::from_secs(120)).await?;
             if !ok || !saida.is_file() { return Err(format!("Não deu para ler este áudio{}", if erro.trim().is_empty() { String::new() } else { format!(": {}", erro.lines().last().unwrap_or_default()) })); }
         }
