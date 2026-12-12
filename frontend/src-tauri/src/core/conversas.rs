@@ -4,8 +4,9 @@
 use super::memory::Turn;
 use serde_json::{json, Value};
 
-/// Resumos de conversas feitos só entre as mais recentes (sem datas nas mensagens, conta-se por conversa).
-pub const RECENTES: usize = 200;
+/// Todas as conversas ganham resumo com o tempo, das mais novas para as mais antigas (decisão do
+/// usuário, 12/12/2026: lembrar mesmo de um projeto parado há meses).
+pub const RECENTES: usize = usize::MAX >> 1;
 /// Intervalo mínimo entre dois resumos feitos nas pausas, para não ocupar o computador sem parar.
 pub const INTERVALO_SEGUNDOS: u64 = 120;
 /// Resumos que entram numa resposta.
@@ -27,6 +28,23 @@ pub fn pedido(titulo: &str, turnos: &[Turn]) -> (Vec<Value>, Value) {
     }
     let esquema = json!({"type":"object","properties":{"resumo":{"type":"string","maxLength":LIMITE}},"required":["resumo"],"additionalProperties":false});
     (vec![json!({"role":"system","content":RESUMIR}), json!({"role":"user","content":format!("Título: {titulo}\n\n{conversa}")})], esquema)
+}
+
+/// Bloco das respostas locais com trechos de conversas antigas achados por palavras (quando
+/// nenhum resumo serviu): até 2 trechos por conversa.
+pub fn bloco_trechos(achados: &[(String, String, String)]) -> Option<String> {
+    if achados.is_empty() { return None; }
+    let mut por_conversa: Vec<(String, Vec<String>)> = Vec::new();
+    for (titulo, papel, trecho) in achados {
+        let quem = if papel == "user" { "a pessoa" } else { "você" };
+        let linha = format!("{quem}: {}", trecho.replace('\n', " "));
+        match por_conversa.iter().position(|(t, _)| t == titulo) {
+            Some(i) => if por_conversa[i].1.len() < 2 { por_conversa[i].1.push(linha) },
+            None => if por_conversa.len() < NO_CONTEXTO { por_conversa.push((titulo.clone(), vec![linha])) },
+        }
+    }
+    let linhas: Vec<String> = por_conversa.into_iter().map(|(t, l)| format!("- «{t}»: {}", l.join(" / "))).collect();
+    Some(format!("\n\nTrechos de conversas antigas com a pessoa que citam o assunto (use se ela retomar algo já falado; diga que é o que lembra de conversas anteriores):\n{}", linhas.join("\n")))
 }
 
 pub fn ler_resumo(raw: &str) -> Option<String> {
@@ -55,5 +73,9 @@ mod tests {
         assert_eq!(ler_resumo("{}"), None);
         assert_eq!(bloco(&[]), None);
         assert!(bloco(&[("RPG".into(), "Habilidades sem traço.".into())]).unwrap().contains("- «RPG»: Habilidades sem traço."));
+        let t = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        let trechos = bloco_trechos(&[t("Mapa", "user", "o rio\ncorta a vila"), t("Mapa", "assistant", "ponte ao norte"), t("Mapa", "user", "terceiro"), t("Outra", "user", "x")]).unwrap();
+        assert!(trechos.contains("- «Mapa»: a pessoa: o rio corta a vila / você: ponte ao norte") && !trechos.contains("terceiro") && trechos.contains("«Outra»"));
+        assert_eq!(bloco_trechos(&[]), None);
     }
 }

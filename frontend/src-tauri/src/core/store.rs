@@ -124,7 +124,7 @@ pub struct Chunk {
 fn in_list(count: usize, first: usize) -> String {
     (first..first + count).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
 }
-const SCHEMA: u32 = 20;
+const SCHEMA: u32 = 21;
 const FACT_COLUMNS: &str = "id,content,kind,privacy,origin,conversation_id,created_at,updated_at,project_id";
 const SCOPE_FILTER: &str = "(project_id IS ?S1 OR (?S2 AND project_id IS NULL))";
 fn scoped(sql: &str) -> String {
@@ -350,6 +350,18 @@ impl Store {
                 CREATE TABLE IF NOT EXISTS summary_vectors(conversation_id TEXT NOT NULL REFERENCES conversation_summaries(conversation_id) ON DELETE CASCADE,
                     model_id TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY(conversation_id, model_id));
                 PRAGMA user_version=20;")?;
+            tx.commit()?;
+        }
+        // v21: índice de palavras de todo o histórico de mensagens, para lembrar conversas antigas
+        // que não têm resumo (decisão do usuário, 12/12/2026: "daqui a 6 meses ela deve lembrar").
+        if version < 21 {
+            let tx = conn.transaction()?;
+            tx.execute_batch("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(content, content='messages', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+                CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN INSERT INTO messages_fts(rowid,content) VALUES(new.id,new.content); END;
+                CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN INSERT INTO messages_fts(messages_fts,rowid,content) VALUES('delete',old.id,old.content); END;
+                CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF content ON messages BEGIN INSERT INTO messages_fts(messages_fts,rowid,content) VALUES('delete',old.id,old.content); INSERT INTO messages_fts(rowid,content) VALUES(new.id,new.content); END;
+                INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
+                PRAGMA user_version=21;")?;
             tx.commit()?;
         }
         Ok(Self { conn })
@@ -1385,6 +1397,19 @@ impl Store {
     pub fn conn_resumo(&self, conversation: &str) -> String {
         self.conn.query_row("SELECT summary FROM conversation_summaries WHERE conversation_id=?1", [conversation], |r| r.get(0)).unwrap_or_default()
     }
+    /// Trechos de conversas antigas que citam as palavras do pedido (sem a conversa atual, só do
+    /// escopo visível, sem trocas privadas): (título, papel, trecho), das conversas mais parecidas.
+    pub fn search_messages(&self, query: &str, scope: Scope, except: &str, limit: usize) -> rusqlite::Result<Vec<(String, String, String)>> {
+        self.conn
+            .prepare(&scoped("SELECT c.title, m.role, snippet(messages_fts, 0, '', '', '…', 40) FROM messages_fts
+                JOIN messages m ON m.id=messages_fts.rowid JOIN conversations c ON c.id=m.conversation_id
+                WHERE messages_fts MATCH ?1 AND c.id<>?4 AND m.complete=1 AND COALESCE(m.origin,'')<>'privado'
+                    AND NOT EXISTS(SELECT 1 FROM messages a WHERE a.conversation_id=m.conversation_id AND a.parent_id=m.id AND a.origin='privado')
+                    AND {scope}
+                ORDER BY bm25(messages_fts) LIMIT ?5").replace("?S1", "?2").replace("?S2", "?3"))?
+            .query_map(params![query, scope.project, scope.include_general, except, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+    }
     pub fn save_summary(&self, conversation: &str, summary: &str, cursor: i64) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM summary_vectors WHERE conversation_id=?1", [conversation])?;
@@ -1471,6 +1496,33 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn historico_inteiro_e_buscado_por_palavras_no_escopo() {
+        let root = std::env::temp_dir().join(format!("ayla-historico-{}", id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Store::open(&root.join("ayla.db")).unwrap();
+        let turno = |c: &str, p: &str, r: &str, o: Option<&str>| db.save_turn(c, db.placement(c, None, None).unwrap().0, p, r, true, &[], &[], o).unwrap();
+        let antiga = db.create_conversation("Jardim vertical", None).unwrap();
+        turno(&antiga.id, "como faço um jardim vertical com garrafas pet?", "Use garrafas cortadas presas num estrado de madeira.", None);
+        let privada = db.create_conversation("Segredo", None).unwrap();
+        turno(&privada.id, "garrafas pet escondidas", "resposta privada", Some("privado"));
+        let projeto = db.create_project("P", "").unwrap();
+        let doprojeto = db.create_conversation("No projeto", Some(&projeto.id)).unwrap();
+        turno(&doprojeto.id, "garrafas pet no projeto", "ok", None);
+        let atual = db.create_conversation("Agora", None).unwrap();
+        turno(&atual.id, "lembra das garrafas pet?", "…", None);
+        let q = crate::core::memory::fts_query("lembra do jardim com garrafas pet").unwrap();
+        let achados = db.search_messages(&q, Scope::visible(None), &atual.id, 8).unwrap();
+        let titulos: std::collections::BTreeSet<&str> = achados.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(titulos.into_iter().collect::<Vec<_>>(), vec!["Jardim vertical"], "sem a atual, a privada e a do projeto");
+        assert!(achados.iter().any(|a| a.2.to_lowercase().contains("garrafas")));
+        // Dentro do projeto: as dele e as gerais.
+        let no_projeto: std::collections::BTreeSet<String> = db.search_messages(&q, Scope::visible(Some(&projeto.id)), "x", 8).unwrap().into_iter().map(|a| a.0).collect();
+        assert!(no_projeto.contains("No projeto") && no_projeto.contains("Jardim vertical") && !no_projeto.contains("Segredo"));
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn resumos_de_conversas_pendentes_escopo_e_vetores() {
         let root = std::env::temp_dir().join(format!("ayla-resumos-{}", id()));

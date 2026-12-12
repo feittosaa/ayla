@@ -2529,7 +2529,16 @@ pub async fn chat<R: tauri::Runtime>(
             // Memórias relevantes em toda resposta local, sem depender da consulta aos dados (decisão do usuário, 11/12/2026).
             let facts=state.recall(&prefs,&format!("{} {}",request.message,plan.keywords.join(" ")),project.as_ref().map(|p|p.id.as_str()),&token).await;recalled=facts.len();if let Some(block)=memory::context_block(&facts){system.push_str(&block);}
             // Conversas anteriores (resumos locais) quando o pedido consulta o que é da pessoa.
-            if lookup{let passadas=state.conversas_relacionadas(&prefs,&request.message,project.as_ref().map(|p|p.id.as_str()),&request.conversation,&token).await;if let Some(b)=super::conversas::bloco(&passadas){system.push_str(&b);}}
+            if lookup{
+                let escopo=project.as_ref().map(|p|p.id.as_str());
+                let passadas=state.conversas_relacionadas(&prefs,&request.message,escopo,&request.conversation,&token).await;
+                if let Some(b)=super::conversas::bloco(&passadas){system.push_str(&b);}
+                // Sem resumo parecido: procura por palavras em todo o histórico (conversas antigas sem resumo ainda).
+                else if let (Some(q),Ok(db))=(memory::fts_query(&format!("{} {}",request.message,plan.keywords.join(" "))),state.store.lock()){
+                    let achados=db.search_messages(&q,Scope::visible(escopo),&request.conversation,8).unwrap_or_default();
+                    if let Some(b)=super::conversas::bloco_trechos(&achados){system.push_str(&b);}
+                }
+            }
             let found=if lookup{state.iris(&prefs,&request.conversation,&search_text,&request.attachments,&token).await}else{Vec::new()};
             if let Some(block)=iris::context_block(&found){system.push_str(&block);send_kept(&events,&extras,json!({"type":"sources","files":iris::sources(&found)}));}
             let notes=if !lookup{Vec::new()}else{state.notes_context(&prefs,&search_text,&request.message,&recent_for_notes,plan.collection,project.as_ref().map(|p|p.id.as_str()),&token).await};
