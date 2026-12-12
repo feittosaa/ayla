@@ -636,7 +636,7 @@ pub fn odin_abrir_lens(state: tauri::State<'_, Core>, id: String) -> Result<(), 
 }
 
 #[tauri::command]
-pub async fn odin_reversa(state: tauri::State<'_, Core>, request_id: String, caminho: String, sites: Vec<String>, confirmado: bool, events: Channel<Value>) -> Result<Value, String> {
+pub async fn odin_reversa<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: tauri::State<'_, Core>, request_id: String, caminho: String, sites: Vec<String>, confirmado: bool, events: Channel<Value>) -> Result<Value, String> {
     if !confirmado { return Err("Confirme o envio da imagem no cartão".into()); }
     let sites: Vec<Site> = sites.iter().filter_map(|s| Site::de(s)).collect();
     if sites.is_empty() { return Err("Marque pelo menos um site".into()); }
@@ -654,12 +654,27 @@ pub async fn odin_reversa(state: tauri::State<'_, Core>, request_id: String, cam
         fs::create_dir_all(&dir).map_err(|_| "Não foi possível guardar a miniatura")?;
         // O Lens abre no navegador, que envia esta cópia (a mesma preparada, sem metadados).
         let lens = sites.contains(&Site::Lens) && fs::write(dir.join(format!("{id}-lens.jpg")), &pronta.jpeg).is_ok();
-        let (token, events, id_lens) = (&token, &events, &id);
+        // Página local que envia a imagem ao Lens: aberta na janela oculta do leitor (e no navegador, em "Abrir").
+        let pagina_lens = state.root.join("cache").join(format!("odin-lens-{id}.html"));
+        let lens_lido = lens && fs::create_dir_all(pagina_lens.parent().unwrap_or(&state.root)).is_ok()
+            && fs::write(&pagina_lens, rev::pagina_lens(&pronta.jpeg, pronta.largura, pronta.altura)).is_ok();
+        let (token, events, id_lens, app, pagina_lens) = (&token, &events, &id, &app, &pagina_lens);
         let resultados: Vec<rev::Resultado> = futures_util::stream::iter(sites.clone()).map(|s| {
             let (client, pronta) = (&client, &pronta);
             async move {
                 let mut r = tokio::select! { _ = token.cancelled() => rev::Resultado { site: s.id().into(), nome: s.nome().into(), estado: "erro".into(), mensagem: "interrompida".into(), ..Default::default() }, r = rev::buscar(client, s, pronta) => r };
-                if s == Site::Lens && r.estado == "abrir" { r.abrir = lens.then(|| format!("{LENS}{id_lens}")); }
+                // Lens e Bing mostram o resultado só numa página montada em JavaScript: lida na janela oculta.
+                let inicio = match s {
+                    Site::Lens if r.estado == "abrir" && lens_lido => tauri::Url::from_file_path(pagina_lens).ok(),
+                    Site::Bing if r.estado == "abrir" => r.abrir.as_deref().and_then(|u| tauri::Url::parse(u).ok()),
+                    _ => None,
+                };
+                if let Some(inicio) = inicio {
+                    let _ = events.send(json!({"type":"fase","texto":format!("Lendo o resultado do {}…", s.nome())}));
+                    let lido = crate::core::leitor::ler(app, inicio, token).await;
+                    rev::com_lidos(&mut r, lido);
+                }
+                if s == Site::Lens && matches!(r.estado.as_str(), "abrir" | "ok") { r.abrir = lens.then(|| format!("{LENS}{id_lens}")); }
                 let _ = events.send(json!({"type":"site","resultado":r}));
                 r
             }
@@ -668,6 +683,7 @@ pub async fn odin_reversa(state: tauri::State<'_, Core>, request_id: String, cam
         let _ = events.send(json!({"type":"fase","texto":"Lendo as páginas achadas…"}));
         let resumo = crate::core::odin_resumo::montar(&client, &resultados, token).await;
         let _ = events.send(json!({"type":"resumo","resumo":resumo}));
+        let _ = fs::remove_file(pagina_lens);
         let _ = fs::write(dir.join(format!("{id}.jpg")), &pronta.miniatura);
         let nome = PathBuf::from(&caminho).file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.ends_with(".img")).unwrap_or_else(|| "Imagem colada".into());
         let ordem: Vec<rev::Resultado> = sites.iter().filter_map(|s| resultados.iter().find(|r| r.site == s.id()).cloned()).collect();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Confirm from './Confirm';
 import { native, errorText } from '../services/Desktop';
 
@@ -8,8 +8,11 @@ type Resumo = { conversation: string; title: string; summary: string; updated_at
 export default function MemoryConversas({ project = null }: { project?: string | null }) {
   const [lista, setLista] = useState<Resumo[] | null>(null);
   const [aberto, setAberto] = useState(false); const [error, setError] = useState('');
-  const load = useCallback(async () => { try { setLista(await native<Resumo[]>('resumos_listar', { project })); } catch (e) { setError(errorText(e)); } }, [project]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    let vivo = true;
+    native<Resumo[]>('resumos_listar', { project }).then(l => { if (vivo) setLista(l); }).catch(e => { if (vivo) setError(errorText(e)); });
+    return () => { vivo = false; };
+  }, [project]);
   async function esquecer(id: string) {
     try { await native('resumo_esquecer', { conversation: id }); setLista(prev => prev?.filter(r => r.conversation !== id) ?? null); } catch (e) { setError(errorText(e)); }
   }

@@ -72,8 +72,10 @@ fn navigation_allowed(url: &tauri::Url) -> bool {
 
 fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("navegacao")
-        .on_navigation(|_, url| {
+        .on_navigation(|webview, url| {
             if navigation_allowed(url) { return true; }
+            // Janela oculta do leitor do Odin: lê páginas de resultado de fora (sem acesso ao núcleo).
+            if core::leitor::e_do_leitor(webview.label()) { return url.scheme() != core::leitor::ESQUEMA; }
             if matches!(url.scheme(), "http" | "https") { let _ = core::cloud::open_url(url.as_str()); }
             false
         })

@@ -102,6 +102,21 @@ pub async fn buscar(client: &reqwest::Client, site: Site, img: &Preparada) -> Re
     r
 }
 
+/// Resultado do Lens ou do Bing lido na janela oculta: os links achados viram itens (só endereços
+/// públicos, sem rastreio); bloqueado, a pessoa continua podendo abrir no navegador.
+pub fn com_lidos(r: &mut Resultado, pacote: Result<super::leitor::Pacote, String>) {
+    match pacote {
+        Ok(p) if p.bloqueado => { r.mensagem = format!("{} pediu uma verificação; abra no navegador", r.nome); }
+        Ok(p) => {
+            r.itens = p.itens.into_iter().filter(|i| endereco_publico(&i.url)).map(|i| Item {
+                titulo: i.titulo, url: super::odin::sem_rastreio(&i.url), miniatura: i.miniatura.filter(|m| endereco_publico(m)), ..Default::default()
+            }).collect();
+            if !r.itens.is_empty() { r.estado = "ok".into(); r.mensagem = String::new(); }
+        }
+        Err(_) => {}
+    }
+}
+
 /// Corpo da resposta, até 8 MB (o resto é descartado sem ir para a memória).
 async fn texto(resposta: reqwest::Response) -> Result<String, String> {
     let bytes = super::http_body::prefix(resposta, 8 << 20).await.map_err(falha)?;
