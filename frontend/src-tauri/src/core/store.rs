@@ -775,6 +775,17 @@ impl Store {
         tx.execute("UPDATE conversations SET leaf_id=?2 WHERE id=?1", params![id, reply])?;
         tx.commit()
     }
+    /// A resposta mais recente com a nota reescrita ainda esperando a escolha: (id, extras).
+    pub fn nota_escolha_pendente(&self, conversation: &str, original: &str) -> rusqlite::Result<Option<(i64, serde_json::Value)>> {
+        let rows: Vec<(i64, String)> = self.conn.prepare("SELECT id, extras FROM messages WHERE conversation_id=?1 AND role='assistant' AND extras LIKE '%nota_escolha%' ORDER BY id DESC")?
+            .query_map(params![conversation], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows.into_iter().filter_map(|(id, t)| Some((id, serde_json::from_str::<serde_json::Value>(&t).ok()?)))
+            .find(|(_, e)| e["nota_escolha"]["original"] == original && e["nota_escolha"]["estado"].is_null()))
+    }
+    pub fn set_message_extras(&self, conversation: &str, message: i64, extras: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE messages SET extras=?3 WHERE conversation_id=?1 AND id=?2", params![conversation, message, extras])?;
+        Ok(())
+    }
     /// Guarda imagens e fontes na última resposta da conversa (a que `save_turn` acabou de gravar).
     pub fn set_last_reply_extras(&self, conversation: &str, extras: &str) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE messages SET extras=?2 WHERE id=(SELECT MAX(id) FROM messages WHERE conversation_id=?1 AND role='assistant')", params![conversation, extras])?;
@@ -1659,6 +1670,21 @@ mod tests {
         let extras = messages[3].extras.as_ref().unwrap();
         assert_eq!((extras["images"]["query"].as_str(), extras["sources"][0]["url"].as_str()), (Some("gato"), Some("https://doi.org/1")));
         assert_eq!(messages[2].extras, None, "só a resposta recebe");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn nota_reescrita_espera_uma_escolha_so() {
+        let root = std::env::temp_dir().join(format!("ayla-nota-escolha-{}", id()));
+        std::fs::create_dir(&root).unwrap();
+        let db = Store::open(&root.join("ayla.db")).unwrap();
+        let chat = db.create_conversation("teste", None).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "corrige o gancho", "# Gancho", true, &[], &[], None).unwrap();
+        db.set_last_reply_extras(&chat.id, &serde_json::json!({"nota_escolha":{"original":"/v/Gancho 10.2.md","titulo":"Gancho 10.2","texto":"# Gancho"}}).to_string()).unwrap();
+        assert!(db.nota_escolha_pendente(&chat.id, "/v/Outra.md").unwrap().is_none());
+        let (mensagem, mut extras) = db.nota_escolha_pendente(&chat.id, "/v/Gancho 10.2.md").unwrap().expect("a escolha pendente");
+        extras["nota_escolha"]["estado"] = serde_json::json!("nova");
+        db.set_message_extras(&chat.id, mensagem, &extras.to_string()).unwrap();
+        assert!(db.nota_escolha_pendente(&chat.id, "/v/Gancho 10.2.md").unwrap().is_none(), "já escolhida, não repete");
         std::fs::remove_dir_all(&root).unwrap();
     }
     #[test]

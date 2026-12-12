@@ -218,7 +218,7 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .quick-view .chat-image img,.quick-view .drop-overlay { background: var(--ayla-panel); }
 .quick-view .chat-layout { position: relative; }
 .quick-view .sidebar-backdrop { position: absolute; inset: 0; z-index: 9; background: var(--ayla-shade-60); }
-.quick-view .sidebar { position: absolute; inset: 0 auto 0 0; width: min(280px, 80vw); z-index: 10; box-shadow: none; }
+.quick-view .sidebar { position: absolute; inset: 0 auto 0 0; width: min(320px, 85vw); z-index: 10; box-shadow: none; }
 
 /* Órgãos: a Moneta e outros produtos separados, na mesma tela da Ayla */
 .organ-space { height: 100%; display: flex; flex-direction: column; min-height: 0; }
@@ -261,7 +261,7 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 /* Athena em árvore */
 /* Órgãos simbióticos (Athena, Iris e os próximos): mesmo esqueleto — barra lateral com a marca,
    barra superior de 44px na cor da lateral e as mesmas cores, títulos e tamanhos. */
-.organ-sidebar { flex-basis: 288px; flex-shrink: 0; }
+.organ-sidebar { flex-basis: 320px; flex-shrink: 0; }
 .athena-suggest { display: flex; align-items: center; justify-content: space-between; gap: var(--space-6); padding: var(--space-6) var(--space-8); border-radius: calc(8px * var(--ayla-round, 1)); background: var(--ayla-panel); font-size: 12px; color: var(--ayla-text-soft); }
 .athena-suggest span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A rolagem vai até a borda da lateral: a barra (sobreposta no GTK) fica nessa faixa e não cobre as

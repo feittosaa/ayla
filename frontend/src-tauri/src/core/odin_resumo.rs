@@ -27,7 +27,8 @@ pub struct Original { pub imagem: String, pub largura: u32, pub altura: u32, pub
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Nome {
     pub nome: String,
-    /// "perfil" (OnlyFans, Instagram…) ou "nome" (página de modelo/artista num site).
+    /// "perfil" (OnlyFans, Instagram…), "nome" (página de modelo/artista num site) ou
+    /// "reconhecido" (o próprio site de busca disse quem é).
     pub tipo: String,
     /// Onde: a rede do perfil ("OnlyFans") ou o site que a cita.
     pub rede: String,
@@ -207,6 +208,16 @@ pub fn juntar(por_pagina: Vec<Vec<Nome>>) -> Vec<Nome> {
     todos
 }
 
+/// Quem o próprio site de busca reconheceu (Bing) vem primeiro, sem repetir o nome.
+pub fn com_reconhecidos(mut nomes: Vec<Nome>, resultados: &[Resultado]) -> Vec<Nome> {
+    for res in resultados.iter().rev() {
+        let (Some(nome), Some(url)) = (&res.reconhecido, &res.abrir) else { continue };
+        nomes.retain(|n| chave(&n.nome) != chave(nome));
+        nomes.insert(0, Nome { nome: nome.clone(), tipo: "reconhecido".into(), rede: res.nome.clone(), url: url.clone(), sites: vec![res.nome.clone()] });
+    }
+    nomes
+}
+
 /// Mesmo nome com outra grafia ("fulana_x", "Fulana X", "fulanax").
 fn chave(nome: &str) -> String { nome.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() }
 
@@ -237,7 +248,7 @@ pub async fn montar(client: &reqwest::Client, resultados: &[Resultado], token: &
         tokio::select! { _ = token.cancelled() => None, l = tokio::time::timeout(Duration::from_secs(12), o::ler(client, &u)) => match l { Ok(Leitura::Lida(p)) => Some(p), _ => None } }
     }).buffer_unordered(PAGINAS).filter_map(|p| async move { p }).collect().await;
     r.paginas_lidas = lidas.len();
-    r.nomes = juntar(lidas.iter().map(citados).collect());
+    r.nomes = com_reconhecidos(juntar(lidas.iter().map(citados).collect()), resultados);
     r.ms = inicio.elapsed().as_millis() as u64;
     r
 }
@@ -248,6 +259,15 @@ mod tests {
     use crate::core::odin_reversa::Tamanho;
 
     fn item(titulo: &str, url: &str) -> Item { Item { titulo: titulo.into(), url: url.into(), ..Default::default() } }
+
+    #[test]
+    fn nome_reconhecido_pelo_bing_vem_primeiro() {
+        let citado = Nome { nome: "barack obama".into(), tipo: "nome".into(), rede: "x".into(), url: "https://x.com".into(), sites: vec!["x.com".into()] };
+        let bing = Resultado { site: "bing".into(), nome: "Bing Visual Search".into(), reconhecido: Some("Barack Obama".into()), abrir: Some("https://www.bing.com/search?q=Barack+Obama".into()), ..Default::default() };
+        let nomes = com_reconhecidos(vec![citado], &[bing]);
+        assert_eq!(nomes.len(), 1, "o mesmo nome não repete");
+        assert_eq!((nomes[0].nome.as_str(), nomes[0].tipo.as_str()), ("Barack Obama", "reconhecido"));
+    }
 
     #[test]
     fn original_e_a_maior_copia_com_a_pagina_dela() {

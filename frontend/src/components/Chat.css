@@ -1,7 +1,7 @@
 .chat-layout { display: flex; height: 100%; min-height: 0; }
 
 /* Lista de conversas */
-.sidebar { flex: 0 0 288px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-14); padding: var(--space-12) var(--space-10); background: var(--ayla-sidebar); border-right: 1px solid var(--ayla-border-soft); overflow: hidden; }
+.sidebar { flex: 0 0 320px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-14); padding: var(--space-12) var(--space-10); background: var(--ayla-sidebar); border-right: 1px solid var(--ayla-border-soft); overflow: hidden; }
 .brand { display: flex; align-items: center; gap: var(--space-10); padding-left: var(--space-6); min-height: 44px; }
 .brand-name { flex: 1; font-size: 17px; font-weight: 650; letter-spacing: -0.2px; }
 .orb { flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--ayla-accent); box-shadow: 0 0 0 4px var(--ayla-accent-ring); }
@@ -159,10 +159,10 @@
 @media (max-width: 1000px) {
   .chat-layout { position: relative; }
   .chat-layout > .sidebar-backdrop { position: absolute; inset: 0; z-index: 9; background: var(--ayla-shade-60); }
-  .chat-layout:not(.athena):not(.iris) > .sidebar { position: absolute; inset: 0 auto 0 0; width: min(280px, 80%); z-index: 10; }
+  .chat-layout:not(.athena):not(.iris) > .sidebar { position: absolute; inset: 0 auto 0 0; width: min(320px, 85%); z-index: 10; }
 }
 @media (max-width: 760px) {
-  .organ-sidebar { position: fixed; inset: 0 auto 0 64px; width: min(280px, 80vw); z-index: 10; box-shadow: 0 0 0 100vmax var(--ayla-shade-60); }
+  .organ-sidebar { position: fixed; inset: 0 auto 0 64px; width: min(320px, 85vw); z-index: 10; box-shadow: 0 0 0 100vmax var(--ayla-shade-60); }
   .messages, .composer-area { padding-left: var(--space-14); padding-right: var(--space-14); }
   .chat-header { padding-left: var(--space-10); }
   .message.user { max-width: 92%; }
@@ -252,8 +252,9 @@
 .conversation-list { scrollbar-gutter: stable; }
 .conversation-list::-webkit-scrollbar { width: 6px; }
 .conversation-list::-webkit-scrollbar-track { background: transparent; }
-.conversation-list::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--ayla-border); }
-.conversation-list:hover::-webkit-scrollbar-thumb { background: var(--ayla-border-strong); }
+/* A barra só aparece enquanto a pessoa rola (`.rolando`, em services/ScrollbarAoRolar). */
+.conversation-list::-webkit-scrollbar-thumb { border-radius: 3px; background: transparent; }
+.conversation-list.rolando::-webkit-scrollbar-thumb { background: var(--ayla-border-strong); }
 .image-count { color: var(--ayla-text-faint); font-size: 12px; white-space: nowrap; }
 .image-expired { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; color: var(--ayla-text-faint); font-size: 12px; }
 

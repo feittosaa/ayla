@@ -20,7 +20,7 @@ export type ItemReverso = { titulo: string; url: string; miniatura?: string | nu
 export type ResumoReverso = {
   original?: { imagem: string; largura: number; altura: number; pagina?: string | null; titulo?: string | null; site: string } | null;
   o_que_e: string[];
-  nomes: { nome: string; tipo: 'perfil' | 'nome'; rede: string; url: string; sites: string[] }[];
+  nomes: { nome: string; tipo: 'perfil' | 'nome' | 'reconhecido'; rede: string; url: string; sites: string[] }[];
   pedidos: { titulo: string; url: string }[];
   paginas_lidas: number; ms: number;
 };

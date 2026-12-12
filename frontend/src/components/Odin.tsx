@@ -20,6 +20,8 @@ type Ao = { pergunta: string; nivel: O.Nivel; fase: string; consultas: string[];
 const SIDE = 'ayla-odin-lateral';
 const quando = (s: number) => new Date(s * 1000).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const abrirWeb = (url: string, fail: (m: string) => void) => void native('open_web', { url, background: false }).catch(e => fail(errorText(e)));
+// O Lens abre por uma página local que envia a imagem pelo navegador (`ayla-lens:<id da busca>`).
+const abrirResultado = (url: string, fail: (m: string) => void) => url.startsWith('ayla-lens:') ? void native('odin_abrir_lens', { id: url.slice('ayla-lens:'.length) }).catch(e => fail(errorText(e))) : abrirWeb(url, fail);
 const novoPedido = () => `odin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 /** Odin: pesquisa profunda na internet e busca reversa de imagens, com histórico próprio. */
@@ -41,6 +43,17 @@ export default function Odin({ active, reverso }: { active: boolean; reverso?: {
   const [ultimoModo, setUltimoModo] = useState<Modo>('nova');
   /** Muda a cada "Nova pesquisa": a busca de imagem terminada volta ao começo. */
   const [recomeco, setRecomeco] = useState(0);
+  /** Buscas em andamento (uma por tipo): aparecem no topo do histórico, selecionadas na tela delas. */
+  const [andamento, setAndamento] = useState<Partial<Record<Modo, string>>>({});
+  const comecou = useCallback((modo: Modo, titulo: string) => setAndamento(a => ({ ...a, [modo]: titulo })), []);
+  const acabou = useCallback((modo: Modo, id?: string) => {
+    setAndamento(a => { const b = { ...a }; delete b[modo]; return b; });
+    recarregar();
+    // Terminada, a busca vira o item do histórico (se a pessoa ainda está na tela dela).
+    if (id) setView(v => v.kind === modo ? { kind: 'item', id } : v);
+  }, [recarregar]);
+  /** "Repetir" uma pesquisa em outro nível (uma rápida que não achou nada vira profunda). */
+  const [repetir, setRepetir] = useState<{ pergunta: string; nivel: O.Nivel; n: number }>();
   if (view.kind !== 'item' && view.kind !== ultimoModo) setUltimoModo(view.kind);
 
   const aberto = view.kind === 'item' ? view.id : undefined;
@@ -51,10 +64,15 @@ export default function Odin({ active, reverso }: { active: boolean; reverso?: {
   return <div className="chat-layout odin">
     {sidebar && <aside className="sidebar organ-sidebar odin-sidebar" aria-label="Pesquisas do Odin">
       <div className="brand"><BrandMark name="odin" size={22} /><span className="brand-name">Odin</span><button className="icon-button organ-hide" data-tip="Esconder a barra lateral" aria-label="Esconder a barra lateral" onClick={() => setSidebar(false)}><SidebarIcon size={18} /></button></div>
-      <button className={view.kind !== 'item' ? 'new-chat active' : 'new-chat'} onClick={() => { setRecomeco(n => n + 1); setView({ kind: ultimoModo }); }}><PlusIcon size={16} />Nova pesquisa</button>
+      <button className={view.kind !== 'item' && !andamento[view.kind] ? 'new-chat active' : 'new-chat'} onClick={() => { setRecomeco(n => n + 1); setView({ kind: ultimoModo }); }}><PlusIcon size={16} />Nova pesquisa</button>
       <input className="organ-search" type="search" value={filtro} placeholder="Buscar no histórico" aria-label="Buscar no histórico" onChange={e => setFiltro(e.target.value)} />
       <nav className="conversation-list odin-history" aria-label="Histórico">
-        {itens.length === 0 && <p className="panel-muted odin-empty">{historico.length ? 'Nada com esse nome.' : 'As pesquisas e buscas reversas ficam aqui.'}</p>}
+        {MODOS.filter(m => andamento[m.id]).map(m => <div key={`andamento-${m.id}`} className="odin-history-row">
+          <button className="conversation-item" aria-current={view.kind === m.id ? 'page' : undefined} onClick={() => setView({ kind: m.id })} title={andamento[m.id]}>
+            <span className="odin-spinner" aria-hidden="true" /><span className="odin-history-title">{andamento[m.id]}</span><small>em andamento</small>
+          </button>
+        </div>)}
+        {itens.length === 0 && !Object.keys(andamento).length && <p className="panel-muted odin-empty">{historico.length ? 'Nada com esse nome.' : 'As pesquisas e buscas reversas ficam aqui.'}</p>}
         {itens.map(i => <div key={i.id} className="odin-history-row">
           <button className="conversation-item" aria-current={view.kind === 'item' && view.id === i.id ? 'page' : undefined} onClick={() => setView({ kind: 'item', id: i.id })} title={i.titulo}>
             {i.tipo === 'reversa' ? <ImageIcon size={14} /> : i.tipo === 'musica' ? <MusicIcon size={14} /> : <span className="odin-dot" data-estado={i.estado} aria-hidden="true" />}
@@ -77,25 +95,30 @@ export default function Odin({ active, reverso }: { active: boolean; reverso?: {
           {MODOS.map(m => <label key={m.id}><input type="radio" name="odin-modo" checked={view.kind === m.id} onChange={() => { if (m.id === 'reversa') setImagemInicial(undefined); setView({ kind: m.id }); }} /><span>{m.icone}{m.nome}</span></label>)}
         </div>}
         {/* As telas ficam montadas: uma pesquisa em andamento continua ao trocar de tela. */}
-        <div hidden={view.kind !== 'nova'}><NovaPesquisa fail={setError} onPronta={id => { recarregar(); setView({ kind: 'item', id }); }} /></div>
-        <div hidden={view.kind !== 'reversa'}><BuscaReversa inicial={imagemInicial} recomeco={recomeco} fail={setError} onPronta={recarregar} /></div>
-        <div hidden={view.kind !== 'musica'}><BuscaMusica fail={setError} onPronta={id => { recarregar(); setView({ kind: 'item', id }); }} /></div>
-        {view.kind === 'item' && <Item key={view.id} id={view.id} fail={setError} onNova={tipo => setView({ kind: tipo === 'musica' ? 'musica' : 'nova' })} />}
+        <div hidden={view.kind !== 'nova'}><NovaPesquisa repetir={repetir} fail={setError} onInicio={t => comecou('nova', t)} onPronta={id => acabou('nova', id)} /></div>
+        <div hidden={view.kind !== 'reversa'}><BuscaReversa inicial={imagemInicial} recomeco={recomeco} fail={setError} onInicio={t => comecou('reversa', t)} onPronta={id => acabou('reversa', id)} /></div>
+        <div hidden={view.kind !== 'musica'}><BuscaMusica fail={setError} onInicio={t => comecou('musica', t)} onPronta={id => acabou('musica', id)} /></div>
+        {view.kind === 'item' && <Item key={view.id} id={view.id} fail={setError} onNova={tipo => setView({ kind: tipo === 'musica' ? 'musica' : 'nova' })}
+          onRepetir={(pergunta, nivel) => { setRepetir({ pergunta, nivel, n: Date.now() }); setView({ kind: 'nova' }); }} />}
       </main>
     </section>
   </div>;
 }
 
-function NovaPesquisa({ fail, onPronta }: { fail: (m: string) => void; onPronta: (id: string) => void }) {
+function NovaPesquisa({ repetir, fail, onInicio, onPronta }: { repetir?: { pergunta: string; nivel: O.Nivel; n: number }; fail: (m: string) => void; onInicio: (titulo: string) => void; onPronta: (id?: string) => void }) {
   const [pergunta, setPergunta] = useState('');
   const [nivel, setNivel] = useState<O.Nivel>(() => (localStorage.getItem('ayla-odin-nivel') as O.Nivel) || 'profunda');
+  const nivelEscolhido = nivel;
   useEffect(() => { localStorage.setItem('ayla-odin-nivel', nivel); }, [nivel]);
   const [ao, setAo] = useState<Ao>();
   const pedido = useRef<string>(undefined);
-  async function iniciar() {
-    const texto = pergunta.trim();
+  // "Repetir" num item do histórico: a mesma pergunta, no nível escolhido, começa na hora.
+  const [vistoRepetir, setVistoRepetir] = useState(repetir?.n);
+  if (repetir && repetir.n !== vistoRepetir && !pedido.current) { setVistoRepetir(repetir.n); setPergunta(repetir.pergunta); setNivel(repetir.nivel); queueMicrotask(() => void iniciar(repetir.pergunta, repetir.nivel)); }
+  async function iniciar(texto = pergunta.trim(), nivel = nivelEscolhido) {
     if (!texto || pedido.current) return;
     const id = novoPedido(); pedido.current = id;
+    onInicio(texto);
     const estado: Ao = { pergunta: texto, nivel, fase: 'Começando…', consultas: [], fontes: [], motores: [], feitas: 0, total: 0, relatorio: '', extrato: '', citadas: [], avisos: [] };
     setAo(estado);
     const muda = (f: (a: Ao) => Ao) => setAo(a => a ? f(a) : a);
@@ -115,7 +138,7 @@ function NovaPesquisa({ fail, onPronta }: { fail: (m: string) => void; onPronta:
       });
       setAo(undefined); setPergunta('');
       onPronta(feita.id);
-    } catch (e) { fail(errorText(e)); setAo(undefined); }
+    } catch (e) { fail(errorText(e)); setAo(undefined); onPronta(); }
     finally { pedido.current = undefined; }
   }
   if (ao) return <div className="odin-panel">
@@ -182,7 +205,7 @@ function Medicoes({ medidas }: { medidas: Record<string, unknown> }) {
   </details>;
 }
 
-function Item({ id, fail, onNova }: { id: string; fail: (m: string) => void; onNova: (tipo?: string) => void }) {
+function Item({ id, fail, onNova, onRepetir }: { id: string; fail: (m: string) => void; onNova: (tipo?: string) => void; onRepetir: (pergunta: string, nivel: O.Nivel) => void }) {
   const [item, setItem] = useState<O.Pesquisa | O.Reversa | O.Musica>();
   const [aviso, setAviso] = useState('');
   const [semIa, setSemIa] = useState(false);
@@ -208,6 +231,9 @@ function Item({ id, fail, onNova }: { id: string; fail: (m: string) => void; onN
       </div>
       <button className="primary-action odin-new" onClick={() => onNova()}><PlusIcon size={15} />Nova pesquisa</button>
     </header>
+    <div className="odin-actions odin-repeat"><span className="panel-muted">Repetir esta pesquisa:</span>
+      {O.NIVEIS.map(n => <button key={n.id} className="ghost-button" title={n.resumo} onClick={() => onRepetir(p.pergunta, n.id)}>{n.nome}</button>)}
+    </div>
     {p.avisos?.map((a, i) => <p key={i} className="odin-warning">{a}</p>)}
     {(p.relatorio || p.extrato) && <>
       <div className="odin-actions">
@@ -230,7 +256,7 @@ function Item({ id, fail, onNova }: { id: string; fail: (m: string) => void; onN
 // ---------------------------------------------------------------------------------------------
 // Busca reversa
 
-function BuscaReversa({ inicial, recomeco, fail, onPronta }: { inicial?: { caminho: string; id: number }; recomeco: number; fail: (m: string) => void; onPronta: () => void }) {
+function BuscaReversa({ inicial, recomeco, fail, onInicio, onPronta }: { inicial?: { caminho: string; id: number }; recomeco: number; fail: (m: string) => void; onInicio: (titulo: string) => void; onPronta: (id?: string) => void }) {
   const [caminho, setCaminho] = useState<string>();
   const [conferida, setConferida] = useState<O.Conferida>();
   const [marcados, setMarcados] = useState<string[]>([]);
@@ -265,10 +291,13 @@ function BuscaReversa({ inicial, recomeco, fail, onPronta }: { inicial?: { camin
     if (!caminho || !marcados.length || pedido.current) return;
     const id = novoPedido(); pedido.current = id;
     setResultados([]); setEnviando(marcados); setResumo(undefined); setFase(undefined);
+    onInicio(`Busca reversa · ${caminho.split('/').pop() || 'imagem'}`);
     try {
-      await O.reversa(id, caminho, marcados, r => { setResultados(l => [...(l ?? []), r]); setEnviando(l => l.filter(s => s !== r.site)); }, setResumo, setFase);
-      onPronta();
-    } catch (e) { fail(errorText(e)); }
+      const feita = await O.reversa(id, caminho, marcados, r => { setResultados(l => [...(l ?? []), r]); setEnviando(l => l.filter(s => s !== r.site)); }, setResumo, setFase);
+      // Guardada: a tela de imagem volta ao começo e a busca abre pelo histórico.
+      setResultados(undefined); setCaminho(undefined); setConferida(undefined); setResumo(undefined);
+      onPronta(feita.id);
+    } catch (e) { fail(errorText(e)); onPronta(); }
     finally { pedido.current = undefined; setEnviando([]); setFase(undefined); }
   }
   const nomes = conferida?.sites ?? [];
@@ -323,7 +352,7 @@ function ResultadosReversa({ miniatura, nome, resultados, resumo, fase, esperand
     {resumo && <ResumoDaReversa resumo={resumo} fail={fail} />}
     {resultados.map(r => <section key={r.site} className="odin-site" data-estado={r.estado}>
       <header><b>{r.nome}</b><small>{[estadoSite[r.estado], r.itens.length ? `${r.itens.length} resultados` : '', `${(r.ms / 1000).toFixed(1)} s`].filter(Boolean).join(' · ')}</small>
-        {r.abrir && <button className="ghost-button" onClick={() => abrirWeb(r.abrir!, fail)}>Abrir no navegador</button>}</header>
+        {r.abrir && <button className="ghost-button" onClick={() => abrirResultado(r.abrir!, fail)}>Abrir no navegador</button>}</header>
       {r.mensagem && <p className="panel-muted">{r.mensagem}</p>}
       {r.itens.length > 0 && <ul className="odin-matches">{r.itens.map(i => <li key={i.url}>
         <a href={i.url} onClick={e => { e.preventDefault(); abrirWeb(i.url, fail); }}>
@@ -345,7 +374,7 @@ function ResumoDaReversa({ resumo, fail }: { resumo: O.ResumoReverso; fail: (m: 
     </div>
     {resumo.o_que_e.length > 0 && <div><b>O que é</b><p className="odin-chips">{resumo.o_que_e.map(t => <span key={t}>{t}</span>)}</p></div>}
     <div><b>Quem é</b>
-      {resumo.nomes.length > 0 ? <ul>{resumo.nomes.map(n => <li key={n.url}>{link(n.url, n.nome)} <small>{n.tipo === 'perfil' ? n.rede : 'página de modelo'} · citado em {n.sites.length === 1 ? n.sites[0] : `${n.sites.length} sites`}</small></li>)}</ul>
+      {resumo.nomes.length > 0 ? <ul>{resumo.nomes.map(n => <li key={n.url}>{link(n.url, n.nome)} <small>{n.tipo === 'reconhecido' ? `reconhecido pelo ${n.rede}` : <>{n.tipo === 'perfil' ? n.rede : 'página de modelo'} · citado em {n.sites.length === 1 ? n.sites[0] : `${n.sites.length} sites`}</>}</small></li>)}</ul>
         : <p className="panel-muted">Ninguém identificado {resumo.paginas_lidas ? `nas ${resumo.paginas_lidas} ${resumo.paginas_lidas === 1 ? 'página lida' : 'páginas lidas'}` : '(nenhuma página achada abriu)'}.</p>}
       {resumo.pedidos.length > 0 && <p className="panel-muted">Alguém já perguntou quem é: {resumo.pedidos.map((p, i) => <span key={p.url}>{i > 0 && ' · '}{link(p.url, p.titulo)}</span>)}</p>}
     </div>

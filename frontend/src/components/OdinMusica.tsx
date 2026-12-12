@@ -11,7 +11,7 @@ const tempo = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60))
 type Andamento = { fase: string; transcricoes: O.Transcricao[]; shazam?: O.Reconhecida; consultas: string[] };
 
 /** Busca de música: trecho da letra (como lembrar), descrição, gravação inteira pelo microfone ou um arquivo de áudio. */
-export function BuscaMusica({ fail, onPronta }: { fail: (m: string) => void; onPronta: (id: string) => void }) {
+export function BuscaMusica({ fail, onInicio, onPronta }: { fail: (m: string) => void; onInicio?: (titulo: string) => void; onPronta: (id?: string) => void }) {
   const [texto, setTexto] = useState('');
   const [gravando, setGravando] = useState<Recording>();
   const [segundos, setSegundos] = useState(0);
@@ -27,6 +27,7 @@ export function BuscaMusica({ fail, onPronta }: { fail: (m: string) => void; onP
   async function buscar(arg: { texto?: string; audio?: string; arquivo?: string }) {
     if (pedido.current) return;
     const id = novoPedido(); pedido.current = id;
+    onInicio?.(arg.texto?.trim() || 'Busca de música');
     setAndamento({ fase: 'Começando…', transcricoes: [], consultas: [] });
     const muda = (f: (a: Andamento) => Andamento) => setAndamento(a => a ? f(a) : a);
     try {
@@ -38,7 +39,7 @@ export function BuscaMusica({ fail, onPronta }: { fail: (m: string) => void; onP
       });
       setTexto(''); setAndamento(undefined);
       onPronta(feita.id);
-    } catch (e) { fail(errorText(e)); setAndamento(undefined); }
+    } catch (e) { fail(errorText(e)); setAndamento(undefined); onPronta(); }
     finally { pedido.current = undefined; }
   }
 

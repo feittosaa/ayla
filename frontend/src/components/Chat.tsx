@@ -2,12 +2,13 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import Confirm from './Confirm';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { native, nativeTask, taskId, errorText, formatBytes, supports, savePreferences, fileLabels, type Capability, type Conversation, type Fact, type FileInfo, type Message, type Project, type Sensitivity, type Snapshot, type ChatRequest, type DesignCard, type Effort, type Reference, type OfferedNote, type KeptNote, type CreatedNote } from '../services/Desktop';
+import { native, nativeTask, taskId, errorText, formatBytes, supports, savePreferences, fileLabels, type Capability, type Conversation, type Fact, type FileInfo, type Message, type Project, type Sensitivity, type Snapshot, type ChatRequest, type DesignCard, type Effort, type Reference, type OfferedNote, type KeptNote, type CreatedNote, type NotaEscolha } from '../services/Desktop';
 import { base64, recordWav, RECORD_LIMIT_MS, type Recording } from '../services/Audio';
 import { asksForImage, asksAboutScreen } from '../services/Intent';
 import ImageResults from './ImageResults';
 import { extras as extensions, hasExtras } from '../services/Extras';
 import ChatDesigns from './ChatDesigns';
+import ChatNotaEscolha from './ChatNotaEscolha';
 import ChatFicha from './ChatFicha';
 import ChatHand, { type HandCard } from './ChatHand';
 import type { FichaCard } from '../services/Ficha';
@@ -52,7 +53,7 @@ const fitHeight = (el: HTMLTextAreaElement) => { el.style.height = 'auto'; el.st
 /** Editar uma pergunta (nova versão dela) ou gerar outra resposta: `id` da pergunta; `cut`, a
  * posição a partir da qual a tela troca; `files`, os anexos da pergunta original. */
 type Branch = { kind: 'edit' | 'regenerate'; id: number; text: string; cut: number; files: FileInfo[] };
-const withExtras = (m: Message): Message => m.extras ? { ...m, extra: m.extras.extra ?? m.extra, images: m.extras.images ?? m.images, sources: m.extras.sources ?? m.sources, designs: m.extras.designs ?? m.designs, ficha: m.extras.ficha ?? m.ficha, hand: m.extras.hand ?? m.hand, created: m.extras.created ?? m.created } : m;
+const withExtras = (m: Message): Message => m.extras ? { ...m, extra: m.extras.extra ?? m.extra, images: m.extras.images ?? m.images, sources: m.extras.sources ?? m.sources, designs: m.extras.designs ?? m.designs, ficha: m.extras.ficha ?? m.ficha, hand: m.extras.hand ?? m.hand, created: m.extras.created ?? m.created, notaEscolha: m.extras.nota_escolha ?? m.notaEscolha } : m;
 
 /** Setas para alternar entre as versões de uma mensagem (‹ 2/3 ›). */
 function Versions({ message, disabled, onPick }: { message: Message; disabled: boolean; onPick: (id: number) => void }) {
@@ -431,6 +432,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
         if (event.type === 'extra') { const item = (event as unknown as { item?: unknown }).item; setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, extra: item } : m)); }
         if (event.type === 'images') setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, images: { query: event.query ?? '', items: event.items ?? [], links: event.links ?? [] } } : m));
         if (event.type === 'note_created') { const item = (event as unknown as { item?: CreatedNote }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, created: [...(m.created ?? []), item] } : m)); }
+        if (event.type === 'nota_escolha') { const item = (event as unknown as { item?: NotaEscolha }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, notaEscolha: item } : m)); }
         if (event.type === 'hand') { const item = (event as unknown as { item?: HandCard }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, hand: item } : m)); }
         if (event.type === 'ficha') { const item = (event as unknown as { item?: FichaCard }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, ficha: item } : m)); }
         if (event.type === 'designs') { const items = (event as unknown as { items?: DesignCard[] }).items ?? []; setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, designs: items } : m)); }
@@ -596,6 +598,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
                   {m.ficha ? <ChatFicha item={m.ficha} conversa={conversationId} onOpen={onOpenNote} /> : null}
                   {m.extra !== undefined && extensions.Resultados && <extensions.Resultados dados={m.extra} project={project?.id ?? null} onError={setError} onAsk={busy ? undefined : (file, text) => void send(undefined, undefined, undefined, { text, files: [file] })} />}
                   {m.images && <ImageResults results={m.images} project={project?.id ?? null} onError={setError} onAsk={busy ? undefined : (file, text) => void send(undefined, undefined, undefined, { text, files: [file] })} />}
+                  {m.notaEscolha ? <ChatNotaEscolha item={m.notaEscolha} conversa={conversationId} onSalva={(nota, escolha) => setMessages(prev => prev.map(x => x === m ? { ...x, notaEscolha: { ...m.notaEscolha!, estado: escolha }, created: [...(x.created ?? []), nota] } : x))} /> : null}
                   {m.created?.length && onOpenNote ? <p className="message-created">{m.created.map(item => <button key={item.note} type="button" className="file-chip link-chip" title={item.note} onClick={() => onOpenNote(item.note)}><FileIcon size={14} />Abrir “{item.title}” na Athena</button>)}</p> : null}
                   {m.sources?.length ? <p className="message-sources"><span>Fontes</span>{m.sources.map(source => {
                     const label = <><FileIcon size={14} />{source.name}{source.date ? ` · ${source.date}` : ''}{source.pages.length ? ` · p. ${source.pages.join(', ')}` : ''}</>;

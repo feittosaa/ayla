@@ -1349,6 +1349,45 @@ fn save_written_note<R: tauri::Runtime>(state: &Core, app: &tauri::AppHandle<R>,
     Ok((format!("\n\n---\nSalvei como a nota **{title}** em {place}."), title, file.to_string_lossy().into_owned(), modified_of(&file)))
 }
 
+/// Cartão da nota reescrita: `nova` cria a nota ao lado da original; `substituir` grava por cima
+/// dela, depois de guardar a versão antiga em `backups/notas`. O cartão volta resolvido ao reabrir.
+#[tauri::command]
+pub fn nota_escolher<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: tauri::State<'_, Core>, conversa: String, original: String, escolha: String) -> Result<Value, String> {
+    use tauri::Emitter;
+    if !matches!(escolha.as_str(), "nova" | "substituir") { return Err("Escolha inválida".into()); }
+    let prefs = state.prefs()?;
+    let (mensagem, mut extras) = state.store.lock().map_err(|_| "Dados ocupados")?.nota_escolha_pendente(&conversa, &original).map_err(|_| "Não foi possível ler a conversa")?
+        .ok_or("Essa escolha já foi feita ou a resposta não existe mais")?;
+    let texto = extras["nota_escolha"]["texto"].as_str().unwrap_or_default().to_string();
+    let project = state.store.lock().map_err(|_| "Dados ocupados")?.conversation_project(&conversa).ok().flatten();
+    let (root_id, dir, relative) = super::note_offer::place(&state, &prefs, &original, project.as_deref()).ok_or("A nota original não está mais na Athena")?;
+    let content = format!("{}\n", athena::citations_as_links(&athena::without_chatter(&texto)).trim_end());
+    let path = if escolha == "substituir" {
+        let (antes, _) = athena::read(&dir, &relative)?;
+        let copias = state.root.join("backups").join("notas");
+        fs::create_dir_all(&copias).map_err(|_| "Não foi possível guardar a cópia da versão antiga")?;
+        let nome = relative.rsplit('/').next().unwrap_or(&relative);
+        fs::write(copias.join(format!("{}-{nome}", store::id())), antes).map_err(|_| "Não foi possível guardar a cópia da versão antiga")?;
+        athena::write(&dir, &relative, &content, None)?;
+        relative.clone()
+    } else {
+        let folder = relative.rsplit_once('/').map(|(f, _)| f.to_string()).unwrap_or_default();
+        let titulo = extras["nota_escolha"]["titulo"].as_str().unwrap_or("Nota").to_string();
+        athena::create_in(&dir, &folder, &athena::heading_of(&texto).unwrap_or(titulo), &content)?
+    };
+    let _ = app.emit("notes-updated", json!({"root": root_id, "path": path}));
+    let file = dir.join(&path);
+    let modified = fs::metadata(&file).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+    let item = json!({"title": path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".md"), "note": file.to_string_lossy(), "modified": modified});
+    extras["nota_escolha"]["estado"] = json!(escolha);
+    extras["nota_escolha"]["texto"] = Value::Null;
+    let mut criadas = extras["created"].as_array().cloned().unwrap_or_default();
+    criadas.push(item.clone());
+    extras["created"] = json!(criadas);
+    state.store.lock().map_err(|_| "Dados ocupados")?.set_message_extras(&conversa, mensagem, &extras.to_string()).map_err(|_| "Não foi possível guardar a escolha")?;
+    Ok(item)
+}
+
 pub fn quick_title(message: &str) -> String {
     let words: Vec<&str> = message.split_whitespace().collect();
     let mut title = words.iter().take(6).copied().collect::<Vec<_>>().join(" ");
@@ -1488,6 +1527,8 @@ fn send_kept(events: &Channel<Value>, extras: &std::sync::Mutex<Value>, event: V
             Some("ficha_ref") => kept["ficha_ref"] = event["item"].clone(),
             // Conversas do WhatsApp anexadas, esperando a pessoa dizer qual autor é ela.
             Some("estilo_ref") => kept["estilo_ref"] = event["item"].clone(),
+            // Nota reescrita esperando a escolha: nota nova ao lado ou substituir a original.
+            Some("nota_escolha") => kept["nota_escolha"] = event["item"].clone(),
             // Nota criada pela resposta: botão para abri-la na Athena.
             Some("note_created") => {
                 let mut list = kept["created"].as_array().cloned().unwrap_or_default();
@@ -2124,6 +2165,8 @@ pub async fn chat<R: tauri::Runtime>(
         && athena::explicit_note(&request.message).is_none()
         && entendido.as_ref().map_or(request.message.split_whitespace().count() >= 25, |u| u.consult);
     let mut based_on: Option<String> = None;
+    // Nota existente reescrita a pedido: a pessoa escolhe depois se vira nota nova ou substitui.
+    let mut revisando: Option<String> = None;
     // Gerar de novo/editar: a nota da versão anterior não conta como "o último" e é substituída.
     let siblings: Vec<Value> = if writing_note { state.store.lock().ok().and_then(|db| db.sibling_notes(&request.conversation, &request.placement).ok()).unwrap_or_default() } else { Vec::new() };
     let skip: Vec<String> = siblings.iter().filter_map(|n| n["note"].as_str().map(str::to_string)).collect();
@@ -2461,6 +2504,7 @@ pub async fn chat<R: tauri::Runtime>(
                     let limite=selection.as_ref().map_or(super::note_offer::MAX_CHARS,|m|state.runtime.context_for(m,&prefs) as usize).max(super::note_offer::MAX_CHARS);
                     if let Ok(note)=super::note_offer::read_up_to(&state,&prefs,&citada.caminho,project.as_ref().map(|p|p.id.as_str()),limite){
                         notes.retain(|(_,_,p)|*p!=citada.caminho);
+                        revisando=Some(citada.caminho.clone());
                         let aviso=if note.cut{"\n\n(A nota é maior que o que cabe aqui: este é o começo dela.)"}else{""};
                         notes.insert(0,(note.title,format!("{}{aviso}",note.text),citada.caminho));
                     }
@@ -2550,7 +2594,15 @@ pub async fn chat<R: tauri::Runtime>(
                 let selected = state.note_offers.lock().map_err(|_| "Ofertas de notas ocupadas")?
                     .take(request.note_offer.as_deref(), &scope, &request.notes)?;
                 let notes=super::note_offer::confirmed(&state,&prefs,&request.notes,project.as_deref(),&token,&selected).await?;
-                based_on=request.notes.first().cloned();
+                // A base é a nota (não a ficha, que é um PDF): a nota nova fica na pasta dela, no cofre.
+                based_on=request.notes.iter().find(|p|!p.starts_with("ficha:")).cloned();
+                // Correção de uma nota citada e enviada: a pessoa escolhe depois (nota nova ou substituir).
+                if writing_note{
+                    let recente=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+                    if let Some(citada)=state.nota_citada(&prefs,&request.message,&recente,project.as_deref()).await{
+                        if request.notes.contains(&citada.caminho){revisando=Some(citada.caminho);}
+                    }
+                }
                 if writing_note{if let Some((_,next))=super::note_offer::series_note(&state,&prefs,&request.message,project.as_deref(),&request.notes,&skip){outgoing_message.push_str(&format!("\n\nTítulo da nova nota: {next}."));}}
                 outgoing_message.push_str(&super::note_offer::block(&notes));
                 let listed:Vec<Value>=notes.iter().map(|n|if n.path.starts_with("ficha:"){json!({"id":n.path,"name":format!("{} (ficha enviada)",n.title),"pages":[]})}else{json!({"id":format!("nota:{}",n.path),"name":format!("{} (nota enviada)",n.title),"pages":[],"note":n.path})}).collect();
@@ -2654,13 +2706,18 @@ pub async fn chat<R: tauri::Runtime>(
     let cut_short = result.as_ref().is_err_and(|e| e.contains("limite de geração"));
     if writing_note && (result.is_ok() || cut_short) && !token.is_cancelled() && !partial.trim().is_empty() {
         let text = if cut_short { format!("{}\n\n> A resposta foi cortada no limite de geração; continue daqui.", partial.trim_end()) } else { partial.clone() };
-        let line = match save_written_note(&state, &app, &request, based_on.as_deref(), &text, &siblings) {
+        let line = if let Some(original) = &revisando {
+            // Correção de uma nota: a pessoa escolhe no cartão (nota nova ao lado ou substituir).
+            let titulo = std::path::Path::new(original).file_stem().map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
+            send_kept(&events, &extras, json!({"type":"nota_escolha","item":{"original":original,"titulo":titulo,"texto":text}}));
+            format!("\n\n---\nQuer guardar esta versão como nota nova ao lado ou substituir **{titulo}**? Escolha abaixo.")
+        } else { match save_written_note(&state, &app, &request, based_on.as_deref(), &text, &siblings) {
             Ok((line, title, note, modified)) => {
                 send_kept(&events, &extras, json!({"type":"note_created","item":{"title":title,"note":note,"modified":modified}}));
                 line
             }
             Err(error) => format!("\n\n---\nNão consegui salvar a nota: {error}"),
-        };
+        } };
         partial.push_str(&line);
         let _ = events.send(json!({"type":"token","text":line}));
     }
