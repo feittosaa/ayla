@@ -48,7 +48,7 @@ export default function MemoryPanel({ snapshot, refresh, project = null }: Props
             <textarea aria-label="Editar memória" rows={2} maxLength={1000} value={editing.content} onChange={e => setEditing({ ...editing, content: e.target.value })} />
             <div className="button-row"><button className="primary-action" disabled={busy || editing.content.trim().length < 3}>Salvar</button><button type="button" onClick={() => setEditing(null)}>Cancelar</button></div>
           </form> : <p>{fact.content}</p>}
-          <small>{originLabels[fact.origin] || fact.origin} · {new Date(fact.updated_at * 1000).toLocaleDateString('pt-BR')}</small>
+          <small>{fact.kind === 'trabalho' ? 'como você trabalha · ' : ''}{originLabels[fact.origin] || fact.origin} · {new Date(fact.updated_at * 1000).toLocaleDateString('pt-BR')}</small>
           <div className="memory-actions">
             <select aria-label="Privacidade da memória" value={fact.privacy} disabled={busy} onChange={e => void save(fact, { privacy: e.target.value as Privacy })}>{Object.entries(privacyLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
             {editing?.id !== fact.id && <button disabled={busy} onClick={() => setEditing({ id: fact.id, content: fact.content })}>Editar</button>}

@@ -204,6 +204,9 @@ pub fn explicit_command(message: &str) -> bool {
 pub struct Turn {
     pub role: String,
     pub content: String,
+    /// Outra versão de uma pergunta ou resposta anterior: a pessoa refez o pedido ou reescreveu a
+    /// pergunta (sinal de que a primeira não serviu).
+    pub refeita: bool,
 }
 
 /// Mensagens para o modelo de conversa extrair memórias com saída JSON restrita.
@@ -212,7 +215,12 @@ pub fn extraction_request(turns: &[Turn], related: &[Fact]) -> Vec<Value> {
     for turn in turns {
         let (who, limit) = if turn.role == "user" { ("Usuário", 2000) } else { ("Ayla", 400) };
         let text: String = turn.content.chars().take(limit).collect();
-        dialogue.push_str(&format!("{who}: {text}\n"));
+        let marca = match (turn.refeita, turn.role == "user") {
+            (true, true) => " [reescreveu a pergunta]",
+            (true, false) => " [resposta refeita: a pessoa pediu outra porque a anterior não serviu]",
+            _ => "",
+        };
+        dialogue.push_str(&format!("{who}{marca}: {text}\n"));
     }
     let existing = if related.is_empty() {
         "(nenhuma)".to_string()
@@ -227,6 +235,7 @@ pub fn extraction_request(turns: &[Turn], related: &[Fact]) -> Vec<Value> {
     let instructions = "Você mantém a memória de longo prazo de uma assistente pessoal. Leia a conversa e devolva somente JSON.\n\
 Regras:\n\
 - Guarde apenas informações duradouras sobre o usuário ditas por ele: preferências, fatos pessoais, pessoas próximas, rotinas, objetivos e projetos. Ignore pedidos pontuais, perguntas, assuntos gerais e o que a Ayla disse.\n\
+- Aprenda também como ele trabalha (tipo \"trabalho\"): quando ele corrige ou reclama de uma resposta (\"não era isso\", \"faltou\", \"inteiro\", \"mais curto\"), reescreve a pergunta, pede outra resposta ou aprova uma (\"perfeito\", \"isso mesmo\"), guarde a preferência geral que isso mostra, em vez do caso: \"O usuário quer notas reescritas por inteiro, não só o trecho corrigido\". Só quando a preferência valer para pedidos futuros parecidos.\n\
 - Não guarde nada temporário ou que muda com o tempo: saldos, valores de faturas, gastos do mês, preços, cotações, compromissos de hoje ou estados do momento. Também não guarde dados vindos dos órgãos da Ayla (finanças da Moneta, trechos de arquivos): eles continuam disponíveis na fonte.\n\
 - Se o usuário pedir para lembrar algo, guarde. Se pedir para esquecer, indique em \"esquecer\" o número da memória existente correspondente.\n\
 - Escreva cada memória como frase curta em terceira pessoa, começando por \"O usuário\".\n\
@@ -244,7 +253,7 @@ pub fn extraction_schema() -> Value {
         "properties":{
             "lembrar":{"type":"array","maxItems":5,"items":{"type":"object","properties":{
                 "texto":{"type":"string","minLength":5,"maxLength":300},
-                "tipo":{"type":"string","enum":["preferencia","fato","pessoa","rotina","objetivo","projeto"]},
+                "tipo":{"type":"string","enum":["preferencia","trabalho","fato","pessoa","rotina","objetivo","projeto"]},
                 "privacidade":{"type":"string","enum":["sensivel","duvidoso"]},
                 "substitui":{"type":["integer","null"]}
             },"required":["texto","tipo","privacidade","substitui"]}},

@@ -1339,10 +1339,12 @@ impl Store {
     pub fn turns_between(&self, conversation: &str, after: i64, until: i64, limit: usize) -> rusqlite::Result<Vec<Turn>> {
         let mut turns: Vec<Turn> = self.conn
             // Trocas privadas (pergunta e resposta de uma extensão local) não viram memória.
-            .prepare("SELECT role,content FROM messages m WHERE conversation_id=?1 AND id>?2 AND id<=?3 AND complete=1
+            // `refeita`: outra versão da mesma pergunta ou resposta (pedido refeito ou pergunta reescrita).
+            .prepare("SELECT role,content,EXISTS(SELECT 1 FROM messages s WHERE s.conversation_id=m.conversation_id AND s.role=m.role AND s.parent_id IS m.parent_id AND s.id<m.id)
+                FROM messages m WHERE conversation_id=?1 AND id>?2 AND id<=?3 AND complete=1
                 AND COALESCE(origin,'')<>'privado' AND NOT EXISTS(SELECT 1 FROM messages a WHERE a.conversation_id=m.conversation_id AND a.parent_id=m.id AND a.origin='privado')
                 ORDER BY id DESC LIMIT ?4")?
-            .query_map(params![conversation, after, until, limit as i64], |r| Ok(Turn { role: r.get(0)?, content: r.get(1)? }))?
+            .query_map(params![conversation, after, until, limit as i64], |r| Ok(Turn { role: r.get(0)?, content: r.get(1)?, refeita: r.get(2)? }))?
             .collect::<rusqlite::Result<_>>()?;
         turns.reverse();
         Ok(turns)
@@ -1403,6 +1405,32 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extracao_ve_resposta_refeita_e_pergunta_reescrita() {
+        let root = std::env::temp_dir().join(format!("ayla-refeita-{}", id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Store::open(&root.join("ayla.db")).unwrap();
+        let chat = db.create_conversation("t", None).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "reescreve o gancho", "só o começo", true, &[], &[], None).unwrap();
+        let pergunta: i64 = db.conn.query_row("SELECT id FROM messages WHERE role='user'", [], |r| r.get(0)).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, None, Some(pergunta)).unwrap().0, "reescreve o gancho", "o gancho inteiro", true, &[], &[], None).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, Some(pergunta), None).unwrap().0, "reescreve o gancho inteiro", "inteiro", true, &[], &[], None).unwrap();
+        let turnos = db.turns_between(&chat.id, 0, i64::MAX, 20).unwrap();
+        let marcas: Vec<(&str, &str, bool)> = turnos.iter().map(|t| (t.role.as_str(), t.content.as_str(), t.refeita)).collect();
+        assert_eq!(marcas, vec![
+            ("user", "reescreve o gancho", false),
+            ("assistant", "só o começo", false),
+            ("assistant", "o gancho inteiro", true),
+            ("user", "reescreve o gancho inteiro", true),
+            ("assistant", "inteiro", false),
+        ]);
+        let pedido = crate::core::memory::extraction_request(&turnos, &[]);
+        let conversa = pedido[1]["content"].as_str().unwrap();
+        assert!(conversa.contains("Ayla [resposta refeita") && conversa.contains("Usuário [reescreveu a pergunta]"));
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn metrics_keep_prompt_reading_and_generation_apart() {
         let root = std::env::temp_dir().join(format!("ayla-metrics-{}", id()));

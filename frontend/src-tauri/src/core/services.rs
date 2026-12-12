@@ -559,7 +559,7 @@ impl Core {
     }
     /// Extrai memórias das mensagens novas de uma conversa e as aplica. Numa conversa
     /// de projeto, compara e grava só no projeto: o que se aprende ali fica ali.
-    async fn remember(&self, prefs: &Preferences, conversation: &str, origin: &str, cancel: &CancellationToken) -> Result<Vec<Fact>, String> {
+    pub(super) async fn remember(&self, prefs: &Preferences, conversation: &str, origin: &str, cancel: &CancellationToken) -> Result<Vec<Fact>, String> {
         let (range, project) = {
             let db = self.store.lock().map_err(|_| "Dados ocupados")?;
             (db.extraction_range(conversation).map_err(|_| "Falha ao consultar conversa")?, db.conversation_project(conversation).map_err(|_| "Conversa não encontrada")?)

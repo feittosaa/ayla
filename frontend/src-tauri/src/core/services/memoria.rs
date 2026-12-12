@@ -251,6 +251,44 @@ impl Core {
 mod testes_perfil {
     use super::*;
 
+    /// Core em pasta temporária com os modelos instalados (só as definições vêm do banco real).
+    fn core_com_modelos() -> (Core, std::path::PathBuf) {
+        let dados = std::path::PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-memoria-real-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        if dados.join("preferences.json").exists() { fs::copy(dados.join("preferences.json"), root.join("preferences.json")).unwrap(); }
+        let real = rusqlite::Connection::open_with_flags(dados.join("ayla.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let modelos: Vec<(String, String)> = real.prepare("SELECT * FROM models").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        drop(real);
+        let core = Core::open(root.clone()).unwrap();
+        { let db = core.store.lock().unwrap(); for (id, def) in &modelos { db.save_model(id, def).unwrap(); } }
+        (core, root)
+    }
+
+    /// Correção numa conversa fictícia vira uma preferência de trabalho.
+    #[tokio::test]
+    #[ignore = "usa o modelo local instalado; rode com AYLA_AVAL_DADOS"]
+    async fn correcao_vira_preferencia_de_trabalho() {
+        let (core, root) = core_com_modelos();
+        let prefs = core.prefs().unwrap();
+        let conversa = {
+            let db = core.store.lock().unwrap();
+            let c = db.create_conversation("t", None).unwrap();
+            db.save_turn(&c.id, db.placement(&c.id, None, None).unwrap().0, "reescreve o capítulo 3 do meu conto corrigindo os erros", "Aqui está o começo corrigido: Era uma vez…", true, &[], &[], None).unwrap();
+            db.save_turn(&c.id, db.placement(&c.id, None, None).unwrap().0, "não, eu queria o capítulo inteiro reescrito, não só o começo. sempre que eu pedir pra corrigir algo, reescreve tudo", "Entendido, aqui está o capítulo inteiro…", true, &[], &[], None).unwrap();
+            db.save_turn(&c.id, db.placement(&c.id, None, None).unwrap().0, "perfeito, assim mesmo", "Que bom!", true, &[], &[], None).unwrap();
+            c.id
+        };
+        let token = CancellationToken::new();
+        let t = Instant::now();
+        let aprendidas = core.remember(&prefs, &conversa, "auto", &token).await.unwrap();
+        eprintln!("extração ({} ms): {:?}", t.elapsed().as_millis(), aprendidas.iter().map(|f| (&f.kind, &f.content)).collect::<Vec<_>>());
+        assert!(aprendidas.iter().any(|f| { let c = f.content.to_lowercase(); c.contains("inteir") || c.contains("tudo") || c.contains("complet") }), "deve aprender a preferência de reescrita completa");
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// Perfil escrito pelo modelo local a partir de memórias fictícias, em pasta temporária.
     /// Só lê do banco real as definições dos modelos instalados (`AYLA_AVAL_DADOS=<pasta de dados>`).
     #[tokio::test]

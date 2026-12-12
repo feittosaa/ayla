@@ -618,7 +618,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
                   </div>}
                 </div>
               </div>)}
-          {learned.map(fact => <div key={fact.id} className="memory-note"><span>Ayla lembrou: {fact.content}</span><Confirm className="link-button" question="Apagar esta memória?" confirm="Apagar" onConfirm={() => void forget(fact)}>Desfazer</Confirm></div>)}
+          {/* Aprendizado silencioso (decisão do usuário, 11/12/2026): só o "lembre que…" pedido na conversa aparece aqui. */}
+          {learned.filter(fact => fact.origin === 'explicit').map(fact => <div key={fact.id} className="memory-note"><span>Ayla lembrou: {fact.content}</span><Confirm className="link-button" question="Apagar esta memória?" confirm="Apagar" onConfirm={() => void forget(fact)}>Desfazer</Confirm></div>)}
         </div>
       </div>
 
