@@ -286,3 +286,6 @@
 /* Não lida: título em negrito e ponto na cor de destaque, até abrir a conversa. */
 .conversation-item.unread { font-weight: 650; color: var(--ayla-text); }
 .conversation-unread { display: inline-block; flex: none; width: 7px; height: 7px; margin-right: var(--space-7); border-radius: 50%; background: var(--ayla-accent); vertical-align: 1px; }
+
+/* Opção ligada na barra da caixa de mensagem (design, usar o computador, imagem, ajustes): cor de destaque. */
+.app-shell .composer .icon-button[aria-pressed=true], .app-shell .composer .icon-button[aria-expanded=true] { color: var(--ayla-accent); background: var(--ayla-selected); }

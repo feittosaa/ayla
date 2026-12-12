@@ -773,7 +773,7 @@ pub fn mv_da_iris(comando: &str, home: &Path, dados: &Path) -> Option<(Vec<Strin
 
 /// Programas que só leem: rodam sem pedir, sozinhos ou encadeados por `|`.
 const LEITURA: &[&str] = &["ls", "pwd", "du", "df", "cat", "head", "tail", "wc", "file", "stat", "date", "whoami", "uname", "free", "lsblk", "echo", "tree", "uptime", "hostname",
-    "find", "grep", "sort", "uniq", "cut", "tr", "nl", "locate", "plocate", "which", "realpath", "readlink", "basename", "dirname"];
+    "find", "grep", "sort", "uniq", "cut", "tr", "nl", "locate", "plocate", "which", "realpath", "readlink", "basename", "dirname", "numfmt"];
 
 /// Só aceita redirecionamentos conhecidos do stderr como palavras completas.
 fn redirecionamento_leitura(texto: &str) -> Option<usize> {
@@ -826,7 +826,7 @@ fn somente_leitura(comando: &str) -> bool {
         });
         LEITURA.contains(&programa) && match programa {
             "find" => args.iter().all(|a| !a.starts_with('-') || ["-name", "-iname", "-type", "-maxdepth",
-                "-mindepth", "-mtime", "-size", "-path", "-ipath", "-print", "-print0", "-empty", "-o", "-a"].contains(&a.as_str())),
+                "-mindepth", "-mtime", "-size", "-path", "-ipath", "-print", "-print0", "-printf", "-empty", "-o", "-a"].contains(&a.as_str())),
             "sort" => opcoes("bdfghiMnrRsuVz", &["--reverse", "--unique", "--numeric-sort", "--human-numeric-sort", "--version-sort"]),
             "tree" => opcoes("adfhiLpqsu", &["--dirsfirst", "--noreport"]),
             "uniq" => {
@@ -1559,10 +1559,12 @@ mod tests {
         }
         // Buscas e leituras encadeadas rodam direto (o caso do relato: find com 2>/dev/null | head).
         for c in ["find /home/feit -type d -iname '*fritchii*' 2>/dev/null | head -n 5", "find ~ -name '*.pdf'", "grep -ril \"senha\" ~/Documentos | sort | uniq -c",
-            "du -sh ~/Downloads/* 2>&1 | sort -h | tail -n 3", "plocate -i wallpaper | head", "ls ~/Downloads | wc -l"] {
+            "du -sh ~/Downloads/* 2>&1 | sort -h | tail -n 3", "plocate -i wallpaper | head", "ls ~/Downloads | wc -l",
+            // Maiores arquivos (relato de 12/12/2026: `ls -S` trazia pastas): só arquivos, tamanho legível.
+            "find /home/feit/Downloads -type f -printf '%s\\t%p\\n' 2>/dev/null | sort -rn | head -n 5 | numfmt --to=iec --field=1"] {
             assert_eq!(d(c), Some(Direto::Rodar), "{c}");
         }
-        for c in ["find ~ -name a -exec rm {} +", "find ~ -name '*.tmp' -delete", "find ~ -fprint /tmp/x", "sort -o ~/a.txt ~/b.txt", "sort -ro x y", "sort --output=x y", "sort --compress-program=sh x",
+        for c in ["find ~ -name a -exec rm {} +", "find ~ -name '*.tmp' -delete", "find ~ -fprint /tmp/x", "find ~ -fprintf /tmp/x '%p'", "sort -o ~/a.txt ~/b.txt", "sort -ro x y", "sort --output=x y", "sort --compress-program=sh x",
             "tree -o ~/arvore.txt", "uniq a.txt b.txt", "date -s 2020-01-01", "hostname outro", "find ~ | xargs rm", "find ~ | sh", "grep \"$(whoami)\" a",
             "ls && rm x", "ls > lista.txt", "ls 2>erros.txt", "ls | ", "| ls", "find ~ -name x; rm y", "FOO=1 ls", "ls 'aberto"] {
             assert_eq!(d(c), None, "{c}");
