@@ -33,6 +33,7 @@ pub mod images;
 pub mod iris;
 pub mod iris_batch;
 pub mod leitor;
+pub mod mcp;
 pub mod library;
 pub mod media;
 pub mod upscale;

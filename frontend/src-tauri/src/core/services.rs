@@ -15,6 +15,7 @@ pub mod fichas_cmd;
 pub mod nuvem;
 pub mod memoria;
 pub mod lembretes;
+pub mod mcp;
 pub use notas::*;
 pub use biblioteca::*;
 pub use bases_cmd::*;

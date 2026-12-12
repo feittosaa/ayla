@@ -35,7 +35,7 @@ pub fn should_notify(event: Event, prefs: &Preferences, focused: bool) -> bool {
     !focused && event.enabled(prefs)
 }
 
-fn show<R: tauri::Runtime>(app: &tauri::AppHandle<R>, title: &str, body: &str) -> Result<(), String> {
+pub(crate) fn show<R: tauri::Runtime>(app: &tauri::AppHandle<R>, title: &str, body: &str) -> Result<(), String> {
     app.notification()
         .builder()
         .icon(crate::desktop::notification_icon())

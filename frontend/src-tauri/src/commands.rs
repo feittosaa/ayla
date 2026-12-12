@@ -61,6 +61,8 @@ macro_rules! ayla_commands {
             core::services::memoria::memory_save,
             core::services::memoria::memory_delete,
             core::services::memoria::perfil_ler,
+            core::services::mcp::mcp_clientes,
+            core::services::mcp::mcp_cliente_definir,
             core::services::memoria::perfil_salvar,
             core::services::memoria::perfil_restaurar,
             core::services::memoria::resumos_listar,

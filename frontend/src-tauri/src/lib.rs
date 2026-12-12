@@ -86,6 +86,10 @@ pub fn run() {
     if let Some(code) = install_organ_cli() {
         std::process::exit(code);
     }
+    // Ponte do servidor MCP (decisão do usuário, 12/12/2026): o cliente fala pela entrada e saída padrão.
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        std::process::exit(core::mcp::ponte(&desktop::data_root()));
+    }
     let initial = desktop::Launch::from_args();
     let (instance, requests) = match desktop::register(initial, desktop::OpenRequest::from_args()) {
         Ok(Some(primary)) => primary,
@@ -238,6 +242,8 @@ pub fn run() {
             });
             app.manage(core::organs::Organ::moneta(&directory));
             app.manage(core);
+            // Servidor MCP (só depois de o núcleo estar registrado).
+            tauri::async_runtime::spawn(core::services::mcp::servir(app.handle().clone()));
             app.manage(core::pad::Pad::default());
             app.manage(Mutex::new(desktop::View::default()));
             desktop::launch(app.handle(), initial).map_err(io::Error::other)?;
