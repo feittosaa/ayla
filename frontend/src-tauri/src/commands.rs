@@ -62,6 +62,8 @@ macro_rules! ayla_commands {
             core::services::memoria::perfil_ler,
             core::services::memoria::perfil_salvar,
             core::services::memoria::perfil_restaurar,
+            core::services::memoria::resumos_listar,
+            core::services::memoria::resumo_esquecer,
             core::services::memoria::conversation_memories,
             core::services::cancel_job,
             core::services::unload_models,

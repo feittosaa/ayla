@@ -9,6 +9,7 @@ pub mod bases;
 pub mod athena_git;
 pub mod athena_lock;
 pub mod cloud;
+pub mod conversas;
 pub mod external;
 pub mod files;
 pub mod anonimizar;

@@ -233,6 +233,27 @@ impl Core {
         .await;
         result.map(|items| items.into_iter().map(|(f, _)| f).collect()).unwrap_or_default()
     }
+    /// Conversas anteriores ligadas ao pedido (resumos locais), sem a atual: (título, resumo).
+    pub(super) async fn conversas_relacionadas(&self, prefs: &Preferences, text: &str, project: Option<&str>, atual: &str, cancel: &CancellationToken) -> Vec<(String, String)> {
+        use super::conversas;
+        let Some(model) = self.memory_model(prefs) else { return Vec::new() };
+        let result: Result<Vec<(String, String)>, String> = async {
+            let pendentes = self.store.lock().map_err(|_| "Dados ocupados")?.summaries_without_vector(&model.id, 64).map_err(|_| "Falha nos resumos")?;
+            if !pendentes.is_empty() {
+                let textos: Vec<String> = pendentes.iter().map(|(_, r)| memory::document_text(r)).collect();
+                let vetores = self.runtime.embed_many(&model, prefs, &textos, cancel).await?;
+                let db = self.store.lock().map_err(|_| "Dados ocupados")?;
+                for ((id, _), v) in pendentes.iter().zip(vetores) { let _ = db.set_summary_vector(id, &model.id, &v); }
+            }
+            let consulta = self.runtime.embed(&model, prefs, &memory::query_text(text), cancel).await?;
+            let todos = self.store.lock().map_err(|_| "Dados ocupados")?.summary_vectors(&model.id, Scope::visible(project), atual).map_err(|_| "Falha nos resumos")?;
+            let mut achados: Vec<(f64, String, String)> = todos.into_iter()
+                .filter_map(|(_, titulo, resumo, v)| memory::cosine(&consulta, &v).filter(|s| *s >= conversas::MINIMO).map(|s| (s, titulo, resumo))).collect();
+            achados.sort_by(|a, b| b.0.total_cmp(&a.0));
+            Ok(achados.into_iter().take(conversas::NO_CONTEXTO).map(|(_, t, r)| (t, r)).collect())
+        }.await;
+        result.unwrap_or_default()
+    }
     /// Raízes da Athena: as notas da própria Athena, os cofres (ex.: do Obsidian) e os projetos da Ayla,
     /// cada projeto com a própria pasta de notas.
     pub(super) fn athena_roots(&self, prefs: &Preferences) -> Vec<AthenaRoot> {
@@ -2489,6 +2510,8 @@ pub async fn chat<R: tauri::Runtime>(
             let recent_for_notes=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
             // Memórias relevantes em toda resposta local, sem depender da consulta aos dados (decisão do usuário, 11/12/2026).
             let facts=state.recall(&prefs,&format!("{} {}",request.message,plan.keywords.join(" ")),project.as_ref().map(|p|p.id.as_str()),&token).await;recalled=facts.len();if let Some(block)=memory::context_block(&facts){system.push_str(&block);}
+            // Conversas anteriores (resumos locais) quando o pedido consulta o que é da pessoa.
+            if lookup{let passadas=state.conversas_relacionadas(&prefs,&request.message,project.as_ref().map(|p|p.id.as_str()),&request.conversation,&token).await;if let Some(b)=super::conversas::bloco(&passadas){system.push_str(&b);}}
             let found=if lookup{state.iris(&prefs,&request.conversation,&search_text,&request.attachments,&token).await}else{Vec::new()};
             if let Some(block)=iris::context_block(&found){system.push_str(&block);send_kept(&events,&extras,json!({"type":"sources","files":iris::sources(&found)}));}
             let notes=if !lookup{Vec::new()}else{state.notes_context(&prefs,&search_text,&request.message,&recent_for_notes,plan.collection,project.as_ref().map(|p|p.id.as_str()),&token).await};

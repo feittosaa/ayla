@@ -141,6 +141,8 @@ pub async fn memory_tick(app: &tauri::AppHandle) {
         let token = CancellationToken::new();
         if let Ok(mut slot) = state.background.lock() { *slot = Some(token.clone()); }
         let mudou = atualizar_perfil(&state, &prefs, &token).await;
+        // Depois do perfil, um resumo de conversa por vez, com intervalo entre eles.
+        if !mudou && !token.is_cancelled() { resumir_conversa(&state, &prefs, &token).await; }
         if let Ok(mut slot) = state.background.lock() { *slot = None; }
         if mudou { let _ = app.emit("perfil-atualizado", json!({})); }
         return;
@@ -198,6 +200,42 @@ pub(super) async fn atualizar_perfil(state: &Core, prefs: &Preferences, token: &
     perfil.pendente = false;
     perfil.atualizado_em = store::now();
     perfil::gravar(&state.root, &perfil).is_ok()
+}
+
+/// Último resumo de conversa feito nas pausas.
+static ULTIMO_RESUMO: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Resume a conversa pendente mais recente, com o modelo local, no máximo uma a cada
+/// `conversas::INTERVALO_SEGUNDOS`. Resposta inválida do modelo grava resumo vazio para não
+/// repetir em laço (a conversa volta a ser resumida quando tiver mensagens novas).
+pub(super) async fn resumir_conversa(state: &Core, prefs: &Preferences, token: &CancellationToken) -> bool {
+    if ULTIMO_RESUMO.lock().ok().and_then(|t| *t).is_some_and(|t| t.elapsed() < Duration::from_secs(super::super::conversas::INTERVALO_SEGUNDOS)) { return false; }
+    resumir_agora(state, prefs, token).await
+}
+
+pub(super) async fn resumir_agora(state: &Core, prefs: &Preferences, token: &CancellationToken) -> bool {
+    use super::super::conversas;
+    let Some((conversa, ultima)) = state.store.lock().ok().and_then(|db| db.pending_summary(conversas::RECENTES).ok().flatten()) else { return false };
+    let Ok(model) = state.models().and_then(|l| models::choose(&l, Capability::Text, state.budget(prefs), prefs.context_tokens, None)) else { return false };
+    let Some((titulo, turnos)) = state.store.lock().ok().and_then(|db| Some((db.conversation_title(&conversa).ok()?, db.turns_between(&conversa, 0, ultima, 40).ok()?))) else { return false };
+    if let Ok(mut t) = ULTIMO_RESUMO.lock() { *t = Some(Instant::now()); }
+    let (mensagens, esquema) = conversas::pedido(&titulo, &turnos);
+    let resposta = state.runtime.complete_json(&model, prefs, mensagens, esquema, token).await;
+    if token.is_cancelled() { return false; }
+    let resumo = resposta.ok().and_then(|raw| conversas::ler_resumo(&raw)).unwrap_or_default();
+    state.store.lock().ok().is_some_and(|db| db.save_summary(&conversa, &resumo, ultima).is_ok())
+}
+
+/// Conversas que a Ayla lembra (resumos locais), do escopo exato.
+#[tauri::command]
+pub fn resumos_listar(state: tauri::State<'_, Core>, project: Option<String>) -> Result<Value, String> {
+    let lista = state.store.lock().map_err(|_| "Dados ocupados")?.summaries(project.as_deref()).map_err(|_| "Falha ao ler os resumos")?;
+    Ok(Value::Array(lista.into_iter().map(|(id, titulo, resumo, quando)| json!({"conversation":id,"title":titulo,"summary":resumo,"updated_at":quando})).collect()))
+}
+#[tauri::command]
+pub fn resumo_esquecer(state: tauri::State<'_, Core>, conversation: String) -> Result<(), String> {
+    state.store.lock().map_err(|_| "Dados ocupados")?.forget_summary(&conversation).map_err(|_| "Não foi possível esquecer")?
+        .then_some(()).ok_or_else(|| "Resumo não encontrado".into())
 }
 
 #[tauri::command]
@@ -264,6 +302,43 @@ mod testes_perfil {
         let core = Core::open(root.clone()).unwrap();
         { let db = core.store.lock().unwrap(); for (id, def) in &modelos { db.save_model(id, def).unwrap(); } }
         (core, root)
+    }
+
+    /// Resumo de conversas fictícias com o modelo local e busca da certa por um pedido que retoma o assunto.
+    #[tokio::test]
+    #[ignore = "usa o modelo local instalado; rode com AYLA_AVAL_DADOS"]
+    async fn conversa_anterior_resumida_e_encontrada() {
+        let (core, root) = core_com_modelos();
+        let prefs = core.prefs().unwrap();
+        let (rpg, bolo, atual) = {
+            let db = core.store.lock().unwrap();
+            let turno = |c: &str, p: &str, r: &str| db.save_turn(c, db.placement(c, None, None).unwrap().0, p, r, true, &[], &[], None).unwrap();
+            let rpg = db.create_conversation("Habilidades sem traço", None).unwrap();
+            turno(&rpg.id, "no meu RPG Terra Una os traços dão força; queria habilidades tão fortes quanto a Vontade Inabalável do Barth para humanos sem traço", "Ideias: Determinação Férrea, Instinto de Combate, Fôlego Final…");
+            turno(&rpg.id, "gostei da Determinação Férrea, deixa ela uma vez por sessão", "Pronto: Determinação Férrea, uma vez por sessão, ignora um ferimento grave.");
+            let bolo = db.create_conversation("Bolo de cenoura", None).unwrap();
+            turno(&bolo.id, "receita de bolo de cenoura fofinho", "Ingredientes: 3 cenouras, 4 ovos…");
+            turno(&bolo.id, "e a cobertura de chocolate?", "Cobertura: 4 colheres de chocolate em pó, manteiga…");
+            let atual = db.create_conversation("nova", None).unwrap();
+            (rpg.id, bolo.id, atual.id)
+        };
+        let token = CancellationToken::new();
+        for _ in 0..2 {
+            let t = Instant::now();
+            assert!(resumir_agora(&core, &prefs, &token).await);
+            eprintln!("resumo em {} ms", t.elapsed().as_millis());
+        }
+        {
+            let db = core.store.lock().unwrap();
+            for c in [&rpg, &bolo] { eprintln!("{}: {}", db.conversation_title(c).unwrap(), db.conn_resumo(c)); }
+        }
+        let t = Instant::now();
+        let achadas = core.conversas_relacionadas(&prefs, "lembra daquela habilidade que a gente criou pra quem não tem traço? quero ajustar", None, &atual, &token).await;
+        eprintln!("busca em {} ms: {:?}", t.elapsed().as_millis(), achadas.iter().map(|a| &a.0).collect::<Vec<_>>());
+        assert_eq!(achadas.first().map(|a| a.0.as_str()), Some("Habilidades sem traço"));
+        assert!(!achadas.iter().any(|a| a.0 == "Bolo de cenoura"), "o bolo não tem relação");
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// Correção numa conversa fictícia vira uma preferência de trabalho.

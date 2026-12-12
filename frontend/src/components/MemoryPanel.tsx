@@ -3,6 +3,7 @@ import Confirm from './Confirm';
 import { native, errorText, savePreferences, type Fact, type MemoryList, type Privacy, type Project, type Snapshot } from '../services/Desktop';
 import ModelSetup from './ModelSetup';
 import MemoryPerfil from './MemoryPerfil';
+import MemoryConversas from './MemoryConversas';
 
 const privacyLabels: Record<Privacy, string> = { uncertain: 'Não verificada · fica local', sensitive: 'Sensível · sempre local', public: 'Pública · pode ir para a nuvem' };
 const originLabels: Record<string, string> = { auto: 'aprendida em conversa', explicit: 'você pediu', manual: 'adicionada por você' };
@@ -56,6 +57,7 @@ export default function MemoryPanel({ snapshot, refresh, project = null }: Props
           </div>
         </li>)}</ul>
       </div>
+      <MemoryConversas project={projectId} />
     </div>
   </section>;
 }
