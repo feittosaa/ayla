@@ -41,7 +41,9 @@ pub struct Resultado { pub site: String, pub nome: String, pub estado: String, p
     #[serde(skip_serializing_if = "Vec::is_empty")] pub etiquetas: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")] pub tamanhos: Vec<Tamanho>,
     /// Quem o site reconheceu na imagem (o Bing troca o resultado por uma busca com o nome).
-    #[serde(skip_serializing_if = "Option::is_none")] pub reconhecido: Option<String> }
+    #[serde(skip_serializing_if = "Option::is_none")] pub reconhecido: Option<String>,
+    /// O site pediu verificação na janela oculta: a pessoa pode resolvê-la numa janela da Ayla.
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub verificar: bool }
 
 /// Imagem pronta para enviar: JPEG sem metadados, no máximo 2000 px no lado maior (os sites
 /// recusam arquivos grandes), e uma miniatura para o histórico.
@@ -108,7 +110,8 @@ pub fn com_lidos(r: &mut Resultado, pacote: Result<super::leitor::Pacote, String
     match pacote {
         Ok(p) if p.bloqueado => {
             let onde = reqwest::Url::parse(&p.endereco).ok().map(|u| format!(" ({}{})", u.host_str().unwrap_or_default(), u.path())).unwrap_or_default();
-            r.mensagem = format!("{} pediu uma verificação{onde}; abra no navegador", r.nome);
+            r.mensagem = format!("{} pediu uma verificação{onde}. Resolva-a uma vez numa janela da Ayla e busque de novo, ou abra no navegador", r.nome);
+            r.verificar = true;
         }
         Ok(p) => {
             r.itens = p.itens.into_iter().filter(|i| endereco_publico(&i.url)).map(|i| Item {

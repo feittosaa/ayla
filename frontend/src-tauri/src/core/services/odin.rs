@@ -635,6 +635,27 @@ pub fn odin_abrir_lens(state: tauri::State<'_, Core>, id: String) -> Result<(), 
     crate::core::cloud::open_url(&format!("file://{}", pagina.display()))
 }
 
+/// O Google pediu verificação ao leitor oculto: abre o Lens com a imagem desta busca numa janela
+/// visível da Ayla, para a pessoa resolver. A verificação fica guardada nos cookies da Ayla e vale
+/// para as próximas leituras ocultas; nada é resolvido sozinho.
+#[tauri::command]
+pub fn odin_lens_verificar<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: tauri::State<'_, Core>, id: String) -> Result<(), String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return Err("Busca inválida".into()); }
+    let imagem = state.root.join("odin").join("imagens").join(format!("{id}-lens.jpg"));
+    let jpeg = fs::read(&imagem).map_err(|_| "A imagem desta busca não está mais guardada; faça a busca de novo")?;
+    let (_, largura, altura) = gdk_pixbuf::Pixbuf::file_info(&imagem).ok_or("A imagem desta busca não abriu")?;
+    let pagina = state.root.join("cache").join(format!("odin-lens-verificar-{id}.html"));
+    fs::create_dir_all(pagina.parent().unwrap_or(&state.root)).map_err(|_| "Não foi possível preparar o envio")?;
+    fs::write(&pagina, rev::pagina_lens(&jpeg, largura, altura)).map_err(|_| "Não foi possível preparar o envio")?;
+    let url = tauri::Url::from_file_path(&pagina).map_err(|_| "Endereço inválido")?;
+    tauri::WebviewWindowBuilder::new(&app, format!("{}verificar-{}", crate::core::leitor::PREFIXO, crate::core::store::id()), tauri::WebviewUrl::External(url))
+        .title("Verificação do Google · Odin")
+        .inner_size(1100.0, 850.0)
+        .build()
+        .map(|_| ())
+        .map_err(|_| "Não foi possível abrir a janela".into())
+}
+
 #[tauri::command]
 pub async fn odin_reversa<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: tauri::State<'_, Core>, request_id: String, caminho: String, sites: Vec<String>, confirmado: bool, events: Channel<Value>) -> Result<Value, String> {
     if !confirmado { return Err("Confirme o envio da imagem no cartão".into()); }

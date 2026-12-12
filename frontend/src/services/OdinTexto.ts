@@ -24,7 +24,7 @@ export type ResumoReverso = {
   pedidos: { titulo: string; url: string }[];
   paginas_lidas: number; ms: number;
 };
-export type Resultado = { site: string; nome: string; estado: 'ok' | 'vazio' | 'abrir' | 'bloqueado' | 'erro'; mensagem: string; abrir?: string | null; itens: ItemReverso[]; ms: number; etiquetas?: string[] };
+export type Resultado = { site: string; nome: string; estado: 'ok' | 'vazio' | 'abrir' | 'bloqueado' | 'erro'; mensagem: string; abrir?: string | null; itens: ItemReverso[]; ms: number; etiquetas?: string[]; verificar?: boolean };
 export type Reversa = { id: string; tipo: 'reversa'; titulo: string; criada: number; estado: string; nome: string; miniatura: string; resultados: Resultado[]; resumo?: ResumoReverso; medidas: Record<string, number> };
 export type Resumo = { id: string; tipo: 'pesquisa' | 'reversa' | 'musica'; titulo: string; criada: number; estado: string; pergunta?: string | null };
 /** Busca de música. */

@@ -135,6 +135,7 @@ macro_rules! ayla_commands {
             core::services::odin::odin_reversa_conferir,
             core::services::odin::odin_reversa,
             core::services::odin::odin_abrir_lens,
+            core::services::odin::odin_lens_verificar,
             core::services::nota_escolher,
             core::services::extensoes::open_private,
             desktop::appearance_icon,

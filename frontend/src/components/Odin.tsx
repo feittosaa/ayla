@@ -352,6 +352,7 @@ function ResultadosReversa({ miniatura, nome, resultados, resumo, fase, esperand
     {resumo && <ResumoDaReversa resumo={resumo} fail={fail} />}
     {resultados.map(r => <section key={r.site} className="odin-site" data-estado={r.estado}>
       <header><b>{r.nome}</b><small>{[estadoSite[r.estado], r.itens.length ? `${r.itens.length} resultados` : '', `${(r.ms / 1000).toFixed(1)} s`].filter(Boolean).join(' · ')}</small>
+        {r.verificar && r.abrir?.startsWith('ayla-lens:') && <button className="ghost-button" onClick={() => void native('odin_lens_verificar', { id: r.abrir!.slice('ayla-lens:'.length) }).catch(e => fail(errorText(e)))}>Resolver a verificação</button>}
         {r.abrir && <button className="ghost-button" onClick={() => abrirResultado(r.abrir!, fail)}>Abrir no navegador</button>}</header>
       {r.mensagem && <p className="panel-muted">{r.mensagem}</p>}
       {r.itens.length > 0 && <ul className="odin-matches">{r.itens.map(i => <li key={i.url}>
