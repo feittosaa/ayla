@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import Confirm from './Confirm';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { native, nativeTask, taskId, errorText, formatBytes, supports, savePreferences, fileLabels, type Capability, type Conversation, type Fact, type FileInfo, type Message, type Project, type Sensitivity, type Snapshot, type ChatRequest, type DesignCard, type Effort, type Reference, type OfferedNote, type KeptNote, type CreatedNote, type NotaEscolha } from '../services/Desktop';
+import { native, nativeTask, taskId, errorText, formatBytes, supports, savePreferences, fileLabels, type Capability, type Conversation, type Fact, type FileInfo, type Message, type Project, type Sensitivity, type Snapshot, type ChatRequest, type BaseRevisao, type DesignCard, type Effort, type Reference, type OfferedNote, type KeptNote, type CreatedNote, type NotaEscolha } from '../services/Desktop';
 import { base64, recordWav, RECORD_LIMIT_MS, type Recording } from '../services/Audio';
 import { asksForImage, asksAboutScreen } from '../services/Intent';
 import ImageResults from './ImageResults';
@@ -92,7 +92,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
   // O modo escolhido vale para as próximas conversas até ser trocado.
   const [source, setSource] = useState<ResponseSource>(snapshot.preferences.response_source || (snapshot.preferences.usage_mode === 'hybrid' ? 'auto' : 'local'));
   /** Automático em dúvida: a pessoa escolhe entre nuvem e este computador. */
-  const [ask, setAsk] = useState<{ message: string; search: boolean; notes?: OfferedNote[]; note_offer?: string; kept?: KeptNote[]; manual?: boolean; held?: number } | null>(null);
+  const [ask, setAsk] = useState<{ message: string; search: boolean; notes?: OfferedNote[]; note_offer?: string; kept?: KeptNote[]; manual?: boolean; held?: number; bases?: BaseRevisao[] } | null>(null);
+  const [skipBases, setSkipBases] = useState<string[]>([]);
   const [skipNotes, setSkipNotes] = useState<string[]>([]);
   const [routeNotice, setRouteNotice] = useState('');
   /** A nuvem falhou no Automático (limite, sem conexão): dá para responder aqui com um clique. */
@@ -375,7 +376,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     }
     const message = text; if (spokenText === undefined && !branch && !about) setInput('');
     const sent = about ? about.files : branch ? branch.files : shot ? [...attachments, shot] : attachments; if (!branch && !about) setAttachments([]);
-    const offered = choice === 'cloud' ? (ask?.notes ?? []).filter(note => !skipNotes.includes(note.path)) : []; setAsk(null); setRouteNotice(''); setRetryLocal(null);
+    const offered = choice === 'cloud' ? (ask?.notes ?? []).filter(note => !skipNotes.includes(note.path)) : [];
+    const basesRevisadas = choice === 'cloud' ? (ask?.bases ?? []).filter(b => !skipBases.includes(b.id)).map(b => ({ id: b.id, sql: b.sql, assinatura: b.assinatura })) : []; setAsk(null); setRouteNotice(''); setRetryLocal(null);
     const question: Message = { role: 'user', content: message, complete: true, attachments: sent };
     const pending: Message = { role: 'assistant', content: '', complete: false };
     setMessages(prev => branch ? [...prev.slice(0, branch.cut), ...(branch.kind === 'edit' ? [question] : []), pending] : [...prev, question, pending]);
@@ -389,7 +391,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     /** Devolve o pedido à caixa de texto e mostra o cartão de escolha. */
     const holdFor = async (next: NonNullable<typeof ask>) => {
       if (branch) { askBranch.current = branch; await reload(current.id); } else { setMessages(prev => prev.slice(0, -2)); setAttachments(sent); setInput(message); }
-      setAsk(next); setSkipNotes([]); active.current = null; setBusy(false); setStatus('');
+      setAsk(next); setSkipNotes([]); setSkipBases([]); active.current = null; setBusy(false); setStatus('');
     };
     if (automaticCloud && choice) autoRoute = choice === 'cloud' && ask?.search ? 'search' : choice;
     else if (automaticCloud) {
@@ -404,12 +406,15 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
       // Nuvem manual: as notas que o pedido usa só vão junto se a pessoa aceitar.
       setStatus('Procurando notas para o pedido…');
       const check = await native<{ notes: OfferedNote[]; note_offer?: string; kept?: KeptNote[]; notice?: string }>('cloud_notes_check', { message, project: project?.id ?? null, ...versionOf }).catch(() => ({ notes: [] as OfferedNote[], kept: undefined, note_offer: undefined, notice: undefined }));
-      if (check.notes.length) { await holdFor({ message, search: false, notes: check.notes, note_offer: check.note_offer, kept: check.kept, manual: true }); return; }
+      // Bases públicas do pedido: o resultado é consultado aqui e só vai junto se a pessoa mantiver marcado.
+      setStatus('Consultando as bases do pedido…');
+      const tabelas = await native<{ bases: BaseRevisao[] }>('cloud_bases_check', { message, conversation: current.id, project: project?.id ?? null, bases: bases.map(b => b.id) }).catch(() => ({ bases: [] as BaseRevisao[] }));
+      if (check.notes.length || tabelas.bases.length) { await holdFor({ message, search: false, notes: check.notes, note_offer: check.note_offer, kept: check.kept, manual: true, bases: tabelas.bases }); return; }
       if (check.notice) setRouteNotice(check.notice);
     }
     // A imagem anexada fica neste computador: o pedido sobre ela é respondido aqui.
     const toCloud = cloud && !about;
-    const request: ChatRequest = { id, conversation: current.id, message, personality_preview: toCloud ? snapshot.system_prompt : null, capability: kind === 'auto' ? null : kind, model: destination === 'auto' ? null : model || null, attachments: branch ? [] : sent.map(file => file.id), edit_of: branch?.kind === 'edit' ? branch.id : null, regenerate: branch?.kind === 'regenerate' ? branch.id : null, sensitivity, reviewed, request_cloud: toCloud, automatic: destination === 'auto', auto_route: autoRoute, web_search: Boolean(research && toCloud), cloud_model: toCloud ? cloudModel || null : null, effort: destination === 'local' ? null : effort || null, references: toCloud ? kept : [], bases: bases.map(b => b.id), design: designing && !about, hand: handing && !about, notes: offered.map(note => note.path), note_offer: offered.length ? ask?.note_offer : undefined };
+    const request: ChatRequest = { id, conversation: current.id, message, personality_preview: toCloud ? snapshot.system_prompt : null, capability: kind === 'auto' ? null : kind, model: destination === 'auto' ? null : model || null, attachments: branch ? [] : sent.map(file => file.id), edit_of: branch?.kind === 'edit' ? branch.id : null, regenerate: branch?.kind === 'regenerate' ? branch.id : null, sensitivity, reviewed, request_cloud: toCloud, automatic: destination === 'auto', auto_route: autoRoute, web_search: Boolean(research && toCloud), cloud_model: toCloud ? cloudModel || null : null, effort: destination === 'local' ? null : effort || null, references: toCloud ? kept : [], bases: bases.map(b => b.id), bases_revisadas: basesRevisadas, design: designing && !about, hand: handing && !about, notes: offered.map(note => note.path), note_offer: offered.length ? ask?.note_offer : undefined };
     if (designing) setDesigning(false);
     if (handing) setHanding(false);
     if (bases.length) onBasesUsed?.();
@@ -630,7 +635,20 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
           <div className="button-row"><button type="button" onClick={() => void send(undefined, 'local')}>Responder neste computador</button></div>
         </div>}
         {routeNotice && !busy && !ask && <p className="route-notice" role="status">{routeNotice}</p>}
-        {ask && !busy && (ask.notes?.length ? <div className="route-ask" role="group" aria-label="Enviar notas à nuvem">
+        {ask && !busy && !!ask.bases?.length && <div className="route-ask" role="group" aria-label="Enviar resultado das bases à nuvem">
+          <p>Consultei {ask.bases.length === 1 ? 'esta base pública' : 'estas bases públicas'} neste computador. Envio o resultado junto à nuvem?</p>
+          {ask.bases.map(b => <div key={b.id} className="route-ask-base">
+            <label className="check"><input type="checkbox" checked={!skipBases.includes(b.id)} onChange={e => setSkipBases(prev => e.target.checked ? prev.filter(id => id !== b.id) : [...prev, b.id])} />{b.name} · {b.rows.length} {b.rows.length === 1 ? 'linha' : 'linhas'}{b.more ? ' (há mais)' : ''}</label>
+            <div className="route-ask-table"><table><thead><tr>{b.columns.map(c => <th key={c}>{c}</th>)}</tr></thead>
+              <tbody>{b.rows.slice(0, 12).map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody></table>
+              {b.rows.length > 12 && <small>e mais {b.rows.length - 12} {b.rows.length - 12 === 1 ? 'linha' : 'linhas'}</small>}</div>
+          </div>)}
+          {!ask.notes?.length && <div className="button-row">
+            <button type="button" onClick={() => void send(undefined, 'cloud')}>{ask.bases.every(b => skipBases.includes(b.id)) ? 'Enviar só o pedido' : 'Enviar com o resultado'}</button>
+            <button type="button" onClick={() => void send(undefined, 'local')}>Enviar só o pedido</button>
+          </div>}
+        </div>}
+        {ask && !busy && (ask.bases?.length && !ask.notes?.length ? null : ask.notes?.length ? <div className="route-ask" role="group" aria-label="Enviar notas à nuvem">
           <p>{ask.notes.length === 1 ? 'Achei esta nota para o pedido' : 'Achei estas notas para o pedido'} e conferi neste computador: nada sensível. {ask.manual ? 'Envio junto à nuvem?' : `Posso ${ask.search ? 'pesquisar na internet' : 'responder pela nuvem'} enviando seu pedido com as notas marcadas, ou manter tudo neste computador.`}</p>
           <ul className="route-ask-notes">{ask.notes.map(note => <li key={note.path}><label title={note.path}>
             <input type="checkbox" checked={!skipNotes.includes(note.path)} onChange={e => setSkipNotes(prev => e.target.checked ? prev.filter(p => p !== note.path) : [...prev, note.path])} />{note.title}</label></li>)}</ul>

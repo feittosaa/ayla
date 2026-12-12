@@ -1268,6 +1268,10 @@ pub fn conversation_consent(
         .map_err(|_| "Falha ao salvar permissão".into())
 }
 
+/// Resultado de uma base pública mostrado na revisão do envio: refeito e conferido no envio.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct BaseRevisada { pub id: String, pub sql: String, pub assinatura: String }
+
 #[derive(Deserialize)]
 pub struct ChatRequest {
     pub id: String,
@@ -1302,6 +1306,9 @@ pub struct ChatRequest {
     /// Bases escolhidas pela pessoa para esta mensagem (etiquetas na caixa de texto).
     #[serde(default)]
     pub bases: Vec<String>,
+    /// Resultados das bases revisados e mantidos marcados no envio manual à nuvem.
+    #[serde(default)]
+    pub bases_revisadas: Vec<BaseRevisada>,
     /// Botão "Criar design": esta mensagem vira um design na Iris, sem depender do entendimento.
     #[serde(default)]
     pub design: bool,
@@ -2380,9 +2387,20 @@ pub async fn chat<R: tauri::Runtime>(
             if !request.bases.is_empty(){let _=events.send(json!({"type":"routing","text":"As bases são consultadas pelo modelo local; prepare um modelo de texto em Configurações."}));}
             chosen_bases.clear();
         }
+        // Nuvem escolhida à mão: vão só os resultados que a pessoa viu na revisão e manteve marcados;
+        // a consulta é refeita aqui e precisa dar o mesmo resultado (decisão do usuário, 22/11/2026).
+        let mut bases_na_nuvem:Vec<String>=Vec::new();
         if use_cloud&&!request.automatic&&!chosen_bases.is_empty(){
-            let names:Vec<String>=chosen_bases.iter().map(|(b,_)|b.name.clone()).collect();
-            let _=events.send(json!({"type":"routing","text":format!("Base não consultada: {} só vai nas respostas neste computador, por enquanto.",names.join(", "))}));
+            for revisada in &request.bases_revisadas{
+                let Some((entry,installed))=chosen_bases.iter().find(|(b,_)|b.id==revisada.id) else{continue};
+                let (caminho,sql)=(super::bases::db_path(&state.root,&entry.id),revisada.sql.clone());
+                let tabela=tauri::async_runtime::spawn_blocking(move||super::bases::query(&caminho,&sql)).await.map_err(|_|"Falha ao consultar a base")??;
+                if super::bases::assinatura(&tabela)!=revisada.assinatura{return Err(format!("Os dados da base {} mudaram desde a revisão. Revise o envio de novo.",entry.name));}
+                bases_na_nuvem.push(super::bases::context_block(entry,installed,&revisada.sql,&tabela));
+                send_kept(&events,&extras,json!({"type":"sources","files":[{"id":format!("base:{}",entry.id),"name":super::bases::source_label(entry,installed),"pages":[]}]}));
+            }
+            let fora:Vec<String>=chosen_bases.iter().filter(|(b,_)|!request.bases_revisadas.iter().any(|r|r.id==b.id)).map(|(b,_)|b.name.clone()).collect();
+            if !fora.is_empty(){let _=events.send(json!({"type":"routing","text":format!("Base não enviada: {} (sem revisão do resultado)",fora.join(", "))}));}
             chosen_bases.clear();
         }
         let use_cloud=use_cloud&&chosen_bases.is_empty()&&academic.is_none();
@@ -2660,6 +2678,7 @@ pub async fn chat<R: tauri::Runtime>(
             // Referências: só memórias públicas, iguais ao revisado e do escopo desta conversa.
             let mut instructions=if request.automatic { include_str!("persona.txt").trim() } else { prefs.system_prompt() }.to_owned();
             instructions.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
+            for bloco in &bases_na_nuvem{instructions.push_str(bloco);}
             // Só a parte não sensível do perfil, conferida neste computador (decisão do usuário, 11/12/2026).
             if let Some(bloco)=perfil::bloco_nuvem(&perfil::ler(&state.root)){instructions.push_str(&bloco);}
             if !anonimo.trocas.is_empty(){instructions.push_str(super::anonimizar::USAR_MARCADORES);}

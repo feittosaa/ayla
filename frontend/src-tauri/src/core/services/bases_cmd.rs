@@ -34,14 +34,22 @@ pub(super) async fn base_lookup_at(state: &Core, prefs: &Preferences, entry: Opt
 
 /// Bases da conversa: as escolhidas pela pessoa (etiquetas) e as citadas pelos termos, instaladas.
 pub(super) fn bases_for(state: &Core, request: &ChatRequest) -> Vec<(crate::core::bases::Base, crate::core::bases::Installed)> {
+    bases_da_mensagem(state, Some(&request.conversation), &request.message, &request.bases)
+}
+
+/// Fora de projeto (conversa ainda não criada conta como fora): as escolhidas e as citadas.
+pub(super) fn bases_da_mensagem(state: &Core, conversa: Option<&str>, message: &str, escolhidas: &[String]) -> Vec<(crate::core::bases::Base, crate::core::bases::Installed)> {
     use crate::core::bases;
     let mut out = Vec::new();
-    if !state.store.lock().ok().is_some_and(|db| matches!(db.conversation_project(&request.conversation), Ok(None))) { return out; }
+    if let Some(conversa) = conversa {
+        if !state.store.lock().ok().is_some_and(|db| matches!(db.conversation_project(conversa), Ok(None))) { return out; }
+    }
+    let request = (message, escolhidas);
     for base in bases::catalog(&state.root) {
-        let chosen = request.bases.iter().any(|id| *id == base.id);
+        let chosen = request.1.iter().any(|id| *id == base.id);
         // Sem escolha, a base entra quando a pergunta cita seus termos (ou, nas adicionadas por link, suas tabelas).
-        let cited = || bases::matches(&base, &request.message)
-            || (base.origin == "voce" && bases::matches_tables(&bases::table_terms(&bases::db_path(&state.root, &base.id)), &request.message));
+        let cited = || bases::matches(&base, request.0)
+            || (base.origin == "voce" && bases::matches_tables(&bases::table_terms(&bases::db_path(&state.root, &base.id)), request.0));
         if out.len() < 3 && (chosen || cited()) {
             if let Some(installed) = bases::installed(&state.root, &base.id) {
                 out.push((base, installed));
@@ -49,6 +57,25 @@ pub(super) fn bases_for(state: &Core, request: &ChatRequest) -> Vec<(crate::core
         }
     }
     out
+}
+
+/// Nuvem escolhida à mão: o computador consulta as bases do pedido para a pessoa revisar o
+/// resultado antes do envio. Só bases públicas curadas; nada sai daqui.
+#[tauri::command]
+pub async fn cloud_bases_check(state: tauri::State<'_, Core>, message: String, conversation: Option<String>, project: Option<String>, bases: Vec<String>) -> Result<Value, String> {
+    if project.is_some() { return Ok(json!({"bases": []})); }
+    let escolhidas = bases_da_mensagem(&state, conversation.as_deref(), &message, &bases);
+    if escolhidas.is_empty() || !state.models().is_ok_and(|m| m.iter().any(|m| m.supports(Capability::Text))) { return Ok(json!({"bases": []})); }
+    let prefs = state.prefs()?;
+    let token = CancellationToken::new();
+    let _gate = state.take_gate(&token, || {}).await?;
+    let mut lista = Vec::new();
+    for (entry, _) in &escolhidas {
+        if let Ok((sql, tabela)) = base_lookup(&state, &prefs, entry, &message, &token).await {
+            lista.push(json!({"id": entry.id, "name": entry.name, "sql": sql, "columns": tabela.columns, "rows": tabela.rows, "more": tabela.more, "assinatura": crate::core::bases::assinatura(&tabela)}));
+        }
+    }
+    Ok(json!({"bases": lista}))
 }
 
 pub(super) fn base_json(root: &std::path::Path, e: &crate::core::bases::Base) -> Value {

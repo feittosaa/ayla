@@ -1224,3 +1224,10 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .diff-row.changed > :nth-child(4) mark { background: color-mix(in srgb, var(--ayla-change-added) 40%, transparent); color: inherit; border-radius: 2px; }
 .diff-gap { display: block; width: 100%; padding: var(--space-3) var(--space-12); border: 0; border-block: 1px solid var(--ayla-border-soft); background: var(--ayla-panel); color: var(--ayla-text-soft); font-size: 12px; text-align: center; cursor: pointer; }
 .diff-gap:hover { background: var(--ayla-hover); color: var(--ayla-text); }
+
+/* Resultado de base pública na revisão do envio manual à nuvem. */
+.route-ask-base { margin: var(--space-8) 0; }
+.route-ask-table { max-height: 220px; overflow: auto; border: 1px solid var(--ayla-border-soft); border-radius: 8px; margin-top: var(--space-4); }
+.route-ask-table table { border-collapse: collapse; font-size: 12px; width: 100%; }
+.route-ask-table th, .route-ask-table td { padding: 4px 8px; text-align: left; border-bottom: 1px solid var(--ayla-border-soft); white-space: nowrap; }
+.route-ask-table small { display: block; padding: 4px 8px; color: var(--ayla-text-faint); }

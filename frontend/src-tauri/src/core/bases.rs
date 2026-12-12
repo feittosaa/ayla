@@ -860,6 +860,18 @@ pub fn source_label(entry: &Base, installed: &Installed) -> String {
 }
 
 /// Bloco para o prompt local: a consulta feita e o resultado, com a instrução de citar e não inventar.
+/// Assinatura do resultado mostrado na revisão: no envio, a consulta é refeita e precisa dar igual.
+pub fn assinatura(table: &Table) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for linha in std::iter::once(&table.columns).chain(&table.rows) {
+        for campo in linha { h.update(campo.as_bytes()); h.update([0x1f]); }
+        h.update([0x1e]);
+    }
+    h.update([table.more as u8]);
+    format!("{:x}", h.finalize())
+}
+
 pub fn context_block(entry: &Base, installed: &Installed, sql: &str, table: &Table) -> String {
     let mut out = format!(
         "\n\nDados da base pública \"{}\", consultada neste computador (versão {}, commit {} de {}).\nConsulta feita:\n{sql}\n",
@@ -886,6 +898,16 @@ pub fn context_block(entry: &Base, installed: &Installed, sql: &str, table: &Tab
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assinatura_muda_com_qualquer_valor_do_resultado() {
+        let t = |rows: Vec<Vec<&str>>, more| Table { columns: vec!["NCM".into(), "ALIQ".into()], rows: rows.into_iter().map(|r| r.into_iter().map(String::from).collect()).collect(), more };
+        let a = assinatura(&t(vec![vec!["0101", "10"]], false));
+        assert_eq!(a, assinatura(&t(vec![vec!["0101", "10"]], false)));
+        assert_ne!(a, assinatura(&t(vec![vec!["0101", "11"]], false)));
+        assert_ne!(a, assinatura(&t(vec![vec!["0101", "10"]], true)));
+        assert_ne!(assinatura(&t(vec![vec!["01", "0110"]], false)), assinatura(&t(vec![vec!["0101", "10"]], false)), "a divisão entre campos conta");
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ayla-bases-{name}-{}", std::process::id()));

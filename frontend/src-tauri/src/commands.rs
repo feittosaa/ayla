@@ -8,6 +8,7 @@ macro_rules! ayla_commands {
             desktop::open_requests,
             core::services::galeria::athena_open_external,
             core::services::bases_cmd::bases_list,
+            core::services::bases_cmd::cloud_bases_check,
             core::services::bases_cmd::bases_install,
             core::services::bases_cmd::bases_remove,
             core::services::bases_cmd::bases_validate,
