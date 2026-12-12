@@ -34,6 +34,7 @@ use super::{
     memory::{self, Fact, Privacy},
     models::{self, Capability, Model},
     notify,
+    perfil,
     policy::{self, Sensitivity, UsageMode},
     preferences::{PreferenceStore, Preferences},
     runtime::{self, Runtime},
@@ -222,7 +223,7 @@ impl Core {
     }
     /// Memórias relevantes ao pedido, para respostas locais. Falhas não impedem a conversa.
     /// Num projeto, entram as memórias dele e as gerais; nunca as de outro projeto.
-    async fn recall(&self, prefs: &Preferences, text: &str, project: Option<&str>, cancel: &CancellationToken) -> Vec<Fact> {
+    pub(super) async fn recall(&self, prefs: &Preferences, text: &str, project: Option<&str>, cancel: &CancellationToken) -> Vec<Fact> {
         let Some(model) = self.memory_model(prefs) else { return Vec::new() };
         let result = async {
             self.backfill(prefs, &model, cancel).await?;
@@ -2461,13 +2462,15 @@ pub async fn chat<R: tauri::Runtime>(
         if let Some(note)=photo_note{blocks.push(note);}
         let text=if blocks.is_empty(){request.message.clone()}else{format!("{}\n\n{}",request.message,blocks.join("\n\n"))};
         let content=with_images(&text,&images)?;
-        // Memórias e o contexto do projeto só entram em respostas locais nesta etapa.
+        // Memórias e o contexto do projeto só entram em respostas locais; à nuvem vai só a parte pública do perfil.
         let mut system=prefs.system_prompt().to_string();
         // A nota é uma entrega só: sem o formato de opções ordenadas das respostas comuns.
         system.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
         // Só o Hand age no computador (com cartão para aprovar); a conversa nunca diz que agiu.
         system.push_str(NO_ACTIONS);
         if !use_cloud{
+            // Perfil vivo: em toda resposta local (decisão do usuário, 11/12/2026).
+            if let Some(bloco)=perfil::bloco_local(&perfil::ler(&state.root)){system.push_str(&bloco);}
             system.push_str("\n\nVocê é o aplicativo Ayla, neste computador. Você vê a agenda da pessoa (calendário da Athena, com eventos, lembretes e avisos) quando ela pergunta, e cria lembretes com notificação do sistema quando a pessoa pede (\"me lembra daqui 10 minutos de beber água\", \"me avisa amanhã às 9h\") e notas na Athena (\"cria uma nota sobre…\", \"salva isso como nota\"). Nunca diga que não consegue criar lembretes ou notificações; se faltar o horário ou o assunto, peça o que falta nesse formato.");
             let project = {
                 let db = state.store.lock().map_err(|_| "Dados ocupados")?;
@@ -2484,7 +2487,8 @@ pub async fn chat<R: tauri::Runtime>(
             let ficha_do_pedido=if lookup{ficha_do_pedido}else{None};
             let search_text=plan.query(&request.message).into_owned();
             let recent_for_notes=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
-            let facts=if lookup{state.recall(&prefs,&format!("{} {}",request.message,plan.keywords.join(" ")),project.as_ref().map(|p|p.id.as_str()),&token).await}else{Vec::new()};recalled=facts.len();if let Some(block)=memory::context_block(&facts){system.push_str(&block);}
+            // Memórias relevantes em toda resposta local, sem depender da consulta aos dados (decisão do usuário, 11/12/2026).
+            let facts=state.recall(&prefs,&format!("{} {}",request.message,plan.keywords.join(" ")),project.as_ref().map(|p|p.id.as_str()),&token).await;recalled=facts.len();if let Some(block)=memory::context_block(&facts){system.push_str(&block);}
             let found=if lookup{state.iris(&prefs,&request.conversation,&search_text,&request.attachments,&token).await}else{Vec::new()};
             if let Some(block)=iris::context_block(&found){system.push_str(&block);send_kept(&events,&extras,json!({"type":"sources","files":iris::sources(&found)}));}
             let notes=if !lookup{Vec::new()}else{state.notes_context(&prefs,&search_text,&request.message,&recent_for_notes,plan.collection,project.as_ref().map(|p|p.id.as_str()),&token).await};
@@ -2633,6 +2637,8 @@ pub async fn chat<R: tauri::Runtime>(
             // Referências: só memórias públicas, iguais ao revisado e do escopo desta conversa.
             let mut instructions=if request.automatic { include_str!("persona.txt").trim() } else { prefs.system_prompt() }.to_owned();
             instructions.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
+            // Só a parte não sensível do perfil, conferida neste computador (decisão do usuário, 11/12/2026).
+            if let Some(bloco)=perfil::bloco_nuvem(&perfil::ler(&state.root)){instructions.push_str(&bloco);}
             if !anonimo.trocas.is_empty(){instructions.push_str(super::anonimizar::USAR_MARCADORES);}
             if !request.references.is_empty(){
                 let db=state.store.lock().map_err(|_|"Dados ocupados")?;

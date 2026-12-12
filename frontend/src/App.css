@@ -148,6 +148,7 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .memory-list { list-style: none; display: flex; flex-direction: column; }
 .memory-list li { padding: var(--space-12) 0; border-top: 1px solid var(--ayla-border-soft); }
 .memory-list p { margin-bottom: var(--space-2); line-height: 1.55; overflow-wrap: anywhere; }
+.perfil-texto { white-space: pre-wrap; line-height: 1.55; overflow-wrap: anywhere; margin: var(--space-4) 0; }
 .memory-list small { color: var(--ayla-text-faint); font-size: 12px; }
 .memory-list textarea { width: 100%; margin-bottom: var(--space-8); }
 .memory-actions { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-8); }

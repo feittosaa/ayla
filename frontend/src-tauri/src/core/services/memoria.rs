@@ -136,7 +136,15 @@ pub async fn memory_tick(app: &tauri::AppHandle) {
     }
     let Ok(_gate) = state.runtime.gate.try_lock() else { return };
     let pending = state.store.lock().ok().and_then(|db| db.pending_extraction().ok().flatten());
-    let Some((conversation, _, until)) = pending else { return };
+    let Some((conversation, _, until)) = pending else {
+        // Sem conversa para ler: o perfil acompanha as memórias, em silêncio.
+        let token = CancellationToken::new();
+        if let Ok(mut slot) = state.background.lock() { *slot = Some(token.clone()); }
+        let mudou = atualizar_perfil(&state, &prefs, &token).await;
+        if let Ok(mut slot) = state.background.lock() { *slot = None; }
+        if mudou { let _ = app.emit("perfil-atualizado", json!({})); }
+        return;
+    };
     if state.memory_model(&prefs).is_none() { return; }
     let token = CancellationToken::new();
     if let Ok(mut slot) = state.background.lock() {
@@ -152,6 +160,68 @@ pub async fn memory_tick(app: &tauri::AppHandle) {
         Err(_) if token.is_cancelled() => {}
         Err(_) => state.advance_failed_extraction(&prefs, &conversation, until),
     }
+}
+
+/// Refaz o perfil (ou só a parte pública de um texto editado) quando preciso. Devolve se mudou.
+/// Tudo com o modelo local; sem ele, espera. A parte pública vem só das memórias não sensíveis
+/// (ou do texto editado) e passa pela conferência de nota antes de poder ir à nuvem.
+pub(super) async fn atualizar_perfil(state: &Core, prefs: &Preferences, token: &CancellationToken) -> bool {
+    let Ok(memorias) = state.store.lock().map_err(|_| ()).and_then(|db| db.facts(None).map_err(|_| ())) else { return false };
+    let mut perfil = perfil::ler(&state.root);
+    let acao = perfil::acao(&perfil, &memorias);
+    if acao == perfil::Acao::Nada { return false; }
+    if acao == perfil::Acao::Limpar {
+        perfil = perfil::Perfil { atualizado_em: store::now(), ..perfil::Perfil::default() };
+        return perfil::gravar(&state.root, &perfil).is_ok();
+    }
+    let Ok(model) = state.models().and_then(|l| models::choose(&l, Capability::Text, state.budget(prefs), prefs.context_tokens, None)) else { return false };
+    let pedir = |(mensagens, esquema): (Vec<Value>, Value), nome: &'static str| {
+        let model = model.clone();
+        async move { state.runtime.complete_json(&model, prefs, mensagens, esquema, token).await.ok().and_then(|raw| perfil::campo(&raw, nome)) }
+    };
+    let fonte_publica = if acao == perfil::Acao::Gerar {
+        let Some(texto) = pedir(perfil::pedido_escrever(&memorias), "perfil").await else { return false };
+        perfil.texto = texto;
+        perfil.base = perfil::base(&memorias);
+        perfil::sem_sensiveis(&memorias).iter().filter(|f| f.project_id.is_none()).map(|f| format!("- {}", f.content)).collect::<Vec<_>>().join("\n")
+    } else {
+        perfil.texto.clone()
+    };
+    let publico = if fonte_publica.trim().is_empty() { Some(String::new()) } else { pedir(perfil::pedido_publico(&fonte_publica), "publico").await };
+    let Some(publico) = publico else { return false };
+    if token.is_cancelled() { return false; }
+    let nota = crate::core::note_offer::Note { title: "Perfil do usuário".into(), path: String::new(), text: publico.clone(), cut: false };
+    let retido = !publico.is_empty() && crate::core::note_offer::sensitive(state, prefs, &nota, token).await.is_some();
+    if token.is_cancelled() { return false; }
+    perfil.publico = if retido { String::new() } else { publico };
+    perfil.retido = retido;
+    perfil.pendente = false;
+    perfil.atualizado_em = store::now();
+    perfil::gravar(&state.root, &perfil).is_ok()
+}
+
+#[tauri::command]
+pub fn perfil_ler(state: tauri::State<'_, Core>) -> Result<perfil::Perfil, String> {
+    Ok(perfil::ler(&state.root))
+}
+/// Texto escrito pela pessoa: passa a valer nas respostas locais na hora; a parte pública é
+/// refeita e conferida em segundo plano, e até lá nada do perfil vai à nuvem.
+#[tauri::command]
+pub fn perfil_salvar(state: tauri::State<'_, Core>, texto: String) -> Result<perfil::Perfil, String> {
+    let texto = texto.trim();
+    if texto.chars().count() > perfil::LIMITE { return Err(format!("O perfil deve ter até {} caracteres", perfil::LIMITE)); }
+    let anterior = perfil::ler(&state.root);
+    let novo = perfil::Perfil { texto: texto.into(), publico: String::new(), base: anterior.base, editado: true, pendente: !texto.is_empty(), retido: false, atualizado_em: store::now() };
+    perfil::gravar(&state.root, &novo)?;
+    Ok(novo)
+}
+/// Volta ao perfil automático: a Ayla o reescreve a partir das memórias na próxima pausa (até lá,
+/// o texto atual continua nas respostas locais e nada do perfil vai à nuvem).
+#[tauri::command]
+pub fn perfil_restaurar(state: tauri::State<'_, Core>) -> Result<perfil::Perfil, String> {
+    let novo = perfil::Perfil { texto: perfil::ler(&state.root).texto, atualizado_em: store::now(), ..perfil::Perfil::default() };
+    perfil::gravar(&state.root, &novo)?;
+    Ok(novo)
 }
 
 /// Modelo de transcrição só para prévia ao vivo; nunca usado no texto final.
@@ -174,5 +244,58 @@ impl Core {
         models::choose(&preferred, Capability::Transcription, budget, prefs.context_tokens, None)
             .or_else(|_| models::choose(&other, Capability::Transcription, budget, prefs.context_tokens, None))
             .map_err(|_| "Ative a voz em Configurações para usar o microfone".into())
+    }
+}
+
+#[cfg(test)]
+mod testes_perfil {
+    use super::*;
+
+    /// Perfil escrito pelo modelo local a partir de memórias fictícias, em pasta temporária.
+    /// Só lê do banco real as definições dos modelos instalados (`AYLA_AVAL_DADOS=<pasta de dados>`).
+    #[tokio::test]
+    #[ignore = "usa o modelo local instalado; rode com AYLA_AVAL_DADOS"]
+    async fn perfil_real_com_memorias_ficticias() {
+        let dados = std::path::PathBuf::from(std::env::var("AYLA_AVAL_DADOS").expect("AYLA_AVAL_DADOS"));
+        let root = std::env::temp_dir().join(format!("ayla-perfil-real-{}", store::id()));
+        fs::create_dir_all(&root).unwrap();
+        for pasta in ["models", "runtimes"] { std::os::unix::fs::symlink(dados.join(pasta), root.join(pasta)).unwrap(); }
+        if dados.join("preferences.json").exists() { fs::copy(dados.join("preferences.json"), root.join("preferences.json")).unwrap(); }
+        let real = rusqlite::Connection::open_with_flags(dados.join("ayla.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let modelos: Vec<(String, String)> = real.prepare("SELECT * FROM models").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        drop(real);
+        let core = Core::open(root.clone()).unwrap();
+        let prefs = core.prefs().unwrap();
+        {
+            let db = core.store.lock().unwrap();
+            for (id, def) in &modelos { db.save_model(id, def).unwrap(); }
+            for (texto, privacidade) in [
+                ("O usuário prefere respostas diretas, em português, sem enrolação.", Privacy::Uncertain),
+                ("O usuário mestra uma campanha de RPG chamada Terra Una, com o personagem Barth.", Privacy::Uncertain),
+                ("O usuário programa em Rust e TypeScript e usa Linux com Hyprland.", Privacy::Uncertain),
+                ("O usuário quer notas reescritas por inteiro, não só o trecho corrigido.", Privacy::Uncertain),
+                ("O usuário mora na Rua das Acácias, 120, em Fortaleza.", Privacy::Sensitive),
+                ("O usuário faz tratamento para ansiedade.", Privacy::Sensitive),
+                ("A irmã do usuário se chama Marina e trabalha num hospital.", Privacy::Sensitive),
+            ] { db.insert_fact(texto, "fato", privacidade, "auto", None, None).unwrap(); }
+        }
+        let token = CancellationToken::new();
+        let inicio = Instant::now();
+        assert!(atualizar_perfil(&core, &prefs, &token).await, "deve escrever o perfil");
+        let perfil = perfil::ler(&root);
+        eprintln!("perfil ({} ms):\n{}\n\npúblico (retido={}):\n{}", inicio.elapsed().as_millis(), perfil.texto, perfil.retido, perfil.publico);
+        assert!(perfil.texto.contains("Terra Una"));
+        for proibido in ["Acácias", "Fortaleza", "ansiedade", "Marina", "hospital"] {
+            assert!(!perfil.publico.contains(proibido), "{proibido} não pode ir à nuvem");
+        }
+        assert!(!atualizar_perfil(&core, &prefs, &token).await, "sem memória nova, não refaz");
+        // Custo de buscar memórias em toda resposta local: a primeira carrega o modelo de memória.
+        for pergunta in ["me ajuda com uma habilidade nova pro Barth", "qual linguagem eu uso?"] {
+            let t = Instant::now();
+            let achadas = core.recall(&prefs, pergunta, None, &token).await;
+            eprintln!("busca \"{pergunta}\": {} ms, {:?}", t.elapsed().as_millis(), achadas.iter().map(|f| &f.content).collect::<Vec<_>>());
+        }
+        drop(core);
+        fs::remove_dir_all(root).unwrap();
     }
 }

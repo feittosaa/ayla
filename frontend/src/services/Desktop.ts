@@ -40,6 +40,8 @@ export type Privacy = 'sensitive' | 'uncertain' | 'public';
 export type Fact = { id: string; content: string; kind: string; privacy: Privacy; origin: string; conversation_id: string | null; created_at: number; updated_at: number; project_id: string | null };
 export type Project = { id: string; name: string; description: string; created_at: number; updated_at: number; conversations: number; memories: number; folder?: string | null; icon?: string | null; icon_svg?: string | null; color?: string | null };
 export type MemoryList = { facts: Fact[]; enabled: boolean; ready: boolean };
+/** Perfil vivo: `texto` vale nas respostas locais; `publico` é o que pode ir à nuvem, já conferido. */
+export type Perfil = { texto: string; publico: string; editado: boolean; pendente: boolean; retido: boolean; atualizado_em: number };
 /** `private`: tem resposta privada de uma extensão local (ícone de sensível na lateral). */
 export type Conversation = { id: string; title: string; cloud_consent: boolean; project_id: string | null; private?: boolean; unread?: boolean };
 export type FileKind = 'image' | 'gif' | 'pdf' | 'text' | 'audio' | 'video';

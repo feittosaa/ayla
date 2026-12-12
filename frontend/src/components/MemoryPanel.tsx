@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Confirm from './Confirm';
 import { native, errorText, savePreferences, type Fact, type MemoryList, type Privacy, type Project, type Snapshot } from '../services/Desktop';
 import ModelSetup from './ModelSetup';
+import MemoryPerfil from './MemoryPerfil';
 
 const privacyLabels: Record<Privacy, string> = { uncertain: 'Não verificada · fica local', sensitive: 'Sensível · sempre local', public: 'Pública · pode ir para a nuvem' };
 const originLabels: Record<string, string> = { auto: 'aprendida em conversa', explicit: 'você pediu', manual: 'adicionada por você' };
@@ -32,6 +33,7 @@ export default function MemoryPanel({ snapshot, refresh, project = null }: Props
         <input type="checkbox" role="switch" className="switch" checked={snapshot.preferences.memory_auto} disabled={busy} onChange={e => { const value = e.target.checked; void act(async () => { await savePreferences({ ...snapshot.preferences, memory_auto: value }); await refresh(); }); }} />
       </label>}
       {!project && data && !data.ready && entry && <div className="group-row stacked"><span className="row-hint">Para lembrar e encontrar memórias, a Ayla precisa de um pequeno modelo de memória.</span><ModelSetup entry={entry} refresh={async () => { await refresh(); await load(); }} action="Ativar memória" /></div>}
+      {!project && <MemoryPerfil />}
       <div className="group-row stacked">
         <span className="row-title">{project ? 'O que a Ayla lembra deste projeto' : 'O que a Ayla lembra'}</span>
         <span className="row-hint">Você também pode pedir na conversa: “lembre que…” ou “esqueça…”.</span>
