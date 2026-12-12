@@ -272,7 +272,7 @@ fn files(archive: &Path, wanted: &[String]) -> Result<Vec<(String, Vec<u8>)>, St
         }
         let path = item.path().map_err(|_| "Pacote da base inválido")?.to_string_lossy().into_owned();
         let Some(inside) = path.split_once('/').map(|(_, rest)| rest.to_string()) else { continue };
-        if !wanted.iter().any(|w| *w == inside) {
+        if !wanted.contains(&inside) {
             continue;
         }
         let size = item.header().size().unwrap_or(u64::MAX);
@@ -584,9 +584,9 @@ fn migrate(db: &mut Connection, scripts: &BTreeMap<String, String>) -> Result<()
     for (path, sql) in steps {
         let toggles_keys = sql.to_ascii_uppercase().replace("DEFER_FOREIGN_KEYS", "").contains("FOREIGN_KEYS");
         let result = if toggles_keys {
-            run_script(&db, sql)
+            run_script(db, sql)
         } else {
-            db.execute_batch("BEGIN").and_then(|()| run_script(&db, sql)).and_then(|()| db.execute_batch("COMMIT"))
+            db.execute_batch("BEGIN").and_then(|()| run_script(db, sql)).and_then(|()| db.execute_batch("COMMIT"))
         };
         if let Err(error) = result {
             let _ = db.execute_batch("ROLLBACK");
@@ -735,7 +735,7 @@ pub fn query(db: &Path, sql: &str) -> Result<Table, String> {
         if !statement.readonly() {
             return Err("A consulta precisa ser somente leitura".to_string());
         }
-        let columns: Vec<String> = statement.column_names().into_iter().map(str::to_string).collect();
+        let columns: Vec<String> = statement.column_names().map(str::to_string).collect();
         let mut rows = statement.raw_query();
         let mut out = Vec::new();
         let mut more = false;

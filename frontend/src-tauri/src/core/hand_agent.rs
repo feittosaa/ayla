@@ -158,7 +158,7 @@ pub fn ler_plano(raw: &str) -> Option<Plano> {
 /// Olha o início de cada parte (`a && b | c; d`); comandos internos do bash passam.
 pub fn programa_inexistente(comando: &str, existe: impl Fn(&str) -> bool) -> Option<String> {
     const INTERNOS: [&str; 22] = ["cd", "echo", "export", "test", "[", "true", "false", "set", "source", ".", "read", "printf", "for", "do", "done", "if", "then", "else", "fi", "while", "exit", "pwd"];
-    comando.split(|c: char| c == ';' || c == '|' || c == '&' || c == '\n').filter_map(|parte| {
+    comando.split([';', '|', '&', '\n']).filter_map(|parte| {
         parte.split_whitespace().find(|t| !(t.contains('=') && !t.starts_with('=')))
     }).map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '(' || c == ')'))
         .filter(|t| !t.is_empty() && !t.starts_with('$') && !t.starts_with('`') && !INTERNOS.contains(t))

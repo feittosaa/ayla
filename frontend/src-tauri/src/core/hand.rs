@@ -390,7 +390,7 @@ pub fn plan_from_iris(arquivos: &[(String, String)], pasta: &Path) -> Vec<Passo>
 /// número, a leva mais recente (salvos com até 2 h entre um e outro), no máximo 60.
 pub fn recentes(arquivos: &[(String, i64)], quantos: Option<usize>) -> Vec<String> {
     let mut sorted: Vec<&(String, i64)> = arquivos.iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|x| std::cmp::Reverse(x.1));
     if let Some(n) = quantos { return sorted.into_iter().take(n).map(|(id, _)| id.clone()).collect(); }
     let mut out = Vec::new();
     let mut last: Option<i64> = None;
@@ -1123,7 +1123,7 @@ fn pedido_iris(text: &str, w: &[String]) -> Option<Pedido> {
     let end = ["do", "no", "computador", "pc", "por", "favor", "pra", "para", "mim", "e", "que", "agora", "ai", "la", "aqui"];
     let start = match w.iter().rposition(|x| x == "pasta" || x == "pastas") {
         Some(p) => p + 1,
-        None => w.iter().enumerate().skip(at + 1).filter(|(_, x)| ["para", "pra", "pro", "em", "na", "no", "nas", "nos"].contains(&x.as_str())).map(|(i, _)| i + 1).last()?,
+        None => w.iter().enumerate().skip(at + 1).filter(|(_, x)| ["para", "pra", "pro", "em", "na", "no", "nas", "nos"].contains(&x.as_str())).map(|(i, _)| i + 1).next_back()?,
     };
     let name: Vec<&str> = w[start.min(w.len())..].iter().map(String::as_str).skip_while(|x| stop.contains(x)).take_while(|x| !end.contains(x)).collect();
     if name.is_empty() || name.len() > 4 { return None; }
@@ -1281,7 +1281,7 @@ pub fn recentes_na_pasta(pasta: &Path, janela: std::time::Duration, limite: usiz
     let mut list: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(pasta).into_iter().flatten().flatten()
         .map(|e| e.path()).filter(|p| p.is_file() && !p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with('.') || n.ends_with(".part") || n.ends_with(".crdownload") }))
         .filter_map(|p| { let m = fs::metadata(&p).and_then(|m| m.modified()).ok()?; (agora.duration_since(m).unwrap_or_default() <= janela).then_some((m, p)) }).collect();
-    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.sort_by_key(|x| std::cmp::Reverse(x.0));
     list.into_iter().take(limite).map(|(_, p)| p).collect()
 }
 
@@ -1290,7 +1290,7 @@ pub fn imagens_da_pasta(pasta: &Path, limite: usize) -> Vec<PathBuf> {
     let mut list: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(pasta).into_iter().flatten().flatten()
         .map(|e| e.path()).filter(|p| p.is_file() && tipo_de(p) == Some(Tipo::Imagem) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
         .map(|p| (fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p)).collect();
-    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.sort_by_key(|x| std::cmp::Reverse(x.0));
     list.into_iter().take(limite).map(|(_, p)| p).collect()
 }
 
@@ -1642,15 +1642,15 @@ mod tests {
         fs::create_dir_all(root.join("Docs/node_modules")).unwrap();
         fs::create_dir_all(root.join(".escondida")).unwrap();
         for p in ["Docs/Relatório Anual.pdf", "Docs/relatorio rascunho.txt", ".escondida/relatorio.pdf", "Docs/node_modules/relatorio.pdf", "Docs/outro.pdf"] { fs::write(root.join(p), "x").unwrap(); }
-        let busca = |q: &str, tipo: Option<Tipo>| search(&Busca { query: q, tipos: tipo.as_slice(), ocultos: false, dias: None, limit: 20 }, &root, &[], &[root.clone()]).into_iter().map(|a| a.name).collect::<Vec<_>>();
+        let busca = |q: &str, tipo: Option<Tipo>| search(&Busca { query: q, tipos: tipo.as_slice(), ocultos: false, dias: None, limit: 20 }, &root, &[], std::slice::from_ref(&root)).into_iter().map(|a| a.name).collect::<Vec<_>>();
         let mut nomes = busca("relatorio", None); nomes.sort();
         assert_eq!(nomes, vec!["Relatório Anual.pdf", "relatorio rascunho.txt"]);
         assert_eq!(busca("relatório", Some(Tipo::Pdf)), vec!["Relatório Anual.pdf"]);
         assert_eq!(busca("docs", Some(Tipo::Pasta)), vec!["Docs"]);
         assert!(busca("", None).is_empty(), "sem pedido, sem lista");
-        let fora = search(&Busca { query: "relatorio", tipos: &[], ocultos: false, dias: None, limit: 20 }, &root, &[root.join("Docs")], &[root.clone()]);
+        let fora = search(&Busca { query: "relatorio", tipos: &[], ocultos: false, dias: None, limit: 20 }, &root, &[root.join("Docs")], std::slice::from_ref(&root));
         assert!(fora.is_empty(), "pasta excluída (dados da Ayla) não aparece");
-        let opcoes = |tipos: &[Tipo], ocultos: bool| { let mut n: Vec<String> = search(&Busca { query: "relatorio", tipos, ocultos, dias: None, limit: 20 }, &root, &[], &[root.clone()]).into_iter().map(|a| a.name).collect(); n.sort(); n };
+        let opcoes = |tipos: &[Tipo], ocultos: bool| { let mut n: Vec<String> = search(&Busca { query: "relatorio", tipos, ocultos, dias: None, limit: 20 }, &root, &[], std::slice::from_ref(&root)).into_iter().map(|a| a.name).collect(); n.sort(); n };
         assert_eq!(opcoes(&[Tipo::Pdf], true), vec!["Relatório Anual.pdf", "relatorio.pdf"], "com ocultos, acha o da pasta oculta");
         assert_eq!(opcoes(&[Tipo::Pdf, Tipo::Documento], false), vec!["Relatório Anual.pdf", "relatorio rascunho.txt"], "vários tipos de uma vez");
         fs::remove_dir_all(&root).unwrap();

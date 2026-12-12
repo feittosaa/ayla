@@ -207,9 +207,7 @@ mod tests {
 // Comandos da janela da Athena.
 use super::services::Core;
 
-fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> impl std::future::Future<Output = Result<T, String>> {
-    async move { tauri::async_runtime::spawn_blocking(work).await.map_err(|_| "Falha no editor".to_string()) }
-}
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> { tauri::async_runtime::spawn_blocking(work).await.map_err(|_| "Falha no editor".to_string()) }
 
 /// Seletor de arquivos: qualquer texto. Os escolhidos ficam liberados para leitura e gravação.
 /// Extensões oferecidas pelo seletor "Abrir".

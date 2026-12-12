@@ -668,7 +668,7 @@ pub fn athena_trash_folder(state: tauri::State<'_, Core>, root: String, path: St
 /// Apagar pasta: uma pasta protegida só sai (inteira ou em parte) aberta com a senha; uma pasta
 /// comum com uma protegida dentro não sai.
 pub(super) fn trash_folder_in(dir: &std::path::Path, path: &str) -> Result<(), String> {
-    if let Some(place) = protected(&dir, &path) {
+    if let Some(place) = protected(dir, path) {
         let key = unlocked(&place)?;
         if place.inner.is_empty() {
             // A pasta inteira vai para a lixeira ainda cifrada, com a proteção junto.

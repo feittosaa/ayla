@@ -397,6 +397,14 @@ pub(super) async fn confirmed(
     Ok(notes)
 }
 
+/// Notas criadas pelas outras versões da resposta (ao gerar de novo ou editar), pelo caminho.
+pub fn sibling_paths(state: &Core, conversation: Option<&str>, edit_of: Option<i64>, regenerate: Option<i64>) -> Vec<String> {
+    let (Some(conversation), true) = (conversation, edit_of.is_some() || regenerate.is_some()) else { return Vec::new() };
+    let Ok(db) = state.store.lock() else { return Vec::new() };
+    let Ok((placement, _)) = db.placement(conversation, edit_of, regenerate) else { return Vec::new() };
+    db.sibling_notes(conversation, &placement).unwrap_or_default().iter().filter_map(|n| n["note"].as_str().map(str::to_string)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,12 +457,4 @@ mod tests {
         assert!(verdict(Some(r#"{"sensivel":true,"motivo":"  "}"#)).is_some());
         assert!(verdict(Some("texto")).is_some() && verdict(None).is_some());
     }
-}
-
-/// Notas criadas pelas outras versões da resposta (ao gerar de novo ou editar), pelo caminho.
-pub fn sibling_paths(state: &Core, conversation: Option<&str>, edit_of: Option<i64>, regenerate: Option<i64>) -> Vec<String> {
-    let (Some(conversation), true) = (conversation, edit_of.is_some() || regenerate.is_some()) else { return Vec::new() };
-    let Ok(db) = state.store.lock() else { return Vec::new() };
-    let Ok((placement, _)) = db.placement(conversation, edit_of, regenerate) else { return Vec::new() };
-    db.sibling_notes(conversation, &placement).unwrap_or_default().iter().filter_map(|n| n["note"].as_str().map(str::to_string)).collect()
 }

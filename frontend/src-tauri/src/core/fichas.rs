@@ -826,7 +826,7 @@ pub fn pede_mudanca(message: &str) -> bool {
 /// não um texto corrido — assim a Ayla tira e põe traços pelo título e desenha como a ficha.
 pub fn tipos_conhecidos(campos: &mut [Campo]) {
     for campo in campos.iter_mut() {
-        if campo.tipo == Tipo::Bloco && slug(&campo.rotulo).split('-').last() == Some("tracos") { campo.tipo = Tipo::Tracos; }
+        if campo.tipo == Tipo::Bloco && slug(&campo.rotulo).split('-').next_back() == Some("tracos") { campo.tipo = Tipo::Tracos; }
     }
 }
 
@@ -1009,14 +1009,14 @@ pub fn pede_detalhes(message: &str, ignorar: &[&str], mapa: &Mapa) -> bool {
 /// "ponto(s)" ou "zera"; os campos citados na frase ficam em 0.
 pub fn zerar_pontos(message: &str, mapa: &Mapa) -> Vec<String> {
     let mut ids = Vec::new();
-    for frase in message.split(|c| matches!(c, ',' | '.' | ';' | '!' | '?' | '\n')) {
+    for frase in message.split([',', '.', ';', '!', '?', '\n']) {
         let words: Vec<String> = slug(frase).split('-').filter(|w| !w.is_empty()).map(str::to_string).collect();
         let zera = words.iter().any(|w| matches!(w.as_str(), "zera" | "zere" | "zerar"));
         let tira = words.iter().any(|w| matches!(w.as_str(), "remove" | "remova" | "remover" | "tira" | "tire" | "tirar" | "retira" | "retire" | "apaga" | "apague")) && words.iter().any(|w| w == "ponto" || w == "pontos");
         if !zera && !tira { continue; }
         for c in mapa.campos.iter().filter(|c| matches!(c.tipo, Tipo::Numero | Tipo::Bolinhas { .. })) {
             let r = slug(&c.rotulo);
-            if !r.is_empty() && words.iter().any(|w| *w == r) && !ids.contains(&c.id) { ids.push(c.id.clone()); }
+            if !r.is_empty() && words.contains(&r) && !ids.contains(&c.id) { ids.push(c.id.clone()); }
         }
     }
     ids

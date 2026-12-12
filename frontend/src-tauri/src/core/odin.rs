@@ -381,7 +381,7 @@ pub fn distancia(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for (i, linha) in d.iter_mut().enumerate() { linha[0] = i; }
-    for j in 0..=b.len() { d[0][j] = j; }
+    for (j, celula) in d[0].iter_mut().enumerate() { *celula = j; }
     for i in 1..=a.len() {
         for j in 1..=b.len() {
             let custo = usize::from(a[i - 1] != b[j - 1]);
@@ -692,7 +692,7 @@ fn fechar(atual: &mut String, blocos: &mut Vec<String>, vistos: &mut HashSet<Str
     let t = entidades(&espacos(atual));
     atual.clear();
     let n = t.chars().count();
-    if (titulo && n >= 3 && n <= 200) || n >= 40 {
+    if (titulo && (3..=200).contains(&n)) || n >= 40 {
         let t = if titulo { format!("## {t}") } else { t };
         if vistos.insert(t.clone()) { blocos.push(t); }
     }

@@ -297,7 +297,7 @@ pub(super) async fn iris_library_for(state: &Core) -> Result<Value, String> {
         (out, folders, athena_roots)
     }).await.map_err(|_| "Falha ao ler os cofres")?;
     items.extend(scanned);
-    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.sort_by_key(|x| std::cmp::Reverse(x.0));
     Ok(json!({"items": items.into_iter().map(|(_, item)| item).collect::<Vec<_>>(), "roots": folders, "athenaRoots": athena_roots}))
 }
 
@@ -1210,15 +1210,15 @@ pub async fn iris_move_batch(app: tauri::AppHandle, items: Vec<IrisTarget>, fold
 /// Corpo do [`iris_move_batch`]: o relatório e se algum cofre ou nota da Athena mudou.
 pub(super) fn move_batch(state: &Core, items: &[IrisTarget], folders: &[IrisFolder], root: &str, path: &str) -> Result<(Value, bool), String> {
         let prefs = state.prefs()?;
-        let dest = iris_place(&state, &prefs, &root, &path, false)?;
+        let dest = iris_place(state, &prefs, root, path, false)?;
         let same_vault = |other: &str| dest.athena && other == root;
         let (mut done, mut skipped, mut athena_changed) = (0, Vec::<Value>::new(), dest.athena);
-        for folder in outer_folders(&folders) {
+        for folder in outer_folders(folders) {
             let label = last_part(&folder.path);
             let result = if folder.path.is_empty() {
                 Err("A pasta principal não muda de lugar".to_string())
             } else {
-                iris_place(&state, &prefs, &folder.root, &folder.path, true).and_then(|place| {
+                iris_place(state, &prefs, &folder.root, &folder.path, true).and_then(|place| {
                     athena_changed |= place.athena;
                     if same_vault(&folder.root) {
                         let to = if path.is_empty() { label.clone() } else { format!("{path}/{label}") };
@@ -1231,12 +1231,12 @@ pub(super) fn move_batch(state: &Core, items: &[IrisTarget], folders: &[IrisFold
             };
             match result { Ok(()) => done += 1, Err(reason) => skipped.push(json!({"name": label, "reason": reason})) }
         }
-        for item in items.iter().filter(|item| !inside_chosen(&folders, item)) {
-            let label = target_label(&state, item);
+        for item in items.iter().filter(|item| !inside_chosen(folders, item)) {
+            let label = target_label(state, item);
             let result = match (&item.file, &item.root, &item.path) {
                 (Some(_), _, _) => Err("Anexos do chat e imagens da Ayla ficam guardados na Ayla".to_string()),
                 (None, Some(from), Some(from_path)) => {
-                    let source_place = iris_place(&state, &prefs, from, "", false);
+                    let source_place = iris_place(state, &prefs, from, "", false);
                     source_place.and_then(|place| {
                         athena_changed |= place.athena;
                         if place.athena && protected(&place.root_dir, from_path).is_some() {
@@ -1244,9 +1244,9 @@ pub(super) fn move_batch(state: &Core, items: &[IrisTarget], folders: &[IrisFold
                         }
                         if same_vault(from) {
                             if from_path.rsplit_once('/').map_or("", |(dir, _)| dir) == path { return Err("Já está nessa pasta".into()); }
-                            athena::move_attachment(&place.root_dir, from_path, &path).map(|_| ())
+                            athena::move_attachment(&place.root_dir, from_path, path).map(|_| ())
                         } else {
-                            crate::core::iris_batch::move_entry(&readable_media_path(&state, from, from_path)?, &dest.dir).map(|_| ())
+                            crate::core::iris_batch::move_entry(&readable_media_path(state, from, from_path)?, &dest.dir).map(|_| ())
                         }
                     })
                 }

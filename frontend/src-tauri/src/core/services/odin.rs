@@ -242,7 +242,7 @@ fn somar_motores(total: &mut Vec<Value>, rodada: Vec<Value>) {
             None => total.push(m),
             Some(t) => {
                 let ok = n(t, "ok") + n(&m, "ok");
-                let ms = if ok > 0 { (n(t, "ms_medio") * n(t, "ok") + n(&m, "ms_medio") * n(&m, "ok")) / ok } else { 0 };
+                let ms = (n(t, "ms_medio") * n(t, "ok") + n(&m, "ms_medio") * n(&m, "ok")).checked_div(ok).unwrap_or(0);
                 let erro = if ok > 0 { Value::Null } else if m["erro"].is_null() { t["erro"].clone() } else { m["erro"].clone() };
                 *t = json!({"motor":m["motor"],"ok":ok,"falhas":n(t, "falhas") + n(&m, "falhas"),"itens":n(t, "itens") + n(&m, "itens"),"ms_medio":ms,"erro":erro});
             }

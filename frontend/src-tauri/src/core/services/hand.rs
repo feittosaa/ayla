@@ -572,7 +572,7 @@ pub(super) async fn resolver(state: &Core, pedido: hand::Pedido, contexto: &Cont
                 let media = state.store.lock().map_err(|_| "Dados ocupados")?.media_files().map_err(|_| "Falha ao ler a Iris")?;
                 let mut pares: Vec<(i64, String, String)> = media.into_iter().map(|(f, ..)| f).filter(|f| f.kind == Kind::Video && contexto.iris_nomes.contains(&f.name) && f.path == format!("files/{}/{}", f.id, f.name))
                     .map(|f| (f.created_at, f.id, f.name)).collect();
-                pares.sort_by(|a, b| b.0.cmp(&a.0));
+                pares.sort_by_key(|x| std::cmp::Reverse(x.0));
                 pares.dedup_by(|a, b| a.2 == b.2);
                 hand::plan_from_iris(&pares.into_iter().map(|(_, id, nome)| (id, nome)).collect::<Vec<_>>(), &pasta)
             } else {
@@ -1179,7 +1179,7 @@ pub async fn hand_abas_pelo_zen(state: tauri::State<'_, Core>, id: String, abas:
                 Ok((_, texto)) => {
                     mensagem_mover = texto;
                     for (url, arquivo) in &baixados {
-                        let para = plano.iter().find_map(|p| match p { Passo::Mover { de, para } if PathBuf::from(de) == *arquivo => Some(PathBuf::from(para)), _ => None });
+                        let para = plano.iter().find_map(|p| match p { Passo::Mover { de, para } if std::path::Path::new(de) == arquivo.as_path() => Some(PathBuf::from(para)), _ => None });
                         let final_ = para.filter(|p| p.exists()).unwrap_or_else(|| arquivo.clone());
                         resultados.push(json!({"url": url, "ok": true, "nome": final_.file_name().map(|n| n.to_string_lossy().into_owned()), "bytes": fs::metadata(&final_).map(|m| m.len()).unwrap_or(0)}));
                     }
@@ -1424,7 +1424,7 @@ mod abas_testes {
         std::fs::create_dir_all(root.join("hand").join("abas")).unwrap();
         std::fs::write(root.join("hand").join("abas").join("abc123.json"), json!({"pasta": pasta, "nomes": ["a.mp4", "sumiu.mp4"]}).to_string()).unwrap();
         let cartao = json!({"hand": {"tipo": "abas", "id": "abc123", "site": "x", "abas": []}});
-        let contexto = Contexto::de(&[cartao.clone()]).com_abas(&core);
+        let contexto = Contexto::de(std::slice::from_ref(&cartao)).com_abas(&core);
         assert_eq!(contexto.arquivos, [pasta.join("a.mp4")], "só o que ainda existe");
         assert!(segue_hand_texto(&contexto, "move esses wallpapers pra pasta Wallpapers/animated"));
         // Na Iris: guarda os nomes, não caminhos.

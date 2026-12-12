@@ -121,6 +121,8 @@ fn resultado_de(v: Value) -> Result<Value, String> {
 }
 
 /// Uma conversa com um servidor: inicia, faz pedidos e termina (processo encerrado ao sair).
+// A sessão local guarda o processo e os canais; uma por chamada, o tamanho não pesa.
+#[allow(clippy::large_enum_variant)]
 pub enum Sessao {
     Local { _filho: tokio::process::Child, entrada: tokio::process::ChildStdin, saida: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>, proximo: i64 },
     Remoto { cliente: reqwest::Client, url: String, token: Option<String>, sessao: Option<String>, proximo: i64 },

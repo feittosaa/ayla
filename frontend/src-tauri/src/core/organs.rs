@@ -1110,7 +1110,7 @@ pub fn money(cents: i64, currency: &str) -> String {
     let digits = (cents / 100).to_string();
     let mut grouped = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             grouped.push('.');
         }
         grouped.push(c);
@@ -1188,7 +1188,7 @@ pub fn spending_total(resumo: &serde_json::Value, months: &[String], categories:
         out.push(format!("- Total: {}.", money(total, &currency)));
         if per_category.len() > 1 || categories.is_empty() {
             let mut list: Vec<_> = per_category.into_iter().collect();
-            list.sort_by(|a, b| b.1.cmp(&a.1));
+            list.sort_by_key(|x| std::cmp::Reverse(x.1));
             out.push(format!("- Por categoria: {}.", list.iter().map(|(n, v)| format!("{n} {}", money(*v, &currency))).collect::<Vec<_>>().join("; ")));
         }
         out.push(format!("- Por mês: {}.", per_month.iter().map(|(m, v)| format!("{} {}", month_br(m), money(*v, &currency))).collect::<Vec<_>>().join("; ")));
@@ -1248,7 +1248,7 @@ pub fn finance_text(resumo: &serde_json::Value) -> String {
             out.push(format!("Total das faturas em aberto ({currency}): {}.", money(open, &currency)));
         }
         let month = s(&total["month"]);
-        let mut line = format!("Mês {}/{} ({currency}):", &month.get(5..).unwrap_or(""), &month.get(..4).unwrap_or(""));
+        let mut line = format!("Mês {}/{} ({currency}):", month.get(5..).unwrap_or(""), month.get(..4).unwrap_or(""));
         for (key, label) in [("income", "receitas"), ("spent", "despesas"), ("result", "resultado"), ("netWorth", "patrimônio líquido")] {
             if let Some(value) = cents(&total[key]) {
                 line.push_str(&format!(" {label} {};", money(value, &currency)));

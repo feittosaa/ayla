@@ -85,7 +85,7 @@ fn comprimir(data: &[u8]) -> Vec<u8> {
 }
 
 /// Camada vazia (tudo transparente)?
-fn vazia(c: &Camada) -> bool { c.rgba.chunks_exact(4).all(|p| p[3] == 0) }
+fn vazia(c: &Camada) -> bool { c.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) }
 
 /// Carimba as camadas (índice da página a partir de 0 → camada) por cima do PDF base.
 #[cfg(test)]
@@ -167,8 +167,8 @@ fn carimbar_em(doc: &mut Document, camadas: Vec<(usize, Camada)>) -> Result<(), 
         let Some(&page) = pages.get(indice) else { return Err(format!("O PDF não tem a página {}", indice + 1)) };
         if vazia(&camada) { continue; }
         let (area, rotate) = area(doc, page);
-        let rgb: Vec<u8> = camada.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let alpha: Vec<u8> = camada.rgba.chunks_exact(4).map(|p| p[3]).collect();
+        let rgb: Vec<u8> = camada.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let alpha: Vec<u8> = camada.rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
         let imagem = |cores: &str, data: Vec<u8>, smask: Option<ObjectId>| {
             let mut d = Dictionary::new();
             d.set("Type", Object::Name(b"XObject".to_vec()));

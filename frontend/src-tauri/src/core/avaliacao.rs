@@ -3,6 +3,7 @@
 //! se espera dela. Duas medições:
 //! - **código** (sempre roda nos testes): as travas determinísticas (`guarda`, `lembrete`), sem modelo;
 //! - **modelo** (teste ignorado): o `understand` com o modelo local real, campo a campo.
+//!
 //! Os campos esperados são opcionais: só o que o caso declara é medido.
 use super::understand::{self, Privacy, Understanding};
 use serde_json::Value;

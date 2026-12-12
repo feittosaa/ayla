@@ -402,6 +402,14 @@ fn video_url(url: &reqwest::Url) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Lê o pedido HTTP até o fim dos cabeçalhos (uma leitura só pode vir partida).
+    fn ler_cabecalhos(socket: &mut std::net::TcpStream) {
+        use std::io::Read;
+        let (mut buf, mut lido) = ([0u8; 4096], 0);
+        while lido < buf.len() && !buf[..lido].windows(4).any(|w| w == b"\r\n\r\n") {
+            match socket.read(&mut buf[lido..]) { Ok(0) | Err(_) => break, Ok(n) => lido += n }
+        }
+    }
     #[test]
     fn pedido_para_ficar_local_nem_vai_para_o_entendimento_na_nuvem() {
         assert!(pede_local("sem usar internet, me explica recursão"));
@@ -571,15 +579,14 @@ mod tests {
 
     #[tokio::test]
     async fn completed_research_is_emitted_once_after_grounding() {
-        use std::io::{Read, Write};
+        use std::io::Write;
         use std::net::TcpListener;
         use tokio_util::sync::CancellationToken;
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/responses", server.local_addr().unwrap());
         let worker = std::thread::spawn(move || {
             let (mut socket, _) = server.accept().unwrap();
-            let mut headers = [0; 2048];
-            socket.read(&mut headers).unwrap();
+            ler_cabecalhos(&mut socket);
             let draft = json!({"type":"response.output_text.delta","delta":"rascunho sem fonte"});
             let done = json!({"type":"response.completed","response":response()});
             let body = format!("data: {draft}\n\ndata: {done}\n\n");
@@ -595,15 +602,14 @@ mod tests {
 
     #[tokio::test]
     async fn research_accepts_items_streamed_before_an_empty_completion() {
-        use std::io::{Read, Write};
+        use std::io::Write;
         use std::net::TcpListener;
         use tokio_util::sync::CancellationToken;
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/responses", server.local_addr().unwrap());
         let worker = std::thread::spawn(move || {
             let (mut socket, _) = server.accept().unwrap();
-            let mut headers = [0; 2048];
-            socket.read(&mut headers).unwrap();
+            ler_cabecalhos(&mut socket);
             let mut body = String::new();
             for item in response()["output"].as_array().unwrap() {
                 body.push_str(&format!("data: {}\n\n", json!({"type":"response.output_item.done","item":item})));

@@ -1499,8 +1499,7 @@ mod tests {
             catalog: None,
             memory_bytes: None,
         };
-        let mut prefs = Preferences::default();
-        prefs.context_tokens = 2048;
+        let mut prefs = Preferences { context_tokens: 2048, ..Preferences::default() };
         prefs.idle_seconds = 0;
         let token = CancellationToken::new();
         for capability in [Capability::Text, Capability::Reasoning] {

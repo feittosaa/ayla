@@ -2032,7 +2032,7 @@ mod tests {
         assert_eq!(db.search_text("\"cinzas\"", 5, Scope::visible(None)).unwrap().len(), 1);
         db.update_fact(&cat.id, Some("O usuário tem duas gatas."), Some(Privacy::Public)).unwrap();
         assert_eq!(db.vectors("emb", Scope::visible(None)).unwrap().len(), 1, "texto novo invalida o vetor");
-        assert_eq!(db.facts_by_ids(&[cat.id.clone()]).unwrap()[0].privacy, Privacy::Public);
+        assert_eq!(db.facts_by_ids(std::slice::from_ref(&cat.id)).unwrap()[0].privacy, Privacy::Public);
         assert!(db.search_text("\"gata\"", 5, Scope::visible(None)).unwrap().is_empty());
         assert_eq!(db.search_text("\"gatas\"", 5, Scope::visible(None)).unwrap(), vec![cat.id.clone()]);
         assert_eq!(db.conversation_facts(&conversation.id).unwrap().len(), 1);
@@ -2144,14 +2144,14 @@ mod tests {
         assert!(!db.rename_conversation("inexistente", "x").unwrap());
         let file = FileInfo { id: "f1".into(), name: "nota.md".into(), kind: Kind::Text, bytes: 1, created_at: 0, conversation_id: None, project_id: None, message_id: None, path: "files/f1/nota.md".into(), extracted: None };
         db.insert_file(&file, "sha", false).unwrap();
-        db.save_turn(&a.id, db.placement(&a.id, None, None).unwrap().0, "oi", "olá", true, &[file.id.clone()], &[], None).unwrap();
+        db.save_turn(&a.id, db.placement(&a.id, None, None).unwrap().0, "oi", "olá", true, std::slice::from_ref(&file.id), &[], None).unwrap();
         db.add_message(&b.id, "user", "fica", true).unwrap();
         let fact = db.insert_fact("O usuário vai viajar em julho.", "fato", Privacy::Uncertain, "auto", Some(&a.id), None).unwrap();
         assert_eq!(db.delete_conversation(&a.id).unwrap(), Some(vec!["files/f1/nota.md".to_string()]));
         assert!(db.messages(&a.id).unwrap().is_empty() && db.file("f1").unwrap().is_none());
         assert_eq!(db.conversations(None).unwrap().iter().map(|c| c.id.clone()).collect::<Vec<_>>(), vec![b.id.clone()]);
         assert_eq!(db.messages(&b.id).unwrap().len(), 1, "outras conversas ficam");
-        let kept = db.facts_by_ids(&[fact.id.clone()]).unwrap();
+        let kept = db.facts_by_ids(std::slice::from_ref(&fact.id)).unwrap();
         assert_eq!((kept.len(), kept[0].conversation_id.clone()), (1, None), "a memória fica, sem o vínculo");
         assert_eq!(db.delete_conversation(&a.id).unwrap(), None);
         drop(db);

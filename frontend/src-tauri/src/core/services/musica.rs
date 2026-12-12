@@ -160,7 +160,7 @@ pub async fn por_frases(client: &reqwest::Client, chave: Option<&str>, frases: &
         let trecho = Letra::nova(&c.trecho.replace(" / ", "\n"));
         let rapido = frases.iter().filter_map(|f| m::lembrar(f, &trecho)).map(|(n, _)| n).fold(0.0, f64::max);
         let shazam = c.fontes.iter().any(|f| f == "Shazam");
-        (if shazam { 10.0 } else { rapido + 0.08 * c.vezes.max(1).min(5) as f64 + 0.02 * ((c.visitas as f64) + 1.0).log10() }, c)
+        (if shazam { 10.0 } else { rapido + 0.08 * c.vezes.clamp(1, 5) as f64 + 0.02 * ((c.visitas as f64) + 1.0).log10() }, c)
     }).collect();
     pre.sort_by(|a, b| b.0.total_cmp(&a.0));
     // As 16 melhores e, de cada fonte sem trecho destacado (YouTube, Brave), as 3 primeiras.
@@ -196,7 +196,7 @@ pub async fn por_frases(client: &reqwest::Client, chave: Option<&str>, frases: &
         // Achada só pelo título: a letra não tem o trecho, então não há trecho lembrado para mostrar.
         let lembrados = if nota < 0.5 && pelo_titulo > nota { Vec::new() } else { lembrados };
         let nota = if titulos { nota.max(pelo_titulo) } else { nota };
-        let final_ = if shazam { 10.0 } else { nota + 0.01 * c.vezes.max(1).min(5) as f64 + 0.1 * pelo_titulo };
+        let final_ = if shazam { 10.0 } else { nota + 0.01 * c.vezes.clamp(1, 5) as f64 + 0.1 * pelo_titulo };
         if !shazam && nota < 0.3 { return None; }
         Some((final_, Achada {
             titulo: c.titulo, artista: c.artista, pontos: if shazam { 100 } else { (nota * 100.0).round().min(99.0) as u32 }, fontes: c.fontes, lembrados,
@@ -748,7 +748,7 @@ mod tests {
             let t0 = Instant::now();
             let item = buscar(&core, texto, None, arquivo, &pasta, &canal, &CancellationToken::new()).await.unwrap_or_else(|e| json!({"resultados":[],"avisos":[e]}));
             let _ = fs::remove_dir_all(&pasta);
-            let aceitos: Vec<String> = c[3].split('|').map(|x| m::titulo_base(x)).collect();
+            let aceitos: Vec<String> = c[3].split('|').map(m::titulo_base).collect();
             let titulos: Vec<String> = item["resultados"].as_array().into_iter().flatten().map(|r| format!("{} – {} ({})", r["titulo"].as_str().unwrap_or_default(), r["artista"].as_str().unwrap_or_default(), r["pontos"])).collect();
             let posicao = item["resultados"].as_array().into_iter().flatten().position(|r| { let t = m::titulo_base(r["titulo"].as_str().unwrap_or_default()); aceitos.iter().any(|a| t == *a || t.contains(a.as_str())) });
             // "-": nada deve ser achado (cantarolar sem letra).

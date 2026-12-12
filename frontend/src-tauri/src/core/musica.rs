@@ -429,9 +429,8 @@ fn andar_ate(el: scraper::ElementRef<'_>, texto: &mut String, nivel: usize) {
     }
 }
 
-/// Letra do LRCLIB: a primeira versão com letra, preferindo título e artista iguais.
-
-/// Letra do LRCLIB com o título e o artista como o LRCLIB escreve.
+/// Letra do LRCLIB com o título e o artista como o LRCLIB escreve: a primeira versão com letra,
+/// preferindo título e artista iguais.
 pub fn lrclib_achada(corpo: &str, titulo: &str, artista: &str) -> Option<(String, String, String)> {
     let v: Value = serde_json::from_str(corpo).ok()?;
     let (t, a) = (titulo_base(titulo), artista_base(artista));

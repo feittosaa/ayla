@@ -1609,7 +1609,7 @@ mod tests {
         fs::write(src.join("Fera 10.2.PNG"), b"png2").unwrap();
         fs::write(src.join("planilha.xlsx"), b"x").unwrap();
         fs::write(src.join(".git/oculto.png"), b"x").unwrap();
-        let (files, big) = collect_files(&[src.clone()]);
+        let (files, big) = collect_files(std::slice::from_ref(&src));
         assert_eq!(files.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["Antigas/Fera 10.2.png", "Antigas/Viagens/mapa.pdf", "Antigas/foto.png"]);
         assert_eq!(big, 0);
         fs::write(root.join("Importadas/Antigas/foto.png"), b"ja existia").unwrap();

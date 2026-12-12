@@ -531,7 +531,7 @@ fn resets(error: &Value) -> String {
         .or_else(|| error["resets_at"].as_i64().map(|at| at - std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)));
     match seconds {
         Some(s) if s > 0 && s < 3600 => format!(" Volta em cerca de {} min.", (s + 59) / 60),
-        Some(s) if s >= 3600 && s < 72 * 3600 => format!(" Volta em cerca de {} h.", (s + 1799) / 3600),
+        Some(s) if (3600..72 * 3600).contains(&s) => format!(" Volta em cerca de {} h.", (s + 1799) / 3600),
         Some(s) if s >= 72 * 3600 => format!(" Volta em cerca de {} dias.", (s + 43199) / 86400),
         _ => String::new(),
     }

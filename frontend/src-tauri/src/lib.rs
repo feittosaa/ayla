@@ -1,3 +1,6 @@
+// Funções de serviço recebem o núcleo, as preferências, o canal e o cancelamento juntos, e alguns
+// resultados são tuplas aninhadas de banco: o estilo do projeto aceita os dois (clippy, 12/12/2026).
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[macro_use]
 mod commands;
 mod core;

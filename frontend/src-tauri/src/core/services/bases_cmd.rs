@@ -46,7 +46,7 @@ pub(super) fn bases_da_mensagem(state: &Core, conversa: Option<&str>, message: &
     }
     let request = (message, escolhidas);
     for base in bases::catalog(&state.root) {
-        let chosen = request.1.iter().any(|id| *id == base.id);
+        let chosen = request.1.contains(&base.id);
         // Sem escolha, a base entra quando a pergunta cita seus termos (ou, nas adicionadas por link, suas tabelas).
         let cited = || bases::matches(&base, request.0)
             || (base.origin == "voce" && bases::matches_tables(&bases::table_terms(&bases::db_path(&state.root, &base.id)), request.0));

@@ -1451,7 +1451,7 @@ pub fn clean_title(raw: &str) -> Option<String> {
     let title = value["titulo"].as_str()?.lines().next()?.trim().trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”' | '*' | '#') || c.is_whitespace());
     let title = title.trim_end_matches(['.', '!', ';', ':']).trim();
     let count = title.chars().count();
-    if count < 2 || count > 60 || title.split_whitespace().count() > 10 {
+    if !(2..=60).contains(&count) || title.split_whitespace().count() > 10 {
         return None;
     }
     let mut chars = title.chars();
@@ -2030,14 +2030,14 @@ async fn lembrete_pela_conversa<R: tauri::Runtime>(state: &Core, app: &tauri::Ap
     let mut parsed=reminders::parse(&request.message,now);
     if parsed.is_none(){
         let instrucoes=reminders::model_request(&request.message,now)[0]["content"].as_str().unwrap_or_default().to_string();
-        if let Some(raw)=acao_pela_nuvem(&state,&prefs,&request.message,&instrucoes,&token).await{
+        if let Some(raw)=acao_pela_nuvem(state,prefs,&request.message,&instrucoes,token).await{
             parsed=raw.find('{').zip(raw.rfind('}')).and_then(|(a,b)|reminders::parse_model(&raw[a..=b],now));
         }
     }
     if parsed.is_none(){
-        if let Ok(model)=state.models().and_then(|m|models::choose(&m,Capability::Text,state.budget(&prefs),prefs.context_tokens,None)){
+        if let Ok(model)=state.models().and_then(|m|models::choose(&m,Capability::Text,state.budget(prefs),prefs.context_tokens,None)){
             let _=events.send(json!({"type":"status","text":"Entendendo o lembrete…"}));
-            parsed=state.runtime.complete_json(&model,&prefs,reminders::model_request(&request.message,now),reminders::model_schema(),&token).await.ok().and_then(|raw|reminders::parse_model(&raw,now));
+            parsed=state.runtime.complete_json(&model,prefs,reminders::model_request(&request.message,now),reminders::model_schema(),token).await.ok().and_then(|raw|reminders::parse_model(&raw,now));
         }
     }
     // Sem assunto no pedido ("configura o aviso daqui 10 segundos"): pela conversa recente.
@@ -2045,8 +2045,8 @@ async fn lembrete_pela_conversa<R: tauri::Runtime>(state: &Core, app: &tauri::Ap
         let recent=state.store.lock().map_err(|_|"Dados ocupados")?.context(&request.conversation,request.placement.parent,6,3000).unwrap_or_default().iter()
             .filter_map(|m|Some(format!("{}: {}",if m["role"]=="user"{"Pessoa"}else{"Ayla"},m["content"].as_str()?.chars().take(500).collect::<String>()))).collect::<Vec<_>>().join("\n");
         if !recent.is_empty(){
-            if let Ok(model)=state.models().and_then(|m|models::choose(&m,Capability::Text,state.budget(&prefs),prefs.context_tokens,None)){
-                if let Some(subject)=state.runtime.complete_json(&model,&prefs,reminders::subject_request(&request.message,&recent),reminders::subject_schema(),&token).await.ok().and_then(|raw|reminders::parse_subject(&raw)){p.text=subject;}
+            if let Ok(model)=state.models().and_then(|m|models::choose(&m,Capability::Text,state.budget(prefs),prefs.context_tokens,None)){
+                if let Some(subject)=state.runtime.complete_json(&model,prefs,reminders::subject_request(&request.message,&recent),reminders::subject_schema(),token).await.ok().and_then(|raw|reminders::parse_subject(&raw)){p.text=subject;}
             }
         }
     }
@@ -2064,23 +2064,23 @@ async fn lembrete_pela_conversa<R: tauri::Runtime>(state: &Core, app: &tauri::Ap
 /// Athena: "cria uma nota…" e "salva isso como nota" gravam a nota neste computador.
 async fn nota_pela_conversa<R: tauri::Runtime>(state: &Core, app: &tauri::AppHandle<R>, prefs: &Preferences, request: &ChatRequest, context: &[Value], events: &Channel<Value>, extras: &std::sync::Mutex<Value>, token: &CancellationToken) -> Result<String, String> {
     let note_root=match state.store.lock().map_err(|_|"Dados ocupados")?.conversation_project(&request.conversation).ok().flatten(){Some(p)=>format!("project:{p}"),None=>"ayla".to_string()};
-    let root=state.athena_path(&prefs,&note_root)?;
+    let root=state.athena_path(prefs,&note_root)?;
     let last_answer=context.iter().rev().find(|m|m["role"]=="assistant").and_then(|m|m["content"].as_str()).map(str::to_string);
     let mut note=if athena::save_last_request(&request.message){
         last_answer.map(|answer|(athena::file_name(&quick_title(answer.lines().find(|l|!l.trim().is_empty()).unwrap_or("Resposta da Ayla").trim_start_matches('#').trim())),answer))
     }else{athena::explicit_note(&request.message)};
     if note.is_none()&&!athena::save_last_request(&request.message){
-        if let Ok(model)=state.models().and_then(|m|models::choose(&m,Capability::Text,state.budget(&prefs),prefs.context_tokens,None)){
+        if let Ok(model)=state.models().and_then(|m|models::choose(&m,Capability::Text,state.budget(prefs),prefs.context_tokens,None)){
             let _=events.send(json!({"type":"status","text":"Escrevendo a nota…"}));
             let recent=context.iter().rev().take(6).rev().filter_map(|m|Some(format!("{}: {}",if m["role"]=="user"{"Pessoa"}else{"Ayla"},m["content"].as_str()?.chars().take(1500).collect::<String>()))).collect::<Vec<_>>().join("\n");
-            note=state.runtime.complete_json(&model,&prefs,athena::model_request(&request.message,&recent),athena::model_schema(),&token).await.ok().and_then(|raw|athena::parse_model(&raw));
+            note=state.runtime.complete_json(&model,prefs,athena::model_request(&request.message,&recent),athena::model_schema(),token).await.ok().and_then(|raw|athena::parse_model(&raw));
         }
     }
     let reply=match note{
         Some((title,content))=>{
             let path=athena::create(&root,&title,&format!("{}\n",content.trim_end()))?;
             use tauri::Emitter;let _=app.emit("notes-updated",json!({"root":note_root,"path":path}));
-            send_kept(&events,&extras,json!({"type":"note_created","item":{"title":path.trim_end_matches(".md"),"note":root.join(&path).to_string_lossy()}}));
+            send_kept(events,extras,json!({"type":"note_created","item":{"title":path.trim_end_matches(".md"),"note":root.join(&path).to_string_lossy()}}));
             format!("Criei a nota **{}** na Athena.",path.trim_end_matches(".md"))
         }
         None if athena::save_last_request(&request.message)=>"Ainda não há uma resposta nesta conversa para salvar como nota.".to_string(),
@@ -2088,7 +2088,7 @@ async fn nota_pela_conversa<R: tauri::Runtime>(state: &Core, app: &tauri::AppHan
             let title=athena::title_from(&request.message);
             let path=athena::create(&root,&title,&format!("# {title}\n\n"))?;
             use tauri::Emitter;let _=app.emit("notes-updated",json!({"root":note_root,"path":path}));
-            send_kept(&events,&extras,json!({"type":"note_created","item":{"title":path.trim_end_matches(".md"),"note":root.join(&path).to_string_lossy()}}));
+            send_kept(events,extras,json!({"type":"note_created","item":{"title":path.trim_end_matches(".md"),"note":root.join(&path).to_string_lossy()}}));
             format!("Criei a nota **{}** na Athena, ainda vazia. Abra a Athena na lateral para escrever, ou me diga o conteúdo depois de dois pontos (\"cria uma nota sobre X: …\").",path.trim_end_matches(".md"))
         }
     };
@@ -2101,7 +2101,7 @@ async fn estilo_pela_conversa(state: &Core, prefs: &Preferences, request: &ChatR
     let mut reply = String::new();
     let mut importar: Option<(Vec<String>, String)> = estilo_pendente;
     if importar.is_none() && !request.attachments.is_empty() {
-        let autores = autores_whatsapp(&state, &request.attachments);
+        let autores = autores_whatsapp(state, &request.attachments);
         if autores.is_empty() {
             reply = "Não reconheci uma conversa exportada do WhatsApp nesses arquivos. No celular, use **Exportar conversa › Sem mídia** e anexe o `.txt` (no iPhone, abra o `.zip` em Arquivos e anexe o `_chat.txt`).".into();
         } else {
@@ -2109,7 +2109,7 @@ async fn estilo_pela_conversa(state: &Core, prefs: &Preferences, request: &ChatR
             match super::whatsapp::escolhido(&request.message, &nomes) {
                 Some(autor) => importar = Some((request.attachments.clone(), autor)),
                 None => {
-                    send_kept(&events, &extras, json!({"type":"estilo_ref","item":{"arquivos":request.attachments,"autores":nomes}}));
+                    send_kept(events, extras, json!({"type":"estilo_ref","item":{"arquivos":request.attachments,"autores":nomes}}));
                     reply = format!("Qual desses é você? Vou guardar só as suas mensagens; as das outras pessoas ficam de fora.\n\n{}",
                         autores.iter().take(15).enumerate().map(|(i, (a, n))| format!("{}. {a} ({n} mensagens)", i + 1)).collect::<Vec<_>>().join("\n"));
                 }
@@ -2118,7 +2118,7 @@ async fn estilo_pela_conversa(state: &Core, prefs: &Preferences, request: &ChatR
     }
     if reply.is_empty() {
         let importadas = match &importar {
-            Some((arquivos, autor)) => match importar_whatsapp(&state, arquivos, autor) { Ok(n) => Ok(Some(n)), Err(e) => Err(e) },
+            Some((arquivos, autor)) => match importar_whatsapp(state, arquivos, autor) { Ok(n) => Ok(Some(n)), Err(e) => Err(e) },
             None => Ok(None),
         };
         reply = match importadas {
@@ -2126,7 +2126,7 @@ async fn estilo_pela_conversa(state: &Core, prefs: &Preferences, request: &ChatR
             Ok(n) => {
                 let _ = events.send(json!({"type":"status","text":"Lendo as suas mensagens para aprender o seu jeito de escrever…"}));
                 let antes = n.map(|n| format!("Guardei {n} mensagens suas (só neste computador; as das outras pessoas ficaram de fora). ")).unwrap_or_default();
-                match gerar_estilo(&state, &prefs, &token).await {
+                match gerar_estilo(state, prefs, token).await {
                     Ok(corpo) => format!("{antes}Pronto! Salvei o seu jeito de escrever na nota **{}** da Athena. Edite à vontade; eu uso quando escrevo algo para você enviar ou publicar.\n\n{corpo}", super::estilo::CAMINHO),
                     Err(erro) => format!("{antes}Não consegui aprender o seu jeito de escrever agora: {erro}"),
                 }
@@ -2584,7 +2584,8 @@ pub async fn chat<R: tauri::Runtime>(
             if let Some(block)=athena::context_block(&notes){
                 system.push_str(&block);
                 let mut listed:Vec<Value>=Vec::new();
-                for (title,_,path) in &notes{if path.starts_with("ficha:"){listed.push(json!({"id":path,"name":format!("{title} (ficha)"),"pages":[]}));continue;}if !listed.iter().any(|v|v["name"]==format!("{title} (nota)")){listed.push(json!({"id":format!("nota:{path}"),"name":format!("{title} (nota)"),"pages":[],"note":path}));}}
+                for (title,_,path) in &notes{if path.starts_with("ficha:"){listed.push(json!({"id":path,"name":format!("{title} (ficha)"),"pages":[]}));continue;}
+                if !listed.iter().any(|v|v["name"]==format!("{title} (nota)")){listed.push(json!({"id":format!("nota:{path}"),"name":format!("{title} (nota)"),"pages":[],"note":path}));}}
                 send_kept(&events,&extras,json!({"type":"sources","files":listed}));
             }
             match &finance{
@@ -2636,7 +2637,9 @@ pub async fn chat<R: tauri::Runtime>(
         }
         context.insert(0,json!({"role":"system","content":system}));
         context.push(json!({"role":"user","content":content}));
-        let mut report=|event:Value|{if event["type"]=="timings"{timings=event["timings"].clone();return;}if let Some(text)=event["text"].as_str(){if first.is_none(){first=Some(start.elapsed().as_millis() as u64);}partial.push_str(text);chunks+=1;}if events.send(event).is_err(){token.cancel();}};
+        let mut report=|event:Value|{if event["type"]=="timings"{timings=event["timings"].clone();return;}
+            if let Some(text)=event["text"].as_str(){if first.is_none(){first=Some(start.elapsed().as_millis() as u64);}partial.push_str(text);chunks+=1;}
+            if events.send(event).is_err(){token.cancel();}};
         if use_cloud{
             metric_model = prefs.cloud_model.clone();
             // Automático: o pedido e as trocas anteriores vão anonimizados (decisão do usuário,
@@ -3346,7 +3349,7 @@ pub async fn generate_image(state: tauri::State<'_, Core>, request: ImageRequest
         let reply = format!("Imagem criada com {} ({}).", provider.name, prefs.image_model);
         let db = state.store.lock().map_err(|_| "Dados ocupados")?;
         let placement = db.placement(&request.conversation, None, None).map(|p| p.0).unwrap_or_default();
-        db.save_turn(&request.conversation, placement, &prompt, &reply, true, &[], &[file.id.clone()], Some("cloud")).map_err(|_| "A imagem foi criada, mas não foi possível salvar a conversa")?;
+        db.save_turn(&request.conversation, placement, &prompt, &reply, true, &[], std::slice::from_ref(&file.id), Some("cloud")).map_err(|_| "A imagem foi criada, mas não foi possível salvar a conversa")?;
         let saved = db.file(&file.id).ok().flatten().unwrap_or(file);
         Ok(json!({"content": reply, "attachments": [saved]}))
     }
@@ -4194,7 +4197,7 @@ mod tests {
         let pending = add("rascunho.png", png, false);
         let text = add("notas.md", b"# x", true);
         let chat = core.store.lock().unwrap().create_conversation("Viagem", None).unwrap();
-        core.store.lock().unwrap().save_turn(&chat.id, store::Placement::default(), "olha", "pronto", true, &[sent.id.clone()], &[generated.id.clone()], None).unwrap();
+        core.store.lock().unwrap().save_turn(&chat.id, store::Placement::default(), "olha", "pronto", true, std::slice::from_ref(&sent.id), std::slice::from_ref(&generated.id), None).unwrap();
         let items: Vec<Value> = core.iris_stored().unwrap().into_iter().map(|(_, v)| v).collect();
         let find = |id: &str| items.iter().find(|v| v["file"] == id).cloned();
         assert_eq!((find(&sent.id).unwrap()["source"].clone(), find(&sent.id).unwrap()["place"].clone(), find(&sent.id).unwrap()["kind"].clone()), (json!("chat"), json!("Viagem"), json!("image")));
@@ -4375,7 +4378,7 @@ mod tests {
         // Anexo pendente não aparece em Arquivos; depois de enviado, aparece e fica ligado à mensagem.
         assert!(core.store.lock().unwrap().project_files(Some(&project.id)).unwrap().is_empty());
         let chat = core.store.lock().unwrap().create_conversation("c", Some(&project.id)).unwrap();
-        core.store.lock().unwrap().save_turn(&chat.id, store::Placement::default(), "resuma", "ok", true, &[note.id.clone()], &[], None).unwrap();
+        core.store.lock().unwrap().save_turn(&chat.id, store::Placement::default(), "resuma", "ok", true, std::slice::from_ref(&note.id), &[], None).unwrap();
         let listed = core.store.lock().unwrap().project_files(Some(&project.id)).unwrap();
         assert_eq!(listed.len(), 1);
         let messages = core.store.lock().unwrap().messages(&chat.id).unwrap();
@@ -4571,12 +4574,12 @@ mod tests {
         let filtro = std::env::var("AYLA_AVAL_CASO").unwrap_or_default();
         let vezes: usize = std::env::var("AYLA_AVAL_VEZES").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
         let casos: Vec<_> = super::super::avaliacao::casos().unwrap().into_iter().filter(|c| c.id.contains(&filtro)).collect();
-        for caso in casos.iter().flat_map(|c| std::iter::repeat(c).take(vezes)) {
+        for caso in casos.iter().flat_map(|c| std::iter::repeat_n(c, vezes)) {
             let inicio = Instant::now();
             let u = super::super::understand::understand(&core, &model, &prefs, serde_json::json!(caso.mensagem), &if usar_historico { super::super::understand::recent_text(&caso.historico) } else { String::new() }, &token).await;
             let ms = inicio.elapsed().as_millis();
             match u {
-                Some(u) => for (campo, m) in super::super::avaliacao::medir_modelo(&caso, &u) { medidas.push((caso.id.clone(), campo, m)); },
+                Some(u) => for (campo, m) in super::super::avaliacao::medir_modelo(caso, &u) { medidas.push((caso.id.clone(), campo, m)); },
                 None => { eprintln!("{}: sem entendimento ({ms} ms)", caso.id); medidas.push((caso.id.clone(), "resposta", (false, "JSON válido".into(), "inválido".into()))); }
             }
         }
@@ -5161,7 +5164,7 @@ mod tests {
         let valores = ficha_valores(&pdf, &entry, 1).unwrap();
         assert_eq!(valores["nome"], Valor::Texto("Tomás Ventania".into()));
         assert!(!matches!(valores.get("golpear"), Some(Valor::Numero(n)) if *n > 0), "a ficha nova começa sem os valores de outra");
-        assert_eq!(fs::read(vault.join("Fichas/Branca.pdf")).unwrap().len() > 0, true);
+        assert!(!fs::read(vault.join("Fichas/Branca.pdf")).unwrap().is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 

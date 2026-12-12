@@ -92,7 +92,7 @@ fn tipo_do_numero(trecho: &str) -> Option<&'static str> {
         11 if trecho.contains('.') => Some("DOCUMENTO"),
         14 => Some("DOCUMENTO"),
         8 | 9 if trecho.contains('-') => Some("TELEFONE"),
-        10 | 11 | 12 | 13 => Some(if trecho.contains('(') || trecho.contains('-') || trecho.contains('+') || trecho.contains(' ') { "TELEFONE" } else { "NUMERO" }),
+        10..=13 => Some(if trecho.contains('(') || trecho.contains('-') || trecho.contains('+') || trecho.contains(' ') { "TELEFONE" } else { "NUMERO" }),
         15..=19 => Some("CARTAO"),
         n if n >= 8 => Some("NUMERO"),
         _ => None,

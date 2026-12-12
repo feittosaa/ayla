@@ -470,11 +470,8 @@ mod tests {
 
     #[test]
     fn saving_an_old_copy_keeps_vaults_and_response_source() {
-        let mut saved = Preferences::default();
-        saved.athena_vaults = vec!["/home/teste/cofre".into()];
-        saved.response_source = "auto".into();
-        let mut stale = Preferences::default();
-        stale.memory_auto = !saved.memory_auto;
+        let saved = Preferences { athena_vaults: vec!["/home/teste/cofre".into()], response_source: "auto".into(), ..Preferences::default() };
+        let mut stale = Preferences { memory_auto: !Preferences::default().memory_auto, ..Preferences::default() };
         stale.keep_managed(&saved);
         assert_eq!(stale.athena_vaults, saved.athena_vaults);
         assert_eq!(stale.response_source, "auto");
@@ -535,8 +532,7 @@ mod tests {
         assert_eq!(Preferences::automatic_percent(8 << 30), 25);
         assert_eq!(Preferences::automatic_percent(16 << 30), 50);
         assert_eq!(Preferences::automatic_percent(32 << 30), 75);
-        let mut prefs = Preferences::default();
-        prefs.profile = Some(Profile::Light);
+        let mut prefs = Preferences { profile: Some(Profile::Light), ..Preferences::default() };
         assert_eq!(prefs.percent(), 25);
         prefs.resource_percent = Some(40);
         assert_eq!(prefs.percent(), 40);
