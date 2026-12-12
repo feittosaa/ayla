@@ -16,6 +16,7 @@ pub mod nuvem;
 pub mod memoria;
 pub mod lembretes;
 pub mod mcp;
+pub mod mcp_uso;
 pub use notas::*;
 pub use biblioteca::*;
 pub use bases_cmd::*;
@@ -1559,6 +1560,12 @@ fn send_kept(events: &Channel<Value>, extras: &std::sync::Mutex<Value>, event: V
             Some("estilo_ref") => kept["estilo_ref"] = event["item"].clone(),
             // Nota reescrita esperando a escolha: nota nova ao lado ou substituir a original.
             Some("nota_escolha") => kept["nota_escolha"] = event["item"].clone(),
+            // Ação de um servidor MCP esperando aprovação (cartão).
+            Some("mcp_acao") => {
+                let mut list = kept["mcp_acoes"].as_array().cloned().unwrap_or_default();
+                list.push(event["item"].clone());
+                kept["mcp_acoes"] = json!(list);
+            }
             // Nota criada pela resposta: botão para abri-la na Athena.
             Some("note_created") => {
                 let mut list = kept["created"].as_array().cloned().unwrap_or_default();
@@ -1757,16 +1764,17 @@ async fn usar_ferramentas(state: &Core, prefs: &Preferences, api: cloud::Api, ba
     history: &[(String, String)], message: &str, outgoing: &mut String, events: &Channel<Value>, extras: &std::sync::Mutex<Value>, token: &CancellationToken) -> Result<(), String> {
     use super::ferramentas as f;
     let _ = events.send(json!({"type":"status","text":"Planejando o que usar deste computador…"}));
-    let pedido = cloud::chat_request(api, base, secret, cloud_model, None, &format!("{}{}", f::PLANEJAR, f::esquema()), history, message)?;
+    let pedido = cloud::chat_request(api, base, secret, cloud_model, None, &format!("{}{}", f::PLANEJAR, mcp_uso::esquema(state)), history, message)?;
     let raw = cloud::stream(pedido, api, token, |_| {}).await?;
-    let chamadas = f::plano(&raw);
+    let chamadas = f::plano_com(&raw, &mcp_uso::nomes(state));
     if chamadas.is_empty() { return Ok(()); }
     let modelo = state.models().ok().and_then(|lista| models::choose(&lista, Capability::Text, state.budget(prefs), prefs.context_tokens, None).ok());
     for chamada in chamadas {
         let _ = events.send(json!({"type":"status","text":"Consultando este computador…"}));
-        let itens = match f::executar(&chamada, &super::hand::home()) {
-            Ok(itens) => itens,
-            Err(erro) => { outgoing.push_str(&format!("\n\n(A ferramenta {} não pôde ser usada: {erro})", chamada.ferramenta)); continue; }
+        let itens = match mcp_uso::executar(state, prefs, &chamada, events, extras, token).await {
+            mcp_uso::Saida::Itens(itens) => itens,
+            mcp_uso::Saida::Pendente(rotulo) => { outgoing.push_str(&format!("\n\nAÇÃO PREPARADA: {rotulo}. Responda em uma ou duas frases: diga que preparou essa ação e que ela só acontece quando a pessoa clicar em Aprovar no cartão logo abaixo da resposta. Não diga que já foi feita e não peça outros passos.")); continue; }
+            mcp_uso::Saida::Erro(erro) => { outgoing.push_str(&format!("\n\n(A ferramenta {} não pôde ser usada: {erro})", chamada.ferramenta)); continue; }
         };
         let candidatos: Vec<f::Item> = itens.into_iter().filter(|i| !f::barrado(i)).collect();
         let mut enviaveis = Vec::new();
@@ -1783,7 +1791,7 @@ async fn usar_ferramentas(state: &Core, prefs: &Preferences, api: cloud::Api, ba
         } else {
             outgoing.push_str(&f::bloco(&chamada.ferramenta, &enviaveis));
         }
-        let rotulo = match chamada.ferramenta.as_str() { "abas_do_navegador" => "abas do navegador", outra => outra };
+        let rotulo = match chamada.ferramenta.as_str() { "abas_do_navegador" => "abas do navegador".to_string(), outra => super::mcp_cliente::separar(outra).map(|(s, t)| format!("ferramentas de {s} ({t})")).unwrap_or_else(|| outra.to_string()) };
         let texto = match (enviaveis.len(), retidos) {
             (0, 0) => format!("Nada encontrado nas {rotulo}"),
             (0, r) => format!("{r} {} das {rotulo} ficou neste computador", if r == 1 { "item" } else { "itens" }),
@@ -1792,7 +1800,8 @@ async fn usar_ferramentas(state: &Core, prefs: &Preferences, api: cloud::Api, ba
         };
         let _ = events.send(json!({"type":"routing","text":texto}));
         if !enviaveis.is_empty() {
-            send_kept(events, extras, json!({"type":"sources","files":enviaveis.iter().map(|i| json!({"id":format!("aba:{}",i.conteudo),"name":format!("{} (enviado à nuvem)", i.titulo),"pages":[]})).collect::<Vec<_>>()}));
+            let prefixo = if chamada.ferramenta.starts_with(super::mcp_cliente::PREFIXO) { "mcp" } else { "aba" };
+            send_kept(events, extras, json!({"type":"sources","files":enviaveis.iter().map(|i| json!({"id":format!("{prefixo}:{}",i.conteudo.chars().take(200).collect::<String>()),"name":format!("{} (enviado à nuvem)", i.titulo),"pages":[]})).collect::<Vec<_>>()}));
         }
     }
     Ok(())
@@ -1861,19 +1870,23 @@ async fn ferramentas_locais(state: &Core, prefs: &Preferences, model: &models::M
     events: &Channel<Value>, extras: &std::sync::Mutex<Value>, token: &CancellationToken) -> String {
     use super::ferramentas as f;
     let _ = events.send(json!({"type":"status","text":"Consultando este computador…"}));
-    let mensagens = vec![json!({"role":"system","content":format!("{}{}", f::PLANEJAR, f::esquema())}), json!({"role":"user","content":message})];
-    let Ok(raw) = state.runtime.complete_json(model, prefs, mensagens, f::plano_esquema(), token).await else { return String::new() };
+    let nomes = mcp_uso::nomes(state);
+    let mensagens = vec![json!({"role":"system","content":format!("{}{}", f::PLANEJAR, mcp_uso::esquema(state))}), json!({"role":"user","content":message})];
+    let Ok(raw) = state.runtime.complete_json(model, prefs, mensagens, f::plano_esquema_com(&nomes), token).await else { return String::new() };
     let mut bloco = String::new();
-    for chamada in f::plano(&raw) {
-        let rotulo = match chamada.ferramenta.as_str() { "abas_do_navegador" => "abas do navegador", outra => outra };
-        match f::executar(&chamada, &super::hand::home()) {
-            Ok(itens) if !itens.is_empty() => {
+    for chamada in f::plano_com(&raw, &nomes) {
+        let mcp = chamada.ferramenta.starts_with(super::mcp_cliente::PREFIXO);
+        let rotulo = match chamada.ferramenta.as_str() { "abas_do_navegador" => "abas do navegador".to_string(), outra => super::mcp_cliente::separar(outra).map(|(s, t)| format!("ferramentas de {s} ({t})")).unwrap_or_else(|| outra.to_string()) };
+        match mcp_uso::executar(state, prefs, &chamada, events, extras, token).await {
+            mcp_uso::Saida::Itens(itens) if !itens.is_empty() => {
                 bloco.push_str(&f::bloco_local(&chamada.ferramenta, &itens));
                 let _ = events.send(json!({"type":"routing","text":format!("{} {} das {rotulo} · resposta neste computador", itens.len(), if itens.len() == 1 { "item" } else { "itens" })}));
-                send_kept(events, extras, json!({"type":"sources","files":itens.iter().map(|i| json!({"id":format!("aba:{}",i.conteudo),"name":i.titulo,"pages":[]})).collect::<Vec<_>>()}));
+                let prefixo = if mcp { "mcp" } else { "aba" };
+                send_kept(events, extras, json!({"type":"sources","files":itens.iter().map(|i| json!({"id":format!("{prefixo}:{}",i.conteudo.chars().take(200).collect::<String>()),"name":i.titulo,"pages":[]})).collect::<Vec<_>>()}));
             }
-            Ok(_) => bloco.push_str(&format!("\n\n(A ferramenta {} não encontrou nada; diga isso à pessoa e não invente endereços.)", chamada.ferramenta)),
-            Err(erro) => bloco.push_str(&format!("\n\n(A ferramenta {} não pôde ser usada: {erro}. Diga isso à pessoa e não invente endereços.)", chamada.ferramenta)),
+            mcp_uso::Saida::Itens(_) => bloco.push_str(&format!("\n\n(A ferramenta {} não encontrou nada; diga isso à pessoa e não invente.)", chamada.ferramenta)),
+            mcp_uso::Saida::Pendente(r) => bloco.push_str(&format!("\n\nAÇÃO PREPARADA: {r}. Responda em uma ou duas frases, sem cumprimentar: diga que preparou essa ação e que ela só acontece quando a pessoa clicar em Aprovar no cartão logo abaixo da resposta. Não diga que já foi feita, não peça outros passos e não ofereça lembretes ou rotinas da Ayla.")),
+            mcp_uso::Saida::Erro(erro) => bloco.push_str(&format!("\n\n(A ferramenta {} não pôde ser usada: {erro}. Diga isso à pessoa e não invente.)", chamada.ferramenta)),
         }
     }
     bloco

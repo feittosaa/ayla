@@ -244,6 +244,7 @@ pub fn run() {
             app.manage(core);
             // Servidor MCP (só depois de o núcleo estar registrado).
             tauri::async_runtime::spawn(core::services::mcp::servir(app.handle().clone()));
+            core::services::mcp_uso::atualizar_dica(&directory);
             app.manage(core::pad::Pad::default());
             app.manage(Mutex::new(desktop::View::default()));
             desktop::launch(app.handle(), initial).map_err(io::Error::other)?;

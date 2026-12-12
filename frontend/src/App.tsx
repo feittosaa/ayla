@@ -13,6 +13,7 @@ import Models from './components/Models';
 import Capabilities from './components/Capabilities';
 import MemoryPanel from './components/MemoryPanel';
 import McpSettings from './components/McpSettings';
+import McpServidores from './components/McpServidores';
 import CloudSettings from './components/CloudSettings';
 import Reminders from './components/Reminders';
 import Confirm from './components/Confirm';
@@ -381,6 +382,7 @@ export default function App() {
               </div>
               <details className="group-card advanced-details">
                 <summary>Recursos, nuvem e dados</summary>
+                <McpServidores />
                 <McpSettings />
                 <div className="advanced-block"><h3>Seu computador</h3>
                   <p><b>{gib(snapshot.hardware.ram_total_bytes)} GB</b> de memória · <b>{snapshot.hardware.logical_cpus}</b> processadores lógicos</p>

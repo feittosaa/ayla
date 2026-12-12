@@ -804,6 +804,13 @@ impl Store {
         Ok(rows.into_iter().filter_map(|(id, t)| Some((id, serde_json::from_str::<serde_json::Value>(&t).ok()?)))
             .find(|(_, e)| e["nota_escolha"]["original"] == original && e["nota_escolha"]["estado"].is_null()))
     }
+    /// A resposta mais recente com a ação MCP `indice` ainda sem decisão: (id, extras).
+    pub fn mcp_acao_pendente(&self, conversation: &str, indice: usize) -> rusqlite::Result<Option<(i64, serde_json::Value)>> {
+        let rows: Vec<(i64, String)> = self.conn.prepare("SELECT id, extras FROM messages WHERE conversation_id=?1 AND role='assistant' AND extras LIKE '%mcp_acoes%' ORDER BY id DESC")?
+            .query_map(params![conversation], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows.into_iter().filter_map(|(id, t)| Some((id, serde_json::from_str::<serde_json::Value>(&t).ok()?)))
+            .find(|(_, e)| e["mcp_acoes"][indice].is_object() && e["mcp_acoes"][indice]["estado"].is_null()))
+    }
     pub fn set_message_extras(&self, conversation: &str, message: i64, extras: &str) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE messages SET extras=?3 WHERE conversation_id=?1 AND id=?2", params![conversation, message, extras])?;
         Ok(())
