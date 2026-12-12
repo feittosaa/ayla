@@ -20,7 +20,9 @@ pub struct Lido { pub titulo: String, pub url: String, pub miniatura: Option<Str
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct Pacote { pub bloqueado: bool, pub itens: Vec<Lido> }
+pub struct Pacote { pub bloqueado: bool, pub itens: Vec<Lido>,
+    /// Página em que a verificação apareceu (sem a consulta), para explicar o bloqueio.
+    pub endereco: String }
 
 pub fn e_do_leitor(rotulo: &str) -> bool { rotulo.starts_with(PREFIXO) }
 

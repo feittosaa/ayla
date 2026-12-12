@@ -106,7 +106,10 @@ pub async fn buscar(client: &reqwest::Client, site: Site, img: &Preparada) -> Re
 /// públicos, sem rastreio); bloqueado, a pessoa continua podendo abrir no navegador.
 pub fn com_lidos(r: &mut Resultado, pacote: Result<super::leitor::Pacote, String>) {
     match pacote {
-        Ok(p) if p.bloqueado => { r.mensagem = format!("{} pediu uma verificação; abra no navegador", r.nome); }
+        Ok(p) if p.bloqueado => {
+            let onde = reqwest::Url::parse(&p.endereco).ok().map(|u| format!(" ({}{})", u.host_str().unwrap_or_default(), u.path())).unwrap_or_default();
+            r.mensagem = format!("{} pediu uma verificação{onde}; abra no navegador", r.nome);
+        }
         Ok(p) => {
             r.itens = p.itens.into_iter().filter(|i| endereco_publico(&i.url)).map(|i| Item {
                 titulo: i.titulo, url: super::odin::sem_rastreio(&i.url), miniatura: i.miniatura.filter(|m| endereco_publico(m)), ..Default::default()

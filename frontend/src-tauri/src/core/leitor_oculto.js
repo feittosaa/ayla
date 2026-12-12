@@ -19,12 +19,19 @@ function filtrar(lista, base) {
       if (!dentro) continue;
       try { url = new URL(dentro); } catch { continue; }
     }
+    // Bing embrulha os resultados da web em /ck/a?…&u=a1<endereço em base64url>.
+    if (/(^|\.)bing\.com$/i.test(url.hostname) && url.pathname === '/ck/a') {
+      const u = url.searchParams.get('u') || '';
+      if (!u.startsWith('a1')) continue;
+      try { url = new URL(atob(u.slice(2).replace(/-/g, '+').replace(/_/g, '/'))); } catch { continue; }
+    }
     if (!/^https?:$/.test(url.protocol) || PROPRIOS.test(url.hostname)) continue;
     url.hash = '';
     const chave = url.href;
     if (vistos.has(chave)) continue;
     vistos.add(chave);
-    const texto = (bruto.texto || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    // O Bing cola o endereço ("Wikipédia https://pt.wikipedia.org › wiki …") no texto do link.
+    const texto = (bruto.texto || '').replace(/\s+/g, ' ').split(/ https?:\/\//)[0].trim().slice(0, 200);
     const img = /^https?:/.test(bruto.img || '') ? bruto.img : null;
     itens.push({ titulo: texto.length >= 3 ? texto : url.hostname.replace(/^www\./, ''), url: chave, miniatura: img });
   }
@@ -59,7 +66,7 @@ if (typeof module !== 'undefined') {
   let ultimo = -1, estavel = 0, voltas = 0;
   const passo = () => {
     voltas++;
-    if (bloqueado(location.href, document.body ? document.body.innerText.slice(0, 4000) : '')) { enviar({ bloqueado: true, itens: [] }); return; }
+    if (bloqueado(location.href, document.body ? document.body.innerText.slice(0, 4000) : '')) { enviar({ bloqueado: true, itens: [], endereco: location.origin + location.pathname }); return; }
     if (!eResultado(location.href)) { if (voltas < 25) setTimeout(passo, 1000); return; }
     const itens = filtrar(coletar(), location.href);
     if (itens.length === ultimo) estavel++; else { estavel = 0; ultimo = itens.length; }

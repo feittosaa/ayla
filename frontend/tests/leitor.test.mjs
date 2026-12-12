@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 // O script do leitor oculto roda no WebKit; aqui só a parte pura (filtrar, eResultado, bloqueado).
 const codigo = readFileSync(new URL('../src-tauri/src/core/leitor_oculto.js', import.meta.url), 'utf8');
-const contexto = { module: { exports: {} }, URL };
+const contexto = { module: { exports: {} }, URL, atob };
 vm.runInNewContext(codigo, contexto);
 const { filtrar, eResultado, bloqueado } = contexto.module.exports;
 
@@ -23,6 +23,17 @@ test('leitor junta só os links de fora dos buscadores, sem repetir', () => {
     { titulo: 'Fulano (@fulano) • Instagram', url: 'https://www.instagram.com/fulano/', miniatura: 'https://encrypted-tbn0.gstatic.com/a.jpg' },
     { titulo: 'x.com', url: 'https://x.com/fulano', miniatura: null },
   ]);
+});
+
+test('leitor desembrulha os resultados da web do Bing', () => {
+  const alvo = 'https://www.instagram.com/fulano/';
+  const u = 'a1' + Buffer.from(alvo).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const itens = filtrar([
+    { href: `https://www.bing.com/ck/a?!&&p=abc&u=${u}&ntb=1`, texto: 'Fulano no Instagram', img: '' },
+    { href: 'https://www.bing.com/ck/a?!&&p=abc&u=zz', texto: 'inválido', img: '' },
+    { href: 'https://pt.wikipedia.org/wiki/Mona_Lisa', texto: 'Wikipédia\nhttps://pt.wikipedia.org › wiki › Mona_Lisa', img: '' },
+  ], 'https://www.bing.com/search?q=Fulano');
+  assert.deepEqual(JSON.parse(JSON.stringify(itens)), [{ titulo: 'Fulano no Instagram', url: alvo, miniatura: null }, { titulo: 'Wikipédia', url: 'https://pt.wikipedia.org/wiki/Mona_Lisa', miniatura: null }]);
 });
 
 test('leitor reconhece a página de resultado e o pedido de verificação', () => {
