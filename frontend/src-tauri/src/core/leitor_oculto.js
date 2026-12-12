@@ -1,3 +1,4 @@
+/* global module */
 // Leitor oculto do Odin (decisão do usuário, 11/12/2026): roda numa janela invisível do WebKit, sem
 // acesso ao núcleo da Ayla. Nas páginas de resultado do Google Lens e do Bing, espera os links
 // aparecerem, junta os de fora desses sites e os devolve navegando para `ayla-leitura://r?d=…`,
