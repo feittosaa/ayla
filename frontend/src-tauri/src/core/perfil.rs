@@ -73,15 +73,17 @@ pub fn acao(perfil: &Perfil, memorias: &[Fact]) -> Acao {
 
 const ESCREVER: &str = "Você escreve o perfil de uma pessoa para a assistente pessoal dela, a partir das memórias que a assistente guardou. Devolva só JSON.\n\
 Regras:\n\
-- Use somente o que está nas memórias; não invente nem deduza além delas.\n\
-- Texto corrido e curto (até 1200 caracteres), em português, em terceira pessoa (\"O usuário…\"), organizado assim: quem é; projetos, estudos e interesses; como prefere as respostas e como trabalha.\n\
+- Use somente o que está nas memórias. Não invente, não deduza traços de personalidade, não tire conclusões nem acrescente adjetivos que elas não dizem.\n\
+- Seja proporcional: no máximo uma frase curta por memória, juntando as do mesmo assunto; com poucas memórias, o perfil tem poucas frases.\n\
+- Em português, em terceira pessoa (\"O usuário…\"), nesta ordem: quem é; projetos, estudos e interesses; como prefere as respostas e como trabalha.\n\
 - Junte memórias repetidas; quando duas se contradizem, fique com a mais recente (a lista vem da mais recente para a mais antiga).\n\
 - Deixe de fora pedidos pontuais e estados do momento.";
 
 const PUBLICO: &str = "Você prepara a parte de um perfil pessoal que pode acompanhar pedidos a um serviço na nuvem. Devolva só JSON.\n\
-Mantenha só: idioma, estilo e formato de resposta preferidos, forma de trabalhar, áreas de interesse, estudos e projetos (criativos, de estudo ou de programação) em termos gerais, inclusive mundos e personagens de ficção.\n\
-Tire tudo que for pessoal ou de terceiros: saúde, finanças, salário, bancos, endereço, cidade, contatos, documentos, senhas, nomes e dados de pessoas reais (família, amigos, colegas), relações íntimas, crenças, empregador e assuntos de trabalho confidenciais, e dados de aplicativos da pessoa (finanças, fotos, arquivos).\n\
-Escreva em terceira pessoa, até 800 caracteres. Se nada puder ir, devolva texto vazio.";
+Do texto recebido (um perfil ou uma lista de memórias), copie só o que for: idioma, estilo e formato de resposta preferidos, forma de trabalhar, áreas de interesse, estudos e projetos (criativos, de estudo ou de programação), inclusive mundos e personagens de ficção.\n\
+Deixe de fora o que for pessoal ou de terceiros: saúde, finanças, salário, bancos, endereço, cidade, contatos, documentos, senhas, nomes e dados de pessoas reais (família, amigos, colegas), relações íntimas, crenças, empregador e assuntos de trabalho confidenciais, e dados de aplicativos da pessoa (finanças, fotos, arquivos).\n\
+Reescreva em frases curtas em terceira pessoa (\"O usuário…\"), sem acrescentar nada que o texto não diga, até 800 caracteres. Se nada puder ir, devolva publico como texto vazio.\n\
+Exemplo: \"O usuário mora em Recife, cuida da mãe, estuda Rust e prefere respostas curtas.\" → \"O usuário estuda Rust e prefere respostas curtas.\"";
 
 fn esquema(campo: &str, max: usize) -> Value {
     json!({"type":"object","properties":{campo:{"type":"string","maxLength":max}},"required":[campo],"additionalProperties":false})
@@ -90,12 +92,14 @@ fn esquema(campo: &str, max: usize) -> Value {
 /// Pedido ao modelo local para escrever o perfil a partir das memórias gerais.
 pub fn pedido_escrever(memorias: &[Fact]) -> (Vec<Value>, Value) {
     let lista: Vec<String> = memorias.iter().filter(|f| f.project_id.is_none()).take(MAX_MEMORIAS).map(|f| format!("- {}", f.content)).collect();
-    (vec![json!({"role":"system","content":ESCREVER}), json!({"role":"user","content":format!("Memórias:\n{}", lista.join("\n"))})], esquema("perfil", LIMITE))
+    // Tamanho proporcional às memórias: com poucas, o modelo não tem espaço para enfeitar.
+    let maximo = (160 + 140 * lista.len()).min(LIMITE);
+    (vec![json!({"role":"system","content":ESCREVER}), json!({"role":"user","content":format!("Memórias:\n{}", lista.join("\n"))})], esquema("perfil", maximo))
 }
 
 /// Pedido ao modelo local para tirar do perfil o que não pode ir à nuvem.
 pub fn pedido_publico(texto: &str) -> (Vec<Value>, Value) {
-    (vec![json!({"role":"system","content":PUBLICO}), json!({"role":"user","content":format!("Perfil:\n{texto}")})], esquema("publico", 900))
+    (vec![json!({"role":"system","content":PUBLICO}), json!({"role":"user","content":format!("Texto:\n{texto}")})], esquema("publico", 900))
 }
 
 /// Lê o campo devolvido pelo modelo, aparado ao limite.

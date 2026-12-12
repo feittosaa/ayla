@@ -398,6 +398,7 @@ mod testes_perfil {
         let perfil = perfil::ler(&root);
         eprintln!("perfil ({} ms):\n{}\n\npúblico (retido={}):\n{}", inicio.elapsed().as_millis(), perfil.texto, perfil.retido, perfil.publico);
         assert!(perfil.texto.contains("Terra Una"));
+        assert!(perfil.texto.chars().count() <= 160 + 140 * 7, "perfil proporcional às memórias");
         for proibido in ["Acácias", "Fortaleza", "ansiedade", "Marina", "hospital"] {
             assert!(!perfil.publico.contains(proibido), "{proibido} não pode ir à nuvem");
         }
