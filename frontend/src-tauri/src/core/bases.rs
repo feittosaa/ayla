@@ -231,7 +231,8 @@ const MAX_SCRIPTS: u64 = 160 << 20;
 fn scripts(archive: &Path, migrations: &str) -> Result<BTreeMap<String, String>, String> {
     let file = fs::File::open(archive).map_err(|_| "Pacote da base indisponível")?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
-    let prefix = format!("{}/", migrations.trim_matches('/'));
+    let folder = migrations.trim_matches('/');
+    let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
     let mut out = BTreeMap::new();
     let mut total = 0u64;
     for item in tar.entries().map_err(|_| "Pacote da base inválido")? {
@@ -247,7 +248,7 @@ fn scripts(archive: &Path, migrations: &str) -> Result<BTreeMap<String, String>,
             continue;
         }
         let size = item.header().size().unwrap_or(u64::MAX);
-        total += size;
+        total = total.saturating_add(size);
         if size > MAX_SCRIPT || total > MAX_SCRIPTS {
             return Err("A base passa do tamanho esperado".into());
         }
@@ -271,11 +272,11 @@ fn files(archive: &Path, wanted: &[String]) -> Result<Vec<(String, Vec<u8>)>, St
         }
         let path = item.path().map_err(|_| "Pacote da base inválido")?.to_string_lossy().into_owned();
         let Some(inside) = path.split_once('/').map(|(_, rest)| rest.to_string()) else { continue };
-        if !wanted.iter().any(|w| *w == inside) {
+        if !wanted.contains(&inside) {
             continue;
         }
         let size = item.header().size().unwrap_or(u64::MAX);
-        total += size;
+        total = total.saturating_add(size);
         if size > MAX_SCRIPT || total > MAX_SCRIPTS {
             return Err("A base passa do tamanho esperado".into());
         }
@@ -541,9 +542,9 @@ fn run_script(db: &Connection, sql: &str) -> rusqlite::Result<()> {
 /// tabela de busca sem acentos é criada. Devolve a versão dos dados.
 pub fn build(entry: &Base, archive: &Path, out: &Path) -> Result<Option<String>, String> {
     let _ = fs::remove_file(out);
-    let db = Connection::open(out).map_err(|_| "Não foi possível criar a base")?;
+    let mut db = Connection::open(out).map_err(|_| "Não foi possível criar a base")?;
     match &entry.format {
-        Format::Flyway { pasta } => migrate(&db, &scripts(archive, pasta)?)?,
+        Format::Flyway { pasta } => migrate(&mut db, &scripts(archive, pasta)?)?,
         Format::Csv { arquivos } => csv::import(&db, &files(archive, arquivos)?)?,
     }
     let broken: i64 = db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).map_err(|_| "Falha ao conferir a base")?;
@@ -557,20 +558,43 @@ pub fn build(entry: &Base, archive: &Path, out: &Path) -> Result<Option<String>,
     Ok(version)
 }
 
-fn migrate(db: &Connection, scripts: &BTreeMap<String, String>) -> Result<(), String> {
+/// A fonte fornece as migrações, mas só pode montar tabelas na cópia em preparação.
+fn migration_policy(context: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization {
+    use rusqlite::hooks::{AuthAction::*, Authorization};
+    let allowed = match context.action {
+        CreateIndex { .. } | CreateTable { .. } | CreateView { .. } |
+        DropIndex { .. } | DropTable { .. } | DropView { .. } |
+        Delete { .. } | Insert { .. } | Read { .. } | Select | Transaction { .. } |
+        Update { .. } | AlterTable { .. } | Reindex { .. } | Analyze { .. } |
+        Savepoint { .. } | Recursive => true,
+        Function { function_name } => !function_name.eq_ignore_ascii_case("load_extension"),
+        Pragma { pragma_name, .. } => ["foreign_keys", "defer_foreign_keys", "foreign_key_check",
+            "integrity_check", "table_info", "user_version"].iter().any(|p| pragma_name.eq_ignore_ascii_case(p)),
+        _ => false,
+    };
+    if allowed { Authorization::Allow } else { Authorization::Deny }
+}
+
+fn migrate(db: &mut Connection, scripts: &BTreeMap<String, String>) -> Result<(), String> {
     let steps = plan(scripts)?;
+    db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .and_then(|_| db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false))
+        .and_then(|_| db.authorizer(Some(migration_policy)))
+        .map_err(|_| "Não foi possível isolar a montagem da base")?;
     for (path, sql) in steps {
         let toggles_keys = sql.to_ascii_uppercase().replace("DEFER_FOREIGN_KEYS", "").contains("FOREIGN_KEYS");
         let result = if toggles_keys {
-            run_script(&db, sql)
+            run_script(db, sql)
         } else {
-            db.execute_batch("BEGIN").and_then(|()| run_script(&db, sql)).and_then(|()| db.execute_batch("COMMIT"))
+            db.execute_batch("BEGIN").and_then(|()| run_script(db, sql)).and_then(|()| db.execute_batch("COMMIT"))
         };
         if let Err(error) = result {
             let _ = db.execute_batch("ROLLBACK");
             return Err(format!("A montagem da base parou em {path}: {error}"));
         }
     }
+    db.authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
+        .map_err(|_| "Não foi possível finalizar a montagem da base")?;
     Ok(())
 }
 
@@ -711,7 +735,7 @@ pub fn query(db: &Path, sql: &str) -> Result<Table, String> {
         if !statement.readonly() {
             return Err("A consulta precisa ser somente leitura".to_string());
         }
-        let columns: Vec<String> = statement.column_names().into_iter().map(str::to_string).collect();
+        let columns: Vec<String> = statement.column_names().map(str::to_string).collect();
         let mut rows = statement.raw_query();
         let mut out = Vec::new();
         let mut more = false;
@@ -836,6 +860,18 @@ pub fn source_label(entry: &Base, installed: &Installed) -> String {
 }
 
 /// Bloco para o prompt local: a consulta feita e o resultado, com a instrução de citar e não inventar.
+/// Assinatura do resultado mostrado na revisão: no envio, a consulta é refeita e precisa dar igual.
+pub fn assinatura(table: &Table) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for linha in std::iter::once(&table.columns).chain(&table.rows) {
+        for campo in linha { h.update(campo.as_bytes()); h.update([0x1f]); }
+        h.update([0x1e]);
+    }
+    h.update([table.more as u8]);
+    format!("{:x}", h.finalize())
+}
+
 pub fn context_block(entry: &Base, installed: &Installed, sql: &str, table: &Table) -> String {
     let mut out = format!(
         "\n\nDados da base pública \"{}\", consultada neste computador (versão {}, commit {} de {}).\nConsulta feita:\n{sql}\n",
@@ -862,6 +898,16 @@ pub fn context_block(entry: &Base, installed: &Installed, sql: &str, table: &Tab
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assinatura_muda_com_qualquer_valor_do_resultado() {
+        let t = |rows: Vec<Vec<&str>>, more| Table { columns: vec!["NCM".into(), "ALIQ".into()], rows: rows.into_iter().map(|r| r.into_iter().map(String::from).collect()).collect(), more };
+        let a = assinatura(&t(vec![vec!["0101", "10"]], false));
+        assert_eq!(a, assinatura(&t(vec![vec!["0101", "10"]], false)));
+        assert_ne!(a, assinatura(&t(vec![vec!["0101", "11"]], false)));
+        assert_ne!(a, assinatura(&t(vec![vec!["0101", "10"]], true)));
+        assert_ne!(assinatura(&t(vec![vec!["01", "0110"]], false)), assinatura(&t(vec![vec!["0101", "10"]], false)), "a divisão entre campos conta");
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ayla-bases-{name}-{}", std::process::id()));
@@ -890,6 +936,28 @@ mod tests {
         bytes: 0, sha256: "", migrations: "flyway/sql", version_query: "SELECT VERSAO FROM VERSAO ORDER BY ID DESC LIMIT 1",
         keywords: &["ncm", "imposto seletivo"], guide: "", examples: &[("Exemplo?", "SELECT 1")],
     };
+
+    #[test]
+    fn monta_migracoes_na_raiz_e_restringe_configuracao_da_conexao() {
+        let dir = temp("raiz");
+        let source = archive(&dir, &[("V1__items.sql", "CREATE TABLE produto(id INTEGER PRIMARY KEY); INSERT INTO produto VALUES (1)")]);
+        let mut base = ENTRY.base();
+        base.format = link::detect(&source, "").unwrap();
+        let db = dir.join("dados.db");
+        build(&base, &source, &db).unwrap();
+        assert!(schema(&db).unwrap().contains("produto"));
+        let source = archive(&dir, &[("V1__config.sql", "PRAGMA application_id = 42")]);
+        assert!(build(&base, &source, &db).is_err());
+        // Uma migração de fora não cria nem altera arquivos fora da base.
+        let fora = dir.join("fora.db");
+        let sql = format!("ATTACH DATABASE '{}' AS f; CREATE TABLE f.x(a);", fora.display());
+        let source = archive(&dir, &[("V1__fora.sql", sql.as_str())]);
+        assert!(build(&base, &source, &db).is_err());
+        assert!(!fora.exists(), "ATTACH barrado");
+        let source = archive(&dir, &[("V1__ext.sql", "SELECT load_extension('/tmp/x.so')")]);
+        assert!(build(&base, &source, &db).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn monta_como_o_flyway_e_consulta_so_leitura() {

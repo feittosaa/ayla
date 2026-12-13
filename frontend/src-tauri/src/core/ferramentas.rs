@@ -37,6 +37,16 @@ As ferramentas rodam no computador da pessoa; você não vê os resultados agora
 está no computador dela (ex.: \"os links que estão no meu navegador\"). Responda somente JSON no formato \
 {\"chamadas\":[{\"ferramenta\":\"nome\",\"argumentos\":{...}}]}, com a lista vazia quando nenhuma ferramenta for necessária. Ferramentas:\n";
 
+/// Esquema do plano local com as ferramentas MCP: argumentos livres (cada servidor tem os seus).
+pub fn plano_esquema_com(extras: &[String]) -> Value {
+    if extras.is_empty() { return plano_esquema(); }
+    let mut nomes: Vec<String> = catalogo().iter().map(|f| f.nome.to_string()).collect();
+    nomes.extend(extras.iter().cloned());
+    json!({"type":"object","properties":{"chamadas":{"type":"array","maxItems":3,"items":{"type":"object","properties":{
+        "ferramenta":{"type":"string","enum":nomes},"argumentos":{"type":"object"}},
+        "required":["ferramenta","argumentos"],"additionalProperties":false}}},"required":["chamadas"],"additionalProperties":false})
+}
+
 /// Esquema do plano quando é o modelo local que planeja (resposta neste computador).
 pub fn plano_esquema() -> Value {
     json!({"type":"object","properties":{"chamadas":{"type":"array","maxItems":3,"items":{"type":"object","properties":{
@@ -51,12 +61,16 @@ pub fn bloco_local(ferramenta: &str, itens: &[Item]) -> String {
 }
 
 /// Lê o plano devolvido (aceita texto em volta do JSON). Só ferramentas do catálogo; até 3 chamadas.
-pub fn plano(raw: &str) -> Vec<Chamada> {
+#[cfg(test)]
+pub fn plano(raw: &str) -> Vec<Chamada> { plano_com(raw, &[]) }
+
+/// Como `plano`, aceitando também as ferramentas dos servidores MCP conectados (`extras`).
+pub fn plano_com(raw: &str, extras: &[String]) -> Vec<Chamada> {
     let (Some(a), Some(b)) = (raw.find('{'), raw.rfind('}')) else { return Vec::new() };
     let Ok(v) = serde_json::from_str::<Value>(&raw[a..=b.max(a)]) else { return Vec::new() };
     v["chamadas"].as_array().into_iter().flatten().filter_map(|c| {
         let nome = c["ferramenta"].as_str()?;
-        catalogo().iter().find(|f| f.nome == nome)?;
+        if !catalogo().iter().any(|f| f.nome == nome) && !extras.iter().any(|e| e == nome) { return None; }
         Some(Chamada { ferramenta: nome.to_string(), argumentos: if c["argumentos"].is_object() { c["argumentos"].clone() } else { json!({}) } })
     }).take(3).collect()
 }
@@ -133,6 +147,11 @@ mod tests {
         let p = plano("ok: {\"chamadas\":[{\"ferramenta\":\"abas_do_navegador\",\"argumentos\":{\"filtro\":\"codebrincos\"}},{\"ferramenta\":\"apagar_tudo\",\"argumentos\":{}}]}");
         assert_eq!(p, vec![Chamada { ferramenta: "abas_do_navegador".into(), argumentos: json!({"filtro":"codebrincos"}) }]);
         assert!(plano("{\"chamadas\":[]}").is_empty() && plano("nada").is_empty());
+        // Ferramentas MCP conectadas entram só quando estão na lista recebida.
+        let raw = "{\"chamadas\":[{\"ferramenta\":\"mcp__gh__buscar\",\"argumentos\":{\"q\":\"x\"}}]}";
+        assert!(plano(raw).is_empty());
+        assert_eq!(plano_com(raw, &["mcp__gh__buscar".to_string()])[0].argumentos["q"], "x");
+        assert!(plano_esquema_com(&["mcp__gh__buscar".to_string()])["properties"]["chamadas"]["items"]["properties"]["ferramenta"]["enum"].as_array().unwrap().iter().any(|n| n == "mcp__gh__buscar"));
         assert!(!esquema().is_empty() && esquema().contains("abas_do_navegador"));
     }
 

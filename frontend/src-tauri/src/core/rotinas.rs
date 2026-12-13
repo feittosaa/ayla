@@ -313,7 +313,7 @@ pub fn numero(text: &str) -> Option<f64> {
 /// Lê o preço do HTML: dados estruturados (JSON-LD, `itemprop`, `product:price`) e, se não houver,
 /// o primeiro "R$ …" da página.
 pub fn preco_do_html(html: &str) -> Option<f64> {
-    let lower = html.to_lowercase();
+    let lower = html.to_ascii_lowercase(); // ASCII: mesmas posições em bytes que o original (to_lowercase muda o tamanho de İ, K, Ω…).
     // Metadados: <meta property="product:price:amount" content="1899.90">, itemprop="price".
     for key in ["product:price:amount", "og:price:amount", "itemprop=\"price\"", "itemprop='price'"] {
         let mut from = 0;
@@ -322,7 +322,7 @@ pub fn preco_do_html(html: &str) -> Option<f64> {
             let tag_start = lower[..start].rfind('<').unwrap_or(start);
             let tag_end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
             let tag = &html[tag_start..tag_end];
-            if let Some(c) = tag.to_lowercase().find("content=") {
+            if let Some(c) = tag.to_ascii_lowercase().find("content=") {
                 let rest = &tag[c + 8..];
                 let quote = rest.chars().next().unwrap_or('"');
                 let value = rest.trim_start_matches(['"', '\'']).split(quote).next().unwrap_or("");
@@ -348,7 +348,7 @@ pub fn preco_do_html(html: &str) -> Option<f64> {
 /// "R$ …" no texto: o de "por R$ …"/"… à vista" primeiro; fora o riscado ("De R$ …") e parcelas
 /// ("10x de R$ …"); senão, o primeiro.
 pub fn preco_do_texto(texto: &str) -> Option<f64> {
-    let lower = texto.to_lowercase();
+    let lower = texto.to_ascii_lowercase(); // ASCII: mesmas posições em bytes que o original (to_lowercase muda o tamanho de İ, K, Ω…).
     let mut primeiro = None;
     let mut from = 0;
     while let Some(at) = texto[from..].find("R$") {
@@ -370,7 +370,7 @@ pub fn preco_do_texto(texto: &str) -> Option<f64> {
 /// Texto da página sem tags, scripts e estilos (para o modelo procurar o preço).
 pub fn texto_visivel(html: &str, limite: usize) -> String {
     let mut out = String::new();
-    let lower = html.to_lowercase();
+    let lower = html.to_ascii_lowercase(); // ASCII: mesmas posições em bytes que o original (to_lowercase muda o tamanho de İ, K, Ω…).
     let mut i = 0;
     let bytes = html.as_bytes();
     while i < html.len() && out.len() < limite {
@@ -476,9 +476,13 @@ pub fn ler_pedido(raw: &str, id: String) -> Option<Rotina> {
     if let Some(items) = v["condicoes"]["itens"].as_array_mut() {
         for it in items.iter_mut() { if let Some(o) = it.as_object_mut() { o.retain(|_, val| !val.is_null()); } }
     }
+    // O modelo propõe a definição. Permissões e histórico são preenchidos só pela Ayla.
+    v.as_object_mut()?.retain(|k, _| matches!(k.as_str(), "nome" | "gatilho" | "condicoes" | "acoes"));
     v["id"] = json!(id);
-    v["ativa"] = json!(false);
-    serde_json::from_value::<Rotina>(v).ok().filter(|r| !r.acoes.is_empty())
+    let mut rotina: Rotina = serde_json::from_value(v).ok()?;
+    // Comando e macro (que agem no computador) só entram pela página Hand › Rotinas.
+    rotina.acoes.retain(|a| matches!(a, Acao::Notificar { .. } | Acao::MensagemAyla { .. }));
+    (!rotina.acoes.is_empty()).then_some(rotina)
 }
 
 /// Frase curta que descreve a rotina ("A cada 60 min · se o preço cair · notificação").
@@ -513,6 +517,16 @@ mod tests {
     fn at(d: u32, h: u32, m: u32) -> NaiveDateTime { NaiveDate::from_ymd_opt(2026, 11, d).unwrap().and_hms_opt(h, m, 0).unwrap() }
     fn rotina(gatilho: Gatilho) -> Rotina {
         Rotina { id: "r-1".into(), nome: "Teste".into(), ativa: true, gatilho, condicoes: Condicoes::default(), acoes: vec![Acao::Notificar { titulo: String::new(), texto: "oi".into() }], nuvem: false, ultima: None, ultimo_disparo: None, ultimo_preco: None }
+    }
+
+    #[test]
+    fn preco_com_letras_que_mudam_de_tamanho_em_minusculas() {
+        // İ (2 → 3 bytes) e Ω, o símbolo de ohm (3 → 2), antes da etiqueta do preço: as posições
+        // achadas na cópia em minúsculas valem no original.
+        let html = "<html><body><h1>Resistor 10 kΩ İnox</h1><META PROPERTY=\"product:price:amount\" CONTENT=\"19.90\"></body></html>";
+        assert_eq!(preco_do_html(html), Some(19.9));
+        assert_eq!(preco_do_html("<p>Resistor Ω İ</p><SCRIPT>x</SCRIPT><p>Por R$ 7,50 À VISTA</p>"), Some(7.5));
+        assert_eq!(texto_visivel("<b>Ω İ</b><style>p{}</style>fim", 100), "Ω İ fim");
     }
 
     #[test]
@@ -607,6 +621,20 @@ mod tests {
         assert_eq!(fs::metadata(arquivo(&config)).unwrap().modified().unwrap(), antes, "só o estado mudou: a definição não é regravada");
         assert_eq!(carregar(&config, &local)[0].ultima, Some(999));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn proposta_de_rotina_nao_concede_permissoes_nem_inventa_historico() {
+        let proposta = json!({"nome":"Teste","id":"remoto","gatilho":{"tipo":"ao_entrar"},
+            "ativa":true,"nuvem":true,"ultima":123,"ultimo_preco":10,"ultimo_disparo":456,
+            "acoes":[{"tipo":"comando","comando":"pwd","aprovado":"pwd"},{"tipo":"macro","id":"m1"},{"tipo":"notificar","titulo":"","texto":"oi"}]});
+        let r = ler_pedido(&proposta.to_string(), "local".into()).unwrap();
+        assert_eq!(r.id, "local");
+        assert!(!r.ativa && !r.nuvem);
+        assert_eq!((r.ultima, r.ultimo_preco, r.ultimo_disparo), (None, None, None));
+        assert!(matches!(r.acoes.as_slice(), [Acao::Notificar { .. }]), "comando e macro só pela página");
+        let so_comando = json!({"nome":"T","gatilho":{"tipo":"ao_entrar"},"acoes":[{"tipo":"comando","comando":"rm -rf ~","aprovado":"rm -rf ~"}]});
+        assert!(ler_pedido(&so_comando.to_string(), "x".into()).is_none());
     }
 
     #[test]

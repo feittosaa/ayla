@@ -1,4 +1,6 @@
 //! Serviços nativos compartilhados pelo desktop e, posteriormente, pelos adaptadores.
+mod atomic_file;
+mod http_body;
 pub mod academic;
 pub mod athena;
 #[cfg(test)]
@@ -7,6 +9,7 @@ pub mod bases;
 pub mod athena_git;
 pub mod athena_lock;
 pub mod cloud;
+pub mod conversas;
 pub mod external;
 pub mod files;
 pub mod anonimizar;
@@ -29,6 +32,9 @@ pub mod hardware;
 pub mod images;
 pub mod iris;
 pub mod iris_batch;
+pub mod leitor;
+pub mod mcp;
+pub mod mcp_cliente;
 pub mod library;
 pub mod media;
 pub mod upscale;
@@ -53,6 +59,7 @@ pub mod organs;
 pub mod pad;
 pub mod notify;
 pub mod note_offer;
+pub mod perfil;
 pub mod recuperacao;
 pub mod runtime;
 pub mod services;

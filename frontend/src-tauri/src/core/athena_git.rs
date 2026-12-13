@@ -122,7 +122,7 @@ fn run(root: &Path, args: &[&str]) -> Result<String, String> {
 
 /// Erro do Git em uma linha, sem credenciais que possam estar no endereço do remoto.
 pub fn clean_error(detail: &str) -> String {
-    let line = detail.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("o Git recusou a operação");
+    let line = detail.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("o Git recusou a operação");
     let mut out = String::new();
     for word in line.split(' ') {
         if let Some((scheme, rest)) = word.split_once("://") {

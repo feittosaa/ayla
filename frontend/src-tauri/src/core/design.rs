@@ -23,11 +23,7 @@ fn folder(root: &Path, id: &str) -> Result<PathBuf, String> {
 
 /// Grava num temporário e troca, para um design nunca ficar pela metade.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, bytes).and_then(|_| fs::rename(&temporary, path)).map_err(|_| {
-        let _ = fs::remove_file(&temporary);
-        "Não foi possível guardar o design".to_string()
-    })
+    super::atomic_file::write(path, bytes).map_err(|_| "Não foi possível guardar o design".into())
 }
 
 fn clean_name(name: &str) -> String {

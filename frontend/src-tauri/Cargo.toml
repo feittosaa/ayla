@@ -24,12 +24,11 @@ serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
 tauri = { version = "2.10.0", features = [] }
-tauri-plugin-log = "2"
 
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "stream", "rustls", "form", "multipart", "gzip", "brotli"] }
 futures-util = "0.3"
-tokio = { version = "1", features = ["fs", "process", "sync", "io-util", "time", "macros", "signal"] }
-rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+tokio = { version = "1", features = ["fs", "process", "sync", "io-util", "time", "macros", "signal", "net"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup", "hooks"] }
 sha2 = "0.10"
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
@@ -73,3 +72,7 @@ zbus = { version = "5", default-features = false, features = ["async-io"] }
 # Verificação SHA-256 de modelos (GBs) lenta sem otimização; só afeta builds de desenvolvimento.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Testes de integração da conversa com o runtime simulado do Tauri (MockRuntime).
+[dev-dependencies]
+tauri = { version = "2.10.0", features = ["test"] }

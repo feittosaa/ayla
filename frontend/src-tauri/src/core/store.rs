@@ -124,7 +124,7 @@ pub struct Chunk {
 fn in_list(count: usize, first: usize) -> String {
     (first..first + count).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
 }
-const SCHEMA: u32 = 19;
+const SCHEMA: u32 = 21;
 const FACT_COLUMNS: &str = "id,content,kind,privacy,origin,conversation_id,created_at,updated_at,project_id";
 const SCOPE_FILTER: &str = "(project_id IS ?S1 OR (?S2 AND project_id IS NULL))";
 fn scoped(sql: &str) -> String {
@@ -340,6 +340,28 @@ impl Store {
             let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name='unread')", [], |r| r.get(0))?;
             if !exists { tx.execute_batch("ALTER TABLE conversations ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;")?; }
             tx.execute_batch("PRAGMA user_version=19;")?;
+            tx.commit()?;
+        }
+        // v20: resumo local de cada conversa (memória entre conversas), com vetor por modelo.
+        if version < 20 {
+            let tx = conn.transaction()?;
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS conversation_summaries(conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                    summary TEXT NOT NULL, cursor INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS summary_vectors(conversation_id TEXT NOT NULL REFERENCES conversation_summaries(conversation_id) ON DELETE CASCADE,
+                    model_id TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY(conversation_id, model_id));
+                PRAGMA user_version=20;")?;
+            tx.commit()?;
+        }
+        // v21: índice de palavras de todo o histórico de mensagens, para lembrar conversas antigas
+        // que não têm resumo (decisão do usuário, 12/12/2026: "daqui a 6 meses ela deve lembrar").
+        if version < 21 {
+            let tx = conn.transaction()?;
+            tx.execute_batch("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(content, content='messages', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+                CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN INSERT INTO messages_fts(rowid,content) VALUES(new.id,new.content); END;
+                CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN INSERT INTO messages_fts(messages_fts,rowid,content) VALUES('delete',old.id,old.content); END;
+                CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF content ON messages BEGIN INSERT INTO messages_fts(messages_fts,rowid,content) VALUES('delete',old.id,old.content); INSERT INTO messages_fts(rowid,content) VALUES(new.id,new.content); END;
+                INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
+                PRAGMA user_version=21;")?;
             tx.commit()?;
         }
         Ok(Self { conn })
@@ -775,6 +797,24 @@ impl Store {
         tx.execute("UPDATE conversations SET leaf_id=?2 WHERE id=?1", params![id, reply])?;
         tx.commit()
     }
+    /// A resposta mais recente com a nota reescrita ainda esperando a escolha: (id, extras).
+    pub fn nota_escolha_pendente(&self, conversation: &str, original: &str) -> rusqlite::Result<Option<(i64, serde_json::Value)>> {
+        let rows: Vec<(i64, String)> = self.conn.prepare("SELECT id, extras FROM messages WHERE conversation_id=?1 AND role='assistant' AND extras LIKE '%nota_escolha%' ORDER BY id DESC")?
+            .query_map(params![conversation], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows.into_iter().filter_map(|(id, t)| Some((id, serde_json::from_str::<serde_json::Value>(&t).ok()?)))
+            .find(|(_, e)| e["nota_escolha"]["original"] == original && e["nota_escolha"]["estado"].is_null()))
+    }
+    /// A resposta mais recente com a ação MCP `indice` ainda sem decisão: (id, extras).
+    pub fn mcp_acao_pendente(&self, conversation: &str, indice: usize) -> rusqlite::Result<Option<(i64, serde_json::Value)>> {
+        let rows: Vec<(i64, String)> = self.conn.prepare("SELECT id, extras FROM messages WHERE conversation_id=?1 AND role='assistant' AND extras LIKE '%mcp_acoes%' ORDER BY id DESC")?
+            .query_map(params![conversation], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows.into_iter().filter_map(|(id, t)| Some((id, serde_json::from_str::<serde_json::Value>(&t).ok()?)))
+            .find(|(_, e)| e["mcp_acoes"][indice].is_object() && e["mcp_acoes"][indice]["estado"].is_null()))
+    }
+    pub fn set_message_extras(&self, conversation: &str, message: i64, extras: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE messages SET extras=?3 WHERE conversation_id=?1 AND id=?2", params![conversation, message, extras])?;
+        Ok(())
+    }
     /// Guarda imagens e fontes na última resposta da conversa (a que `save_turn` acabou de gravar).
     pub fn set_last_reply_extras(&self, conversation: &str, extras: &str) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE messages SET extras=?2 WHERE id=(SELECT MAX(id) FROM messages WHERE conversation_id=?1 AND role='assistant')", params![conversation, extras])?;
@@ -858,18 +898,35 @@ impl Store {
     pub fn note_stamps(&self) -> rusqlite::Result<std::collections::HashMap<String, (i64, i64)>> {
         self.conn.prepare("SELECT note,modified,bytes FROM note_index")?.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect()
     }
+    #[cfg(test)]
     pub fn index_note(&self, note: &str, modified: i64, bytes: i64, chunks: &[String]) -> rusqlite::Result<()> {
+        self.index_notes(&[(note.to_string(), modified, bytes, chunks.to_vec())], &[])
+    }
+    /// Reindexa as notas que mudaram e esquece as que sumiram, numa transação só: a primeira
+    /// leitura de um cofre grande (ou um pull que muda muitas notas) não paga uma gravação em disco
+    /// por nota, e quem consulta nunca vê o índice pela metade.
+    pub fn index_notes(&self, changed: &[(String, i64, i64, Vec<String>)], gone: &[String]) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM note_index WHERE note=?1", [note])?;
-        tx.execute("INSERT INTO note_index VALUES(?1,?2,?3)", params![note, modified, bytes])?;
-        for (ord, text) in chunks.iter().enumerate() {
-            tx.execute("INSERT INTO note_chunks(note,ord,text) VALUES(?1,?2,?3)", params![note, ord as i64, text])?;
+        {
+            let mut delete = tx.prepare_cached("DELETE FROM note_index WHERE note=?1")?;
+            let mut insert = tx.prepare_cached("INSERT INTO note_index VALUES(?1,?2,?3)")?;
+            let mut chunk = tx.prepare_cached("INSERT INTO note_chunks(note,ord,text) VALUES(?1,?2,?3)")?;
+            for (note, modified, bytes, chunks) in changed {
+                delete.execute([note])?;
+                insert.execute(params![note, modified, bytes])?;
+                for (ord, text) in chunks.iter().enumerate() {
+                    chunk.execute(params![note, ord as i64, text])?;
+                }
+            }
+            for note in gone {
+                delete.execute([note])?;
+            }
         }
         tx.commit()
     }
+    #[cfg(test)]
     pub fn forget_note(&self, note: &str) -> rusqlite::Result<()> {
-        self.conn.execute("DELETE FROM note_index WHERE note=?1", [note])?;
-        Ok(())
+        self.index_notes(&[], &[note.to_string()])
     }
     pub fn indexed_note_paths(&self, root: &str) -> rusqlite::Result<Vec<String>> {
         self.conn
@@ -916,9 +973,20 @@ impl Store {
             .query_map(params![model, root], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
     }
+    #[cfg(test)]
     pub fn set_note_vector(&self, chunk: i64, model: &str, vector: &[f32]) -> rusqlite::Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO note_vectors VALUES(?1,?2,?3)", params![chunk, model, memory::encode(vector)])?;
-        Ok(())
+        self.set_note_vectors(model, &[(chunk, vector.to_vec())])
+    }
+    /// Vetores de vários trechos numa transação (uma gravação em disco por lote, não por trecho).
+    pub fn set_note_vectors(&self, model: &str, vectors: &[(i64, Vec<f32>)]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut insert = tx.prepare_cached("INSERT OR REPLACE INTO note_vectors VALUES(?1,?2,?3)")?;
+            for (chunk, vector) in vectors {
+                insert.execute(params![chunk, model, memory::encode(vector)])?;
+            }
+        }
+        tx.commit()
     }
     /// Vetores dos trechos de uma raiz com a nota de cada um: (trecho, nota, vetor).
     pub fn note_vectors_by_note(&self, model: &str, root: &str) -> rusqlite::Result<Vec<(i64, String, Vec<f32>)>> {
@@ -1189,6 +1257,13 @@ impl Store {
         )?;
         Ok(fact)
     }
+    pub fn insert_semantic_note(&self, content: &str, model: &str, vector: &[f32]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let fact = self.insert_fact(content, "nota", Privacy::Uncertain, "manual", None, None)?;
+        self.set_vector(&fact.id, model, vector)?;
+        tx.commit()
+    }
+
     /// Altera texto e/ou privacidade; mudar o texto descarta os vetores antigos.
     pub fn update_fact(&self, id: &str, content: Option<&str>, privacy: Option<Privacy>) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
@@ -1293,13 +1368,84 @@ impl Store {
     pub fn turns_between(&self, conversation: &str, after: i64, until: i64, limit: usize) -> rusqlite::Result<Vec<Turn>> {
         let mut turns: Vec<Turn> = self.conn
             // Trocas privadas (pergunta e resposta de uma extensão local) não viram memória.
-            .prepare("SELECT role,content FROM messages m WHERE conversation_id=?1 AND id>?2 AND id<=?3 AND complete=1
+            // `refeita`: outra versão da mesma pergunta ou resposta (pedido refeito ou pergunta reescrita).
+            .prepare("SELECT role,content,EXISTS(SELECT 1 FROM messages s WHERE s.conversation_id=m.conversation_id AND s.role=m.role AND s.parent_id IS m.parent_id AND s.id<m.id)
+                FROM messages m WHERE conversation_id=?1 AND id>?2 AND id<=?3 AND complete=1
                 AND COALESCE(origin,'')<>'privado' AND NOT EXISTS(SELECT 1 FROM messages a WHERE a.conversation_id=m.conversation_id AND a.parent_id=m.id AND a.origin='privado')
                 ORDER BY id DESC LIMIT ?4")?
-            .query_map(params![conversation, after, until, limit as i64], |r| Ok(Turn { role: r.get(0)?, content: r.get(1)? }))?
+            .query_map(params![conversation, after, until, limit as i64], |r| Ok(Turn { role: r.get(0)?, content: r.get(1)?, refeita: r.get(2)? }))?
             .collect::<rusqlite::Result<_>>()?;
         turns.reverse();
         Ok(turns)
+    }
+    /// Conversa recente (entre as `recentes` com mensagens mais novas) cujo resumo está atrás da
+    /// última mensagem completa, com pelo menos duas perguntas: (id, última mensagem).
+    pub fn pending_summary(&self, recentes: usize) -> rusqlite::Result<Option<(String, i64)>> {
+        self.conn.query_row("SELECT c.id, MAX(m.id) AS ultima FROM conversations c JOIN messages m ON m.conversation_id=c.id AND m.complete=1
+                LEFT JOIN conversation_summaries s ON s.conversation_id=c.id
+                GROUP BY c.id HAVING SUM(m.role='user')>=2 AND MAX(m.id)>COALESCE(MAX(s.cursor),0)
+                    AND MAX(m.id)>=COALESCE((SELECT MIN(u) FROM (SELECT MAX(id) AS u FROM messages WHERE complete=1 GROUP BY conversation_id ORDER BY u DESC LIMIT ?1)),0)
+                ORDER BY ultima DESC LIMIT 1", [recentes as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(Some)
+            .or_else(|e| if matches!(e, rusqlite::Error::QueryReturnedNoRows) { Ok(None) } else { Err(e) })
+    }
+    /// Resumos do escopo exato (painel): (conversa, título, resumo, atualizado em).
+    pub fn summaries(&self, project: Option<&str>) -> rusqlite::Result<Vec<(String, String, String, i64)>> {
+        self.conn.prepare("SELECT c.id,c.title,s.summary,s.updated_at FROM conversation_summaries s JOIN conversations c ON c.id=s.conversation_id
+                WHERE s.summary<>'' AND c.project_id IS ?1 ORDER BY s.updated_at DESC LIMIT 500")?
+            .query_map([project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
+    }
+    /// Esquece o resumo: fica vazio até a conversa ter mensagens novas.
+    pub fn forget_summary(&self, conversation: &str) -> rusqlite::Result<bool> {
+        self.conn.execute("DELETE FROM summary_vectors WHERE conversation_id=?1", [conversation])?;
+        Ok(self.conn.execute("UPDATE conversation_summaries SET summary='' WHERE conversation_id=?1 AND summary<>''", [conversation])? > 0)
+    }
+    #[cfg(test)]
+    pub fn conn_resumo(&self, conversation: &str) -> String {
+        self.conn.query_row("SELECT summary FROM conversation_summaries WHERE conversation_id=?1", [conversation], |r| r.get(0)).unwrap_or_default()
+    }
+    /// Trechos de conversas antigas que citam as palavras do pedido (sem a conversa atual, só do
+    /// escopo visível, sem trocas privadas): (título, papel, trecho), das conversas mais parecidas.
+    pub fn search_messages(&self, query: &str, scope: Scope, except: &str, limit: usize) -> rusqlite::Result<Vec<(String, String, String)>> {
+        self.conn
+            .prepare(&scoped("SELECT c.title, m.role, snippet(messages_fts, 0, '', '', '…', 40) FROM messages_fts
+                JOIN messages m ON m.id=messages_fts.rowid JOIN conversations c ON c.id=m.conversation_id
+                WHERE messages_fts MATCH ?1 AND c.id<>?4 AND m.complete=1 AND COALESCE(m.origin,'')<>'privado'
+                    AND NOT EXISTS(SELECT 1 FROM messages a WHERE a.conversation_id=m.conversation_id AND a.parent_id=m.id AND a.origin='privado')
+                    AND {scope}
+                ORDER BY bm25(messages_fts) LIMIT ?5").replace("?S1", "?2").replace("?S2", "?3"))?
+            .query_map(params![query, scope.project, scope.include_general, except, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+    }
+    pub fn save_summary(&self, conversation: &str, summary: &str, cursor: i64) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM summary_vectors WHERE conversation_id=?1", [conversation])?;
+        tx.execute("INSERT INTO conversation_summaries(conversation_id,summary,cursor,updated_at) VALUES(?1,?2,?3,?4)
+            ON CONFLICT(conversation_id) DO UPDATE SET summary=excluded.summary, cursor=excluded.cursor, updated_at=excluded.updated_at",
+            params![conversation, summary, cursor, now()])?;
+        tx.commit()
+    }
+    /// Resumos sem vetor deste modelo: (conversa, resumo).
+    pub fn summaries_without_vector(&self, model: &str, limit: usize) -> rusqlite::Result<Vec<(String, String)>> {
+        self.conn.prepare("SELECT conversation_id,summary FROM conversation_summaries s WHERE summary<>'' AND NOT EXISTS(SELECT 1 FROM summary_vectors v WHERE v.conversation_id=s.conversation_id AND v.model_id=?1) LIMIT ?2")?
+            .query_map(params![model, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    }
+    pub fn set_summary_vector(&self, conversation: &str, model: &str, vector: &[f32]) -> rusqlite::Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO summary_vectors(conversation_id,model_id,vector) VALUES(?1,?2,?3)", params![conversation, model, memory::encode(vector)])?;
+        Ok(())
+    }
+    /// Resumos visíveis a partir desta conversa (mesmo projeto e, com `include_general`, os gerais),
+    /// sem ela mesma: (conversa, título, resumo, vetor).
+    pub fn summary_vectors(&self, model: &str, scope: Scope, except: &str) -> rusqlite::Result<Vec<(String, String, String, Vec<f32>)>> {
+        self.conn
+            .prepare(&scoped("SELECT c.id,c.title,s.summary,v.vector FROM summary_vectors v JOIN conversation_summaries s ON s.conversation_id=v.conversation_id
+                JOIN conversations c ON c.id=s.conversation_id WHERE v.model_id=?1 AND c.id<>?4 AND {scope}").replace("?S1", "?2").replace("?S2", "?3"))?
+            .query_map(params![model, scope.project, scope.include_general, except], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?)))?
+            .filter_map(|row| match row {
+                Ok((id, title, summary, raw)) => memory::decode(&raw).map(|v| Ok((id, title, summary, v))),
+                Err(e) => Some(Err(e)),
+            })
+            .collect()
     }
     pub fn extraction_range(&self, conversation: &str) -> rusqlite::Result<Option<(i64, i64)>> {
         self.conn.query_row("SELECT c.memory_cursor, MAX(m.id) FROM conversations c JOIN messages m ON m.conversation_id=c.id AND m.complete=1 WHERE c.id=?1 GROUP BY c.id HAVING MAX(m.id)>c.memory_cursor", [conversation], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -1357,6 +1503,108 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn historico_inteiro_e_buscado_por_palavras_no_escopo() {
+        let root = std::env::temp_dir().join(format!("ayla-historico-{}", id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Store::open(&root.join("ayla.db")).unwrap();
+        let turno = |c: &str, p: &str, r: &str, o: Option<&str>| db.save_turn(c, db.placement(c, None, None).unwrap().0, p, r, true, &[], &[], o).unwrap();
+        let antiga = db.create_conversation("Jardim vertical", None).unwrap();
+        turno(&antiga.id, "como faço um jardim vertical com garrafas pet?", "Use garrafas cortadas presas num estrado de madeira.", None);
+        let privada = db.create_conversation("Segredo", None).unwrap();
+        turno(&privada.id, "garrafas pet escondidas", "resposta privada", Some("privado"));
+        let projeto = db.create_project("P", "").unwrap();
+        let doprojeto = db.create_conversation("No projeto", Some(&projeto.id)).unwrap();
+        turno(&doprojeto.id, "garrafas pet no projeto", "ok", None);
+        let atual = db.create_conversation("Agora", None).unwrap();
+        turno(&atual.id, "lembra das garrafas pet?", "…", None);
+        let q = crate::core::memory::fts_query("lembra do jardim com garrafas pet").unwrap();
+        let achados = db.search_messages(&q, Scope::visible(None), &atual.id, 8).unwrap();
+        let titulos: std::collections::BTreeSet<&str> = achados.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(titulos.into_iter().collect::<Vec<_>>(), vec!["Jardim vertical"], "sem a atual, a privada e a do projeto");
+        assert!(achados.iter().any(|a| a.2.to_lowercase().contains("garrafas")));
+        // Dentro do projeto: as dele e as gerais.
+        let no_projeto: std::collections::BTreeSet<String> = db.search_messages(&q, Scope::visible(Some(&projeto.id)), "x", 8).unwrap().into_iter().map(|a| a.0).collect();
+        assert!(no_projeto.contains("No projeto") && no_projeto.contains("Jardim vertical") && !no_projeto.contains("Segredo"));
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resumos_de_conversas_pendentes_escopo_e_vetores() {
+        let root = std::env::temp_dir().join(format!("ayla-resumos-{}", id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Store::open(&root.join("ayla.db")).unwrap();
+        let turno = |c: &str, p: &str| db.save_turn(c, db.placement(c, None, None).unwrap().0, p, "ok", true, &[], &[], None).unwrap();
+        let curta = db.create_conversation("só oi", None).unwrap();
+        turno(&curta.id, "oi");
+        assert_eq!(db.pending_summary(200).unwrap(), None, "uma pergunta só não vira resumo");
+        let geral = db.create_conversation("RPG", None).unwrap();
+        turno(&geral.id, "habilidades sem traço"); turno(&geral.id, "e a do Barth?");
+        let projeto = db.create_project("Wilderfeast", "").unwrap();
+        let do_projeto = db.create_conversation("Mapa", Some(&projeto.id)).unwrap();
+        turno(&do_projeto.id, "mapa da vila"); turno(&do_projeto.id, "e o rio?");
+        // A mais recente primeiro; resumida, sai da fila até ter mensagem nova.
+        let (c, ultima) = db.pending_summary(200).unwrap().unwrap();
+        assert_eq!(c, do_projeto.id);
+        db.save_summary(&c, "Mapa da vila e do rio.", ultima).unwrap();
+        let (c2, ultima2) = db.pending_summary(200).unwrap().unwrap();
+        assert_eq!(c2, geral.id);
+        db.save_summary(&c2, "Habilidades sem traço; Vontade do Barth.", ultima2).unwrap();
+        assert_eq!(db.pending_summary(200).unwrap(), None);
+        // Só as mais recentes entram na fila.
+        turno(&geral.id, "mais uma");
+        assert_eq!(db.pending_summary(1).unwrap().map(|p| p.0), Some(geral.id.clone()));
+        turno(&do_projeto.id, "mais outra");
+        assert_eq!(db.pending_summary(1).unwrap().map(|p| p.0), Some(do_projeto.id.clone()));
+        // Vetores: refeito o resumo, o vetor antigo sai.
+        for (c, _) in db.summaries_without_vector("m", 10).unwrap() { db.set_summary_vector(&c, "m", &[1.0, 0.0]).unwrap(); }
+        assert!(db.summaries_without_vector("m", 10).unwrap().is_empty());
+        // Fora do projeto: só as gerais, sem a conversa atual; no projeto: as dele e as gerais.
+        let fora: Vec<String> = db.summary_vectors("m", Scope::visible(None), "nenhuma").unwrap().into_iter().map(|r| r.1).collect();
+        assert_eq!(fora, vec!["RPG".to_string()]);
+        assert!(db.summary_vectors("m", Scope::visible(None), &geral.id).unwrap().is_empty());
+        let mut dentro: Vec<String> = db.summary_vectors("m", Scope::visible(Some(&projeto.id)), "nenhuma").unwrap().into_iter().map(|r| r.1).collect();
+        dentro.sort();
+        assert_eq!(dentro, vec!["Mapa".to_string(), "RPG".to_string()]);
+        assert_eq!(db.summaries(None).unwrap().iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), vec!["RPG"]);
+        assert!(db.forget_summary(&do_projeto.id).unwrap());
+        assert!(db.summaries(Some(&projeto.id)).unwrap().is_empty());
+        db.save_summary(&geral.id, "novo", 99).unwrap();
+        assert_eq!(db.summaries_without_vector("m", 10).unwrap(), vec![(geral.id.clone(), "novo".to_string())]);
+        // Apagar a conversa leva o resumo.
+        db.conn.execute("DELETE FROM conversations WHERE id=?1", [&geral.id]).unwrap();
+        assert_eq!(db.conn.query_row("SELECT count(*) FROM conversation_summaries WHERE conversation_id=?1", [&geral.id], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn extracao_ve_resposta_refeita_e_pergunta_reescrita() {
+        let root = std::env::temp_dir().join(format!("ayla-refeita-{}", id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Store::open(&root.join("ayla.db")).unwrap();
+        let chat = db.create_conversation("t", None).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "reescreve o gancho", "só o começo", true, &[], &[], None).unwrap();
+        let pergunta: i64 = db.conn.query_row("SELECT id FROM messages WHERE role='user'", [], |r| r.get(0)).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, None, Some(pergunta)).unwrap().0, "reescreve o gancho", "o gancho inteiro", true, &[], &[], None).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, Some(pergunta), None).unwrap().0, "reescreve o gancho inteiro", "inteiro", true, &[], &[], None).unwrap();
+        let turnos = db.turns_between(&chat.id, 0, i64::MAX, 20).unwrap();
+        let marcas: Vec<(&str, &str, bool)> = turnos.iter().map(|t| (t.role.as_str(), t.content.as_str(), t.refeita)).collect();
+        assert_eq!(marcas, vec![
+            ("user", "reescreve o gancho", false),
+            ("assistant", "só o começo", false),
+            ("assistant", "o gancho inteiro", true),
+            ("user", "reescreve o gancho inteiro", true),
+            ("assistant", "inteiro", false),
+        ]);
+        let pedido = crate::core::memory::extraction_request(&turnos, &[]);
+        let conversa = pedido[1]["content"].as_str().unwrap();
+        assert!(conversa.contains("Ayla [resposta refeita") && conversa.contains("Usuário [reescreveu a pergunta]"));
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn metrics_keep_prompt_reading_and_generation_apart() {
         let root = std::env::temp_dir().join(format!("ayla-metrics-{}", id()));
@@ -1599,7 +1847,7 @@ mod tests {
         assert_eq!(db.version().unwrap(), SCHEMA);
         let item = db.reminders(None).unwrap().pop().unwrap();
         assert_eq!((item.start, item.due, item.notify, item.fired, item.all_day, item.alerts), (5000, 5000, true, false, false, vec![0]), "início = próximo aviso; aviso na hora");
-        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("ayla-antes-v19-")));
+        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(&format!("ayla-antes-v{SCHEMA}-"))));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1614,7 +1862,7 @@ mod tests {
         db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; PRAGMA user_version=8;").unwrap();
         drop(db);
         let db = Store::open(&path).unwrap();
-        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("ayla-antes-v19-")), "backup antes da migração");
+        assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(&format!("ayla-antes-v{SCHEMA}-"))), "backup antes da migração");
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "busca imagens de gato", "Encontrei 1 imagem", true, &[], &[], None).unwrap();
         db.set_last_reply_extras(&chat.id, r#"{"images":{"query":"gato","items":[{"id":"1"}],"links":[]},"sources":[{"id":"artigo:0","name":"[1] X","pages":[],"url":"https://doi.org/1"}]}"#).unwrap();
         drop(db);
@@ -1624,6 +1872,21 @@ mod tests {
         let extras = messages[3].extras.as_ref().unwrap();
         assert_eq!((extras["images"]["query"].as_str(), extras["sources"][0]["url"].as_str()), (Some("gato"), Some("https://doi.org/1")));
         assert_eq!(messages[2].extras, None, "só a resposta recebe");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn nota_reescrita_espera_uma_escolha_so() {
+        let root = std::env::temp_dir().join(format!("ayla-nota-escolha-{}", id()));
+        std::fs::create_dir(&root).unwrap();
+        let db = Store::open(&root.join("ayla.db")).unwrap();
+        let chat = db.create_conversation("teste", None).unwrap();
+        db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "corrige o gancho", "# Gancho", true, &[], &[], None).unwrap();
+        db.set_last_reply_extras(&chat.id, &serde_json::json!({"nota_escolha":{"original":"/v/Gancho 10.2.md","titulo":"Gancho 10.2","texto":"# Gancho"}}).to_string()).unwrap();
+        assert!(db.nota_escolha_pendente(&chat.id, "/v/Outra.md").unwrap().is_none());
+        let (mensagem, mut extras) = db.nota_escolha_pendente(&chat.id, "/v/Gancho 10.2.md").unwrap().expect("a escolha pendente");
+        extras["nota_escolha"]["estado"] = serde_json::json!("nova");
+        db.set_message_extras(&chat.id, mensagem, &extras.to_string()).unwrap();
+        assert!(db.nota_escolha_pendente(&chat.id, "/v/Gancho 10.2.md").unwrap().is_none(), "já escolhida, não repete");
         std::fs::remove_dir_all(&root).unwrap();
     }
     #[test]
@@ -1739,6 +2002,22 @@ mod tests {
     }
 
     #[test]
+    fn semantic_note_retries_without_duplicating_a_partial_save() {
+        let path = std::env::temp_dir().join(format!("ayla-semantic-{}.db", id()));
+        let db = Store::open(&path).unwrap();
+        db.conn.execute_batch("CREATE TEMP TRIGGER falha BEFORE INSERT ON fact_vectors BEGIN SELECT RAISE(ABORT, 'falha simulada'); END").unwrap();
+        assert!(db.insert_semantic_note("Nota de teste", "modelo", &[1.0]).is_err());
+        assert!(db.facts(None).unwrap().is_empty());
+        db.conn.execute_batch("DROP TRIGGER falha").unwrap();
+        db.insert_semantic_note("Nota de teste", "modelo", &[1.0]).unwrap();
+        let notes = db.facts(None).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(db.vectors("modelo", Scope::visible(None)).unwrap(), vec![(notes[0].id.clone(), vec![1.0])]);
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn facts_support_editing_text_search_vectors_and_deletion() {
         let path = std::env::temp_dir().join(format!("ayla-facts-{}.db", id()));
         let db = Store::open(&path).unwrap();
@@ -1753,7 +2032,7 @@ mod tests {
         assert_eq!(db.search_text("\"cinzas\"", 5, Scope::visible(None)).unwrap().len(), 1);
         db.update_fact(&cat.id, Some("O usuário tem duas gatas."), Some(Privacy::Public)).unwrap();
         assert_eq!(db.vectors("emb", Scope::visible(None)).unwrap().len(), 1, "texto novo invalida o vetor");
-        assert_eq!(db.facts_by_ids(&[cat.id.clone()]).unwrap()[0].privacy, Privacy::Public);
+        assert_eq!(db.facts_by_ids(std::slice::from_ref(&cat.id)).unwrap()[0].privacy, Privacy::Public);
         assert!(db.search_text("\"gata\"", 5, Scope::visible(None)).unwrap().is_empty());
         assert_eq!(db.search_text("\"gatas\"", 5, Scope::visible(None)).unwrap(), vec![cat.id.clone()]);
         assert_eq!(db.conversation_facts(&conversation.id).unwrap().len(), 1);
@@ -1865,14 +2144,14 @@ mod tests {
         assert!(!db.rename_conversation("inexistente", "x").unwrap());
         let file = FileInfo { id: "f1".into(), name: "nota.md".into(), kind: Kind::Text, bytes: 1, created_at: 0, conversation_id: None, project_id: None, message_id: None, path: "files/f1/nota.md".into(), extracted: None };
         db.insert_file(&file, "sha", false).unwrap();
-        db.save_turn(&a.id, db.placement(&a.id, None, None).unwrap().0, "oi", "olá", true, &[file.id.clone()], &[], None).unwrap();
+        db.save_turn(&a.id, db.placement(&a.id, None, None).unwrap().0, "oi", "olá", true, std::slice::from_ref(&file.id), &[], None).unwrap();
         db.add_message(&b.id, "user", "fica", true).unwrap();
         let fact = db.insert_fact("O usuário vai viajar em julho.", "fato", Privacy::Uncertain, "auto", Some(&a.id), None).unwrap();
         assert_eq!(db.delete_conversation(&a.id).unwrap(), Some(vec!["files/f1/nota.md".to_string()]));
         assert!(db.messages(&a.id).unwrap().is_empty() && db.file("f1").unwrap().is_none());
         assert_eq!(db.conversations(None).unwrap().iter().map(|c| c.id.clone()).collect::<Vec<_>>(), vec![b.id.clone()]);
         assert_eq!(db.messages(&b.id).unwrap().len(), 1, "outras conversas ficam");
-        let kept = db.facts_by_ids(&[fact.id.clone()]).unwrap();
+        let kept = db.facts_by_ids(std::slice::from_ref(&fact.id)).unwrap();
         assert_eq!((kept.len(), kept[0].conversation_id.clone()), (1, None), "a memória fica, sem o vínculo");
         assert_eq!(db.delete_conversation(&a.id).unwrap(), None);
         drop(db);

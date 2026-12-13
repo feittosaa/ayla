@@ -55,9 +55,20 @@ fn hidden(path: &Path) -> bool {
 }
 
 /// Caminho absoluto, sem `..`, dentro de uma das pastas (e não oculto abaixo dela).
+/// Lugar real (sem links simbólicos) da pasta mãe existente mais próxima do caminho.
+fn lugar_real(path: &Path) -> Option<PathBuf> {
+    let mut parent = path.parent();
+    while let Some(p) = parent.filter(|p| !p.exists()) { parent = p.parent(); }
+    parent?.canonicalize().ok()
+}
+
+/// Além do caminho escrito, vale o lugar real da pasta mãe: um link simbólico dentro de uma pasta
+/// liberada que aponta para fora não conta como dentro.
 pub fn inside(path: &Path, folders: &[PathBuf]) -> bool {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) { return false; }
-    folders.iter().any(|f| path.strip_prefix(f).is_ok_and(|rest| !hidden(rest)))
+    if !folders.iter().any(|f| path.strip_prefix(f).is_ok_and(|rest| !hidden(rest))) { return false; }
+    let Some(real) = lugar_real(path) else { return false };
+    folders.iter().filter_map(|f| f.canonicalize().ok()).any(|f| real.strip_prefix(&f).is_ok_and(|rest| !hidden(rest)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -379,7 +390,7 @@ pub fn plan_from_iris(arquivos: &[(String, String)], pasta: &Path) -> Vec<Passo>
 /// número, a leva mais recente (salvos com até 2 h entre um e outro), no máximo 60.
 pub fn recentes(arquivos: &[(String, i64)], quantos: Option<usize>) -> Vec<String> {
     let mut sorted: Vec<&(String, i64)> = arquivos.iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|x| std::cmp::Reverse(x.1));
     if let Some(n) = quantos { return sorted.into_iter().take(n).map(|(id, _)| id.clone()).collect(); }
     let mut out = Vec::new();
     let mut last: Option<i64> = None;
@@ -762,16 +773,28 @@ pub fn mv_da_iris(comando: &str, home: &Path, dados: &Path) -> Option<(Vec<Strin
 
 /// Programas que só leem: rodam sem pedir, sozinhos ou encadeados por `|`.
 const LEITURA: &[&str] = &["ls", "pwd", "du", "df", "cat", "head", "tail", "wc", "file", "stat", "date", "whoami", "uname", "free", "lsblk", "echo", "tree", "uptime", "hostname",
-    "find", "grep", "sort", "uniq", "cut", "tr", "nl", "locate", "plocate", "which", "realpath", "readlink", "basename", "dirname"];
+    "find", "grep", "sort", "uniq", "cut", "tr", "nl", "locate", "plocate", "which", "realpath", "readlink", "basename", "dirname", "numfmt"];
 
-/// Busca ou leitura que não muda nada: programas de `LEITURA` ligados por `|`, com `2>/dev/null`
-/// ou `2>&1`. Curingas fora das aspas valem (só escolhem o que ler). Pede (como antes): `;`, `&&`,
-/// `$`, crases, outros redirecionamentos e as opções que escrevem ou executam (`find -exec`,
-/// `-delete`, `-fprint`…, `sort -o`, `tree -o`, `uniq` com arquivo de saída, `date -s`).
+/// Só aceita redirecionamentos conhecidos do stderr como palavras completas.
+fn redirecionamento_leitura(texto: &str) -> Option<usize> {
+    ["2>&1", "2>/dev/null", "2> /dev/null"].into_iter().find_map(|r| {
+        let resto = texto.strip_prefix(r)?;
+        (resto.is_empty() || resto.starts_with([' ', '\t', '|'])).then_some(r.len())
+    })
+}
+
+/// Busca ou leitura que não muda nada: cada programa e suas opções são conferidos antes
+/// de liberar o encadeamento. O shell só separa argumentos por espaço e tabulação.
 fn somente_leitura(comando: &str) -> bool {
-    let limpo = comando.trim().replace("2>&1", " ").replace("2>/dev/null", " ").replace("2> /dev/null", " ");
     let (mut segmentos, mut atual, mut palavra, mut aspas, mut tem) = (vec![], vec![], String::new(), None::<char>, false);
-    for c in limpo.chars() {
+    let mut chars = comando.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '2' && aspas.is_none() && !tem && palavra.is_empty() {
+            if let Some(len) = redirecionamento_leitura(&comando[i..]) {
+                while chars.next_if(|(j, _)| *j < i + len).is_some() {}
+                continue;
+            }
+        }
         match (aspas, c) {
             (Some(q), c) if c == q => aspas = None,
             // Entre aspas duplas o bash ainda expande `$`, crases e `\`.
@@ -785,7 +808,9 @@ fn somente_leitura(comando: &str) -> bool {
                 segmentos.push(std::mem::take(&mut atual));
             }
             (None, c) if ";&<>$`(){}!#\\\n\r".contains(c) => return false,
-            (None, c) if c.is_whitespace() => { if tem || !palavra.is_empty() { atual.push(std::mem::take(&mut palavra)); } tem = false; }
+            // Um curinga sem pasta fixa pode virar uma opção. Em uniq pode ainda virar dois operandos.
+            (None, '*' | '?' | '[') if !palavra.contains('/') || palavra.starts_with('-') || atual.first().is_some_and(|p| p == "uniq") => return false,
+            (None, ' ' | '\t') => { if tem || !palavra.is_empty() { atual.push(std::mem::take(&mut palavra)); } tem = false; }
             (None, c) => palavra.push(c),
         }
     }
@@ -795,18 +820,35 @@ fn somente_leitura(comando: &str) -> bool {
     segmentos.push(atual);
     segmentos.iter().all(|w| {
         let (programa, args) = (w[0].as_str(), &w[1..]);
-        let tem_opcao = |lista: &[&str]| args.iter().any(|a| lista.iter().any(|o| a == o || (o.starts_with("--") && a.starts_with(&format!("{o}=")))));
+        let opcoes = |curtas: &str, longas: &[&str]| args.iter().all(|a| {
+            !a.starts_with('-') || a == "-" || a == "--" || longas.contains(&a.as_str())
+                || a.strip_prefix('-').is_some_and(|flags| !flags.is_empty() && flags.chars().all(|f| curtas.contains(f)))
+        });
         LEITURA.contains(&programa) && match programa {
-            "find" => !tem_opcao(&["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]),
-            "sort" => !tem_opcao(&["--output"]) && !args.iter().any(|a| a.starts_with("-o") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))),
-            "tree" => !args.iter().any(|a| a.starts_with("-o")),
-            "uniq" => args.iter().filter(|a| !a.starts_with('-')).count() <= 1,
-            "date" => !args.iter().any(|a| a.starts_with("-s") || a.starts_with("--set")),
-            "hostname" => args.iter().all(|a| a.starts_with('-')),
-            "file" => !tem_opcao(&["-C", "--compile"]),
+            "find" => args.iter().all(|a| !a.starts_with('-') || ["-name", "-iname", "-type", "-maxdepth",
+                "-mindepth", "-mtime", "-size", "-path", "-ipath", "-print", "-print0", "-printf", "-empty", "-o", "-a"].contains(&a.as_str())),
+            "sort" => opcoes("bdfghiMnrRsuVz", &["--reverse", "--unique", "--numeric-sort", "--human-numeric-sort", "--version-sort"]),
+            "tree" => opcoes("adfhiLpqsu", &["--dirsfirst", "--noreport"]),
+            "uniq" => {
+                let mut fim = false;
+                opcoes("cdiuz", &["--count", "--repeated", "--unique"]) && args.iter().filter(|a| {
+                    if fim { return true; }
+                    if a.as_str() == "--" { fim = true; return false; }
+                    a.as_str() == "-" || !a.starts_with('-')
+                }).count() <= 1
+            }
+            "date" => args.iter().all(|a| a.starts_with('+') || ["-u", "--utc", "--universal", "-R",
+                "--rfc-email", "--iso-8601", "--iso-8601=date", "--iso-8601=seconds"].contains(&a.as_str())),
+            "hostname" => args.iter().all(|a| ["-s", "-f", "-d", "-i", "-I", "--short", "--fqdn", "--domain"].contains(&a.as_str())),
+            "file" => opcoes("bhiLN0", &["--brief", "--mime", "--mime-type", "--mime-encoding"]),
             _ => true,
         }
     })
+}
+
+/// Pasta, ou arquivo que o programa padrão mostra sem executar (imagem, vídeo, áudio, PDF, documento).
+fn abre_sem_executar(path: &Path) -> bool {
+    path.is_dir() || (path.is_file() && matches!(tipo_de(path), Some(Tipo::Imagem | Tipo::Video | Tipo::Audio | Tipo::Pdf | Tipo::Documento)))
 }
 
 /// Comando que roda sem pedir confirmação, ou `None` (pede, como antes). `dados`: pasta da Ayla.
@@ -814,8 +856,21 @@ pub fn comando_direto(comando: &str, allowed: &[PathBuf], home: &Path, dados: &P
     if somente_leitura(comando) { return Some(Direto::Rodar); }
     let w = palavras(comando.trim())?;
     let (programa, args) = (w[0].as_str(), &w[1..]);
-    if programa == "xdg-open" || programa == "gtk-launch" || (programa == "gio" && args.first().is_some_and(|a| a == "open")) {
-        return Some(Direto::Rodar);
+    // Abrir roda direto só pastas e arquivos de tipo conhecido (imagem, vídeo, áudio, PDF,
+    // documento). Endereços da web e outros arquivos pedem: o programa padrão de um `.exe`
+    // (Wine), `.jar` ou AppImage executa o arquivo, e um endereço pode levar dados no caminho.
+    let abrir = match programa {
+        "xdg-open" => Some(args),
+        "gio" if args.first().is_some_and(|a| a == "open") => Some(&args[1..]),
+        _ => None,
+    };
+    if let Some(alvos) = abrir {
+        let seguro = |a: &String| !a.starts_with('-') && caminho(a, home).is_some_and(|p| abre_sem_executar(&p));
+        return (!alvos.is_empty() && alvos.iter().all(seguro)).then_some(Direto::Rodar);
+    }
+    // `gtk-launch <programa>` abre um programa instalado; argumentos a mais seriam endereços ou arquivos para ele.
+    if programa == "gtk-launch" {
+        return (args.len() == 1 && !args[0].starts_with('-')).then_some(Direto::Rodar);
     }
     let (opcoes, nomes): (Vec<&String>, Vec<&String>) = args.iter().filter(|a| a.as_str() != "--").partition(|a| a.starts_with('-'));
     let paths: Vec<PathBuf> = nomes.iter().map(|a| caminho(a, home)).collect::<Option<_>>()?;
@@ -846,7 +901,10 @@ pub fn comando_direto(comando: &str, allowed: &[PathBuf], home: &Path, dados: &P
             let pasta = destino.is_dir();
             if origens.len() > 1 && !pasta { return None; }
             // Na pasta pessoal, fora de pastas ocultas e dos dados da Ayla; nada é sobrescrito.
-            let seguro = |p: &Path| p.strip_prefix(home).is_ok_and(|rest| !rest.as_os_str().is_empty() && !hidden(rest)) && !p.starts_with(dados);
+            let (home_real, dados_real) = (home.canonicalize().ok()?, dados.canonicalize().unwrap_or_else(|_| dados.to_path_buf()));
+            let seguro = |p: &Path| p.strip_prefix(home).is_ok_and(|rest| !rest.as_os_str().is_empty() && !hidden(rest)) && !p.starts_with(dados)
+                // O lugar real também: um link na pasta pessoal que leva para fora ou para os dados da Ayla não vale.
+                && lugar_real(p).is_some_and(|r| r.strip_prefix(&home_real).is_ok_and(|rest| !hidden(rest)) && !r.starts_with(&dados_real));
             let mut total = 0;
             for de in origens {
                 if !seguro(de) || fs::symlink_metadata(de).is_err() || (de.is_dir() && !recursivo) { return None; }
@@ -986,18 +1044,37 @@ const MAX_OUTPUT: usize = 64 * 1024;
 /// confirmação da pessoa: a página e os cartões da conversa mostram o comando antes.
 pub async fn run(command: &str, cwd: &Path, timeout: Duration) -> Result<Saida, String> {
     if command.trim().is_empty() { return Err("Comando vazio".into()); }
-    let child = tokio::process::Command::new("bash").arg("-lc").arg(command).current_dir(cwd)
+    let mut child = tokio::process::Command::new("bash").arg("-lc").arg(command).current_dir(cwd)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        // Grupo próprio: no fim do tempo, os filhos (pipeline, `&`) saem junto com o bash.
+        .process_group(0)
         .kill_on_drop(true).spawn().map_err(|_| "Não foi possível rodar o comando")?;
-    let cut = |bytes: &[u8]| { let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_OUTPUT)]).into_owned(); (text, bytes.len() > MAX_OUTPUT) };
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(out)) => {
-            let ((stdout, a), (stderr, b)) = (cut(&out.stdout), cut(&out.stderr));
-            Ok(Saida { code: out.status.code(), stdout, stderr, cortado: a || b, tempo_esgotado: false })
-        }
+    let group = child.id();
+    let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else { return Err("Não foi possível rodar o comando".into()) };
+    // Guarda só o começo da saída e descarta o resto enquanto o comando roda: um `cat` de um
+    // arquivo grande não enche a memória (antes, tudo era juntado e só depois cortado).
+    let work = async {
+        let ((stdout, a), (stderr, b)) = tokio::try_join!(read_capped(out, MAX_OUTPUT), read_capped(err, MAX_OUTPUT))?;
+        Ok::<_, std::io::Error>((child.wait().await?, stdout, a, stderr, b))
+    };
+    match tokio::time::timeout(timeout, work).await {
+        Ok(Ok((status, stdout, a, stderr, b))) => Ok(Saida { code: status.code(), stdout, stderr, cortado: a || b, tempo_esgotado: false }),
         Ok(Err(_)) => Err("O comando parou".into()),
-        Err(_) => Ok(Saida { code: None, stdout: String::new(), stderr: String::new(), cortado: false, tempo_esgotado: true }),
+        Err(_) => {
+            if let Some(pid) = group { let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).status(); }
+            Ok(Saida { code: None, stdout: String::new(), stderr: String::new(), cortado: false, tempo_esgotado: true })
+        }
     }
+}
+
+/// Lê até `cap` bytes e descarta o resto até o fim; diz se cortou.
+async fn read_capped(reader: impl tokio::io::AsyncRead + Unpin, cap: usize) -> std::io::Result<(String, bool)> {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::new();
+    let mut limited = reader.take(cap as u64);
+    limited.read_to_end(&mut kept).await?;
+    let skipped = tokio::io::copy(&mut limited.into_inner(), &mut tokio::io::sink()).await?;
+    Ok((String::from_utf8_lossy(&kept).into_owned(), skipped > 0))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1046,7 +1123,7 @@ fn pedido_iris(text: &str, w: &[String]) -> Option<Pedido> {
     let end = ["do", "no", "computador", "pc", "por", "favor", "pra", "para", "mim", "e", "que", "agora", "ai", "la", "aqui"];
     let start = match w.iter().rposition(|x| x == "pasta" || x == "pastas") {
         Some(p) => p + 1,
-        None => w.iter().enumerate().skip(at + 1).filter(|(_, x)| ["para", "pra", "pro", "em", "na", "no", "nas", "nos"].contains(&x.as_str())).map(|(i, _)| i + 1).last()?,
+        None => w.iter().enumerate().skip(at + 1).filter(|(_, x)| ["para", "pra", "pro", "em", "na", "no", "nas", "nos"].contains(&x.as_str())).map(|(i, _)| i + 1).next_back()?,
     };
     let name: Vec<&str> = w[start.min(w.len())..].iter().map(String::as_str).skip_while(|x| stop.contains(x)).take_while(|x| !end.contains(x)).collect();
     if name.is_empty() || name.len() > 4 { return None; }
@@ -1204,7 +1281,7 @@ pub fn recentes_na_pasta(pasta: &Path, janela: std::time::Duration, limite: usiz
     let mut list: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(pasta).into_iter().flatten().flatten()
         .map(|e| e.path()).filter(|p| p.is_file() && !p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with('.') || n.ends_with(".part") || n.ends_with(".crdownload") }))
         .filter_map(|p| { let m = fs::metadata(&p).and_then(|m| m.modified()).ok()?; (agora.duration_since(m).unwrap_or_default() <= janela).then_some((m, p)) }).collect();
-    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.sort_by_key(|x| std::cmp::Reverse(x.0));
     list.into_iter().take(limite).map(|(_, p)| p).collect()
 }
 
@@ -1213,7 +1290,7 @@ pub fn imagens_da_pasta(pasta: &Path, limite: usize) -> Vec<PathBuf> {
     let mut list: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(pasta).into_iter().flatten().flatten()
         .map(|e| e.path()).filter(|p| p.is_file() && tipo_de(p) == Some(Tipo::Imagem) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
         .map(|p| (fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p)).collect();
-    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.sort_by_key(|x| std::cmp::Reverse(x.0));
     list.into_iter().take(limite).map(|(_, p)| p).collect()
 }
 
@@ -1403,6 +1480,42 @@ pub fn programa_pelo_nome<'a>(nome: &str, programas: &'a [Programa]) -> Option<&
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn saida_grande_fica_no_limite_sem_juntar_tudo() {
+        let home = std::env::temp_dir();
+        let saida = run("head -c 3000000 /dev/zero | tr '\\0' a; echo fim >&2", &home, Duration::from_secs(20)).await.unwrap();
+        assert_eq!((saida.code, saida.stdout.len(), saida.cortado, saida.stderr.trim()), (Some(0), MAX_OUTPUT, true, "fim"));
+        let curta = run("printf 'olá'", &home, Duration::from_secs(5)).await.unwrap();
+        assert_eq!((curta.stdout.as_str(), curta.cortado), ("olá", false));
+        assert!(run("sleep 5", &home, Duration::from_millis(200)).await.unwrap().tempo_esgotado);
+        // Os filhos do pipeline também saem no fim do tempo.
+        let marca = format!("sleep 29.{}", std::process::id());
+        assert!(run(&format!("{marca} | cat"), &home, Duration::from_millis(300)).await.unwrap().tempo_esgotado);
+        std::thread::sleep(Duration::from_millis(300));
+        let vivos = std::process::Command::new("pgrep").args(["-f", &marca]).output().unwrap();
+        assert!(vivos.stdout.is_empty(), "filhos ainda rodando");
+    }
+
+    #[test]
+    fn link_simbolico_para_fora_nao_conta_como_pasta_liberada() {
+        let root = std::env::temp_dir().join(format!("ayla-hand-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (liberada, fora) = (root.join("Downloads"), root.join("Segredos"));
+        fs::create_dir_all(&liberada).unwrap(); fs::create_dir_all(&fora).unwrap();
+        std::os::unix::fs::symlink(&fora, liberada.join("atalho")).unwrap();
+        let allowed = vec![liberada.clone()];
+        assert!(inside(&liberada.join("a.pdf"), &allowed));
+        assert!(inside(&liberada.join("Nova/Sub/a.pdf"), &allowed), "pastas que ainda não existem");
+        assert!(!inside(&liberada.join("atalho/a.pdf"), &allowed), "o link leva para fora");
+        assert!(!inside(&liberada.join("atalho/Nova/a.pdf"), &allowed));
+        // cp direto: copiar para dentro do link (que leva para fora da pasta pessoal) pede confirmação.
+        let (home, dados) = (liberada.clone(), root.join("dados"));
+        fs::write(liberada.join("a.pdf"), b"x").unwrap();
+        assert_eq!(comando_direto("cp ~/a.pdf ~/b.pdf", &allowed, &home, &dados), Some(Direto::Rodar));
+        assert_eq!(comando_direto("cp ~/a.pdf ~/atalho/b.pdf", &allowed, &home, &dados), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn simples_rodam_direto_e_o_resto_pede() {
         let root = std::env::temp_dir().join(format!("ayla-hand-direto-{}", std::process::id()));
@@ -1419,6 +1532,14 @@ mod tests {
         assert!(matches!(d("mkdir -p ~/Downloads/Projetos/2026"), Some(Direto::Plano(_))));
         assert_eq!(d("ls -la ~/Downloads"), Some(Direto::Rodar));
         assert_eq!(d("xdg-open ~/Downloads/a.pdf"), Some(Direto::Rodar));
+        assert_eq!(d("gio open ~/Downloads/Fotos"), Some(Direto::Rodar));
+        assert_eq!(d("gtk-launch firefox"), Some(Direto::Rodar));
+        // Abrir o que executaria (instaladores, .jar, scripts) ou um endereço da web: pede.
+        fs::write(lib.join("setup.exe"), b"MZ").unwrap(); fs::write(lib.join("app.jar"), b"PK").unwrap();
+        for c in ["xdg-open ~/Downloads/setup.exe", "xdg-open ~/Downloads/app.jar", "gio open ~/Downloads/setup.exe", "xdg-open https://exemplo.com/segredo",
+            "xdg-open ~/Downloads/nao-existe.pdf", "xdg-open", "gtk-launch firefox https://exemplo.com", "gtk-launch --help"] {
+            assert_eq!(d(c), None, "{c}");
+        }
         assert_eq!(d("cp ~/Downloads/a.pdf ~/Downloads/copia.pdf"), Some(Direto::Rodar));
         // Pede: sobrescrever, fora das pastas liberadas, apagar, instalar, sudo, recursos do shell.
         assert_eq!(d("mv ~/Downloads/a.pdf ~/Downloads/c.txt"), None, "o destino já existe");
@@ -1430,12 +1551,21 @@ mod tests {
             "ls; rm -rf ~", "cat a > b", "echo $(rm x)", "ls | sh", "mv -f ~/Downloads/a.pdf ~/Downloads/Fotos/", "cp ~/.bashrc ~/Downloads/x", "chmod 777 ~/Downloads", "find ~ -delete"] {
             assert_eq!(d(c), None, "{c}");
         }
+        // Opção fora do conjunto revisado, segundo operando de uniq e curinga sem pasta
+        // definida exigem revisão. Nenhum desses comandos é executado pelo teste.
+        for c in ["sort --opcao-desconhecida", "uniq - entrada", "uniq -- - entrada",
+            "uniq ~/Downloads/*", "find ~ -name *.pdf", "date 01010000", "ls 2>/dev/nullx"] {
+            assert_eq!(d(c), None, "{c}");
+        }
         // Buscas e leituras encadeadas rodam direto (o caso do relato: find com 2>/dev/null | head).
-        for c in ["find /home/feit -type d -iname '*fritchii*' 2>/dev/null | head -n 5", "find ~ -name *.pdf", "grep -ril \"senha\" ~/Documentos | sort | uniq -c",
-            "du -sh ~/Downloads/* 2>&1 | sort -h | tail -n 3", "plocate -i wallpaper | head", "ls ~/Downloads | wc -l"] {
+        for c in ["find /home/feit -type d -iname '*fritchii*' 2>/dev/null | head -n 5", "find ~ -name '*.pdf'", "grep -ril \"senha\" ~/Documentos | sort | uniq -c",
+            "du -sh ~/Downloads/* 2>&1 | sort -h | tail -n 3", "plocate -i wallpaper | head", "ls ~/Downloads | wc -l",
+            // Maiores arquivos (relato de 12/12/2026: `ls -S` trazia pastas): só arquivos, tamanho legível.
+            "find /home/feit/Downloads -type f -printf '%s\\t%p\\n' 2>/dev/null | sort -rn | head -n 5 | numfmt --to=iec --field=1",
+            "du -sh \"/home/feit/Downloads\"/*/ 2>/dev/null | sort -rh | head -n 5"] {
             assert_eq!(d(c), Some(Direto::Rodar), "{c}");
         }
-        for c in ["find ~ -name a -exec rm {} +", "find ~ -name '*.tmp' -delete", "find ~ -fprint /tmp/x", "sort -o ~/a.txt ~/b.txt", "sort -ro x y", "sort --output=x y",
+        for c in ["find ~ -name a -exec rm {} +", "find ~ -name '*.tmp' -delete", "find ~ -fprint /tmp/x", "find ~ -fprintf /tmp/x '%p'", "sort -o ~/a.txt ~/b.txt", "sort -ro x y", "sort --output=x y", "sort --compress-program=sh x",
             "tree -o ~/arvore.txt", "uniq a.txt b.txt", "date -s 2020-01-01", "hostname outro", "find ~ | xargs rm", "find ~ | sh", "grep \"$(whoami)\" a",
             "ls && rm x", "ls > lista.txt", "ls 2>erros.txt", "ls | ", "| ls", "find ~ -name x; rm y", "FOO=1 ls", "ls 'aberto"] {
             assert_eq!(d(c), None, "{c}");
@@ -1515,15 +1645,15 @@ mod tests {
         fs::create_dir_all(root.join("Docs/node_modules")).unwrap();
         fs::create_dir_all(root.join(".escondida")).unwrap();
         for p in ["Docs/Relatório Anual.pdf", "Docs/relatorio rascunho.txt", ".escondida/relatorio.pdf", "Docs/node_modules/relatorio.pdf", "Docs/outro.pdf"] { fs::write(root.join(p), "x").unwrap(); }
-        let busca = |q: &str, tipo: Option<Tipo>| search(&Busca { query: q, tipos: tipo.as_slice(), ocultos: false, dias: None, limit: 20 }, &root, &[], &[root.clone()]).into_iter().map(|a| a.name).collect::<Vec<_>>();
+        let busca = |q: &str, tipo: Option<Tipo>| search(&Busca { query: q, tipos: tipo.as_slice(), ocultos: false, dias: None, limit: 20 }, &root, &[], std::slice::from_ref(&root)).into_iter().map(|a| a.name).collect::<Vec<_>>();
         let mut nomes = busca("relatorio", None); nomes.sort();
         assert_eq!(nomes, vec!["Relatório Anual.pdf", "relatorio rascunho.txt"]);
         assert_eq!(busca("relatório", Some(Tipo::Pdf)), vec!["Relatório Anual.pdf"]);
         assert_eq!(busca("docs", Some(Tipo::Pasta)), vec!["Docs"]);
         assert!(busca("", None).is_empty(), "sem pedido, sem lista");
-        let fora = search(&Busca { query: "relatorio", tipos: &[], ocultos: false, dias: None, limit: 20 }, &root, &[root.join("Docs")], &[root.clone()]);
+        let fora = search(&Busca { query: "relatorio", tipos: &[], ocultos: false, dias: None, limit: 20 }, &root, &[root.join("Docs")], std::slice::from_ref(&root));
         assert!(fora.is_empty(), "pasta excluída (dados da Ayla) não aparece");
-        let opcoes = |tipos: &[Tipo], ocultos: bool| { let mut n: Vec<String> = search(&Busca { query: "relatorio", tipos, ocultos, dias: None, limit: 20 }, &root, &[], &[root.clone()]).into_iter().map(|a| a.name).collect(); n.sort(); n };
+        let opcoes = |tipos: &[Tipo], ocultos: bool| { let mut n: Vec<String> = search(&Busca { query: "relatorio", tipos, ocultos, dias: None, limit: 20 }, &root, &[], std::slice::from_ref(&root)).into_iter().map(|a| a.name).collect(); n.sort(); n };
         assert_eq!(opcoes(&[Tipo::Pdf], true), vec!["Relatório Anual.pdf", "relatorio.pdf"], "com ocultos, acha o da pasta oculta");
         assert_eq!(opcoes(&[Tipo::Pdf, Tipo::Documento], false), vec!["Relatório Anual.pdf", "relatorio rascunho.txt"], "vários tipos de uma vez");
         fs::remove_dir_all(&root).unwrap();

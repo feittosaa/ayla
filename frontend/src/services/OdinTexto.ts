@@ -20,11 +20,11 @@ export type ItemReverso = { titulo: string; url: string; miniatura?: string | nu
 export type ResumoReverso = {
   original?: { imagem: string; largura: number; altura: number; pagina?: string | null; titulo?: string | null; site: string } | null;
   o_que_e: string[];
-  nomes: { nome: string; tipo: 'perfil' | 'nome'; rede: string; url: string; sites: string[] }[];
+  nomes: { nome: string; tipo: 'perfil' | 'nome' | 'reconhecido'; rede: string; url: string; sites: string[] }[];
   pedidos: { titulo: string; url: string }[];
   paginas_lidas: number; ms: number;
 };
-export type Resultado = { site: string; nome: string; estado: 'ok' | 'vazio' | 'abrir' | 'bloqueado' | 'erro'; mensagem: string; abrir?: string | null; itens: ItemReverso[]; ms: number; etiquetas?: string[] };
+export type Resultado = { site: string; nome: string; estado: 'ok' | 'vazio' | 'abrir' | 'bloqueado' | 'erro'; mensagem: string; abrir?: string | null; itens: ItemReverso[]; ms: number; etiquetas?: string[]; verificar?: boolean };
 export type Reversa = { id: string; tipo: 'reversa'; titulo: string; criada: number; estado: string; nome: string; miniatura: string; resultados: Resultado[]; resumo?: ResumoReverso; medidas: Record<string, number> };
 export type Resumo = { id: string; tipo: 'pesquisa' | 'reversa' | 'musica'; titulo: string; criada: number; estado: string; pergunta?: string | null };
 /** Busca de música. */

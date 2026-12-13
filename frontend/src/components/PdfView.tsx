@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { EventBus, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import { native } from '../services/Desktop';
+import { readRange } from '../services/Download';
 import { pdfjs } from '../services/PdfJs';
 import { ColumnsIcon, CursorTextIcon, FitPageIcon, FitWidthIcon, HandIcon } from './Icons';
 
@@ -9,14 +11,22 @@ import { ColumnsIcon, CursorTextIcon, FitPageIcon, FitWidthIcon, HandIcon } from
 const CHUNK = 1024 * 1024;
 
 /** Lê `bytes=início-fim` (fim exclusivo) pelo endereço da Ayla. */
-async function part(src: string, begin: number, end: number, signal: AbortSignal) {
-  const response = await fetch(src, { headers: { Range: `bytes=${begin}-${end - 1}` }, signal });
-  if (!response.ok) throw new Error('indisponível');
-  return { total: Number(response.headers.get('Content-Range')?.split('/')[1] ?? 0), bytes: new Uint8Array(await response.arrayBuffer()) };
+async function part(src: string, begin: number, end: number, signal: AbortSignal, expectedTotal?: number) {
+  const { total, blob } = await readRange(src, begin, end, signal, expectedTotal);
+  return { total, bytes: new Uint8Array(await blob.arrayBuffer()) };
 }
 const SPREAD = 'ayla-pdf-dupla';
 const TOOL = 'ayla-pdf-ferramenta';
 const ASSETS = `${import.meta.env.BASE_URL}pdfjs/`;
+
+/** Link de fora dentro do PDF: abre no navegador, nunca na própria janela da Ayla (o pdf.js
+ * desenha um `<a href>` comum). Links internos (`#…`) seguem para a página. */
+function externalLink(event: MouseEvent) {
+  const link = (event.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+  if (!link || link.getAttribute('href')?.startsWith('#')) return;
+  event.preventDefault();
+  if (/^https?:/i.test(link.href)) void native('open_web', { url: link.href }).catch(() => {});
+}
 
 type Fit = 'page-width' | 'page-fit' | null;
 
@@ -55,7 +65,7 @@ export default function PdfView({ src, actions, onSystem }: { src: string; actio
         bus.on('scalechanging', (e: { scale: number; presetValue?: string }) => setScale(e.scale));
         const range = new pdf.PDFDataRangeTransport(first.total, first.bytes);
         range.requestDataRange = (begin: number, end: number) => {
-          part(src, begin, end, abort.signal).then(({ bytes }) => range.onDataRange(begin, bytes), () => { if (!abort.signal.aborted) setState({ src, error: true }); });
+          part(src, begin, end, abort.signal, first.total).then(({ bytes }) => range.onDataRange(begin, bytes), () => { if (!abort.signal.aborted) setState({ src, error: true }); });
         };
         const loadingTask = pdf.getDocument({ range, rangeChunkSize: CHUNK, disableAutoFetch: true, disableStream: true, cMapUrl: `${ASSETS}cmaps/`, cMapPacked: true, standardFontDataUrl: `${ASSETS}standard_fonts/`, wasmUrl: `${ASSETS}wasm/`, worker });
         task = loadingTask;
@@ -71,7 +81,8 @@ export default function PdfView({ src, actions, onSystem }: { src: string; actio
     // Tela mudou de tamanho (tela dupla, barra lateral, janela): reajusta se estiver "ajustado".
     const resize = new ResizeObserver(() => { const view = viewer.current; if (view && fitNow.current) view.currentScaleValue = fitNow.current; });
     resize.observe(container);
-    return () => { abort.abort(); resize.disconnect(); viewer.current?.setDocument(null as unknown as PDFDocumentProxy); viewer.current = null; void task?.destroy(); };
+    container.addEventListener('click', externalLink);
+    return () => { abort.abort(); resize.disconnect(); container.removeEventListener('click', externalLink); viewer.current?.setDocument(null as unknown as PDFDocumentProxy); viewer.current = null; void task?.destroy(); };
   }, [src]);
 
   // Ctrl + roda: zoom ancorado no mouse (o navegador não pode tratar a roda: ouvinte não passivo).

@@ -193,11 +193,14 @@ pub fn nome_da_pagina(pagina: &Pagina) -> Option<String> {
 /// Texto das páginas `primeira..=ultima` na ordem de leitura, sem as linhas de traços e com no
 /// máximo uma linha em branco seguida.
 pub fn texto(pdf: &Path, primeira: u32, ultima: u32) -> Result<String, String> {
+    // Pelo mesmo `run` das outras chamadas do poppler, com tempo limite.
+    let temp = Temp::new()?;
+    let saida = temp.0.join("texto.txt");
     let mut command = Command::new("pdftotext");
-    command.args(["-enc", "UTF-8", "-f", &primeira.to_string(), "-l", &ultima.to_string()]).arg(pdf).arg("-");
-    let saida = command.output().map_err(|_| "Não foi possível ler o PDF")?;
-    if !saida.status.success() { return Err("Não foi possível ler o PDF".into()); }
-    Ok(limpar_texto(&String::from_utf8_lossy(&saida.stdout)))
+    command.args(["-enc", "UTF-8", "-f", &primeira.to_string(), "-l", &ultima.to_string()]).arg(pdf).arg(&saida);
+    run(command)?;
+    let bytes = fs::read(&saida).map_err(|_| "Não foi possível ler o PDF")?;
+    Ok(limpar_texto(&String::from_utf8_lossy(&bytes)))
 }
 
 fn limpar_texto(bruto: &str) -> String {
@@ -378,25 +381,6 @@ pub fn png(pdf: &Path, pagina: u32, dpi: u32) -> Result<Vec<u8>, String> {
     fs::read(stem.with_extension("png")).map_err(|_| "Não foi possível desenhar a página".into())
 }
 
-
-/// Confere um mapa vindo da interface: nome, páginas, campos com chave única e caixas válidas.
-pub fn validar(mapa: &Mapa) -> Result<(), String> {
-    if mapa.nome.trim().is_empty() || mapa.nome.chars().count() > 80 { return Err("Dê um nome ao modelo de ficha (até 80 letras)".into()); }
-    if !(1..=20).contains(&mapa.paginas) { return Err("Uma ficha ocupa de 1 a 20 páginas".into()); }
-    if mapa.campos.is_empty() || mapa.campos.len() > 300 { return Err("O mapa precisa de 1 a 300 campos".into()); }
-    let mut ids = std::collections::BTreeSet::new();
-    for campo in &mapa.campos {
-        if campo.id.is_empty() || slug(&campo.id) != campo.id || !ids.insert(campo.id.as_str()) {
-            return Err(format!("Campo “{}”: a chave precisa ser única, sem acentos nem espaços", campo.rotulo));
-        }
-        let [x0, y0, x1, y1] = campo.caixa;
-        if campo.rotulo.trim().is_empty() || campo.pagina >= mapa.paginas || !(x0 < x1 && y0 < y1) || campo.caixa.iter().any(|v| !v.is_finite() || *v < 0.0 || *v > 20_000.0) {
-            return Err(format!("Campo “{}”: posição ou página inválida", campo.rotulo));
-        }
-        if let Tipo::Bolinhas { maximo } = campo.tipo { if !(1..=20).contains(&maximo) { return Err(format!("Campo “{}”: de 1 a 20 bolinhas", campo.rotulo)); } }
-    }
-    Ok(())
-}
 
 /// Valores vindos da interface ou da IA, conferidos contra o mapa: só campos que existem, do tipo
 /// certo, bolinhas entre 0 e o máximo, textos com tamanho razoável.
@@ -842,7 +826,7 @@ pub fn pede_mudanca(message: &str) -> bool {
 /// não um texto corrido — assim a Ayla tira e põe traços pelo título e desenha como a ficha.
 pub fn tipos_conhecidos(campos: &mut [Campo]) {
     for campo in campos.iter_mut() {
-        if campo.tipo == Tipo::Bloco && slug(&campo.rotulo).split('-').last() == Some("tracos") { campo.tipo = Tipo::Tracos; }
+        if campo.tipo == Tipo::Bloco && slug(&campo.rotulo).split('-').next_back() == Some("tracos") { campo.tipo = Tipo::Tracos; }
     }
 }
 
@@ -1025,14 +1009,14 @@ pub fn pede_detalhes(message: &str, ignorar: &[&str], mapa: &Mapa) -> bool {
 /// "ponto(s)" ou "zera"; os campos citados na frase ficam em 0.
 pub fn zerar_pontos(message: &str, mapa: &Mapa) -> Vec<String> {
     let mut ids = Vec::new();
-    for frase in message.split(|c| matches!(c, ',' | '.' | ';' | '!' | '?' | '\n')) {
+    for frase in message.split([',', '.', ';', '!', '?', '\n']) {
         let words: Vec<String> = slug(frase).split('-').filter(|w| !w.is_empty()).map(str::to_string).collect();
         let zera = words.iter().any(|w| matches!(w.as_str(), "zera" | "zere" | "zerar"));
         let tira = words.iter().any(|w| matches!(w.as_str(), "remove" | "remova" | "remover" | "tira" | "tire" | "tirar" | "retira" | "retire" | "apaga" | "apague")) && words.iter().any(|w| w == "ponto" || w == "pontos");
         if !zera && !tira { continue; }
         for c in mapa.campos.iter().filter(|c| matches!(c.tipo, Tipo::Numero | Tipo::Bolinhas { .. })) {
             let r = slug(&c.rotulo);
-            if !r.is_empty() && words.iter().any(|w| *w == r) && !ids.contains(&c.id) { ids.push(c.id.clone()); }
+            if !r.is_empty() && words.contains(&r) && !ids.contains(&c.id) { ids.push(c.id.clone()); }
         }
     }
     ids
@@ -1118,7 +1102,7 @@ pub fn nome_pedido(message: &str) -> Option<String> {
             if let Some(end) = rest.find(close) { if let Some(name) = clean(&rest[..end]) { return Some(name); } }
         }
     }
-    let lower = message.to_lowercase();
+    let lower = message.to_ascii_lowercase(); // ASCII: mesmas posições em bytes que o original (to_lowercase muda o tamanho de İ, K, Ω…).
     for marker in ["chamado ", "chamada ", "com o nome ", "com nome ", "de nome ", "nomeado ", "nomeada ", "ficha do ", "ficha da ", "ficha de ", "ficha pro ", "ficha pra ", "ficha para o ", "ficha para a "] {
         for (at, _) in lower.match_indices(marker) {
             if let Some(name) = message.get(at + marker.len()..).and_then(clean) { return Some(name); }
@@ -1327,7 +1311,8 @@ fn to_unicode(cmap: &str) -> BTreeMap<char, u16> {
         let parts: Vec<&str> = line.split_whitespace().collect();
         match (modo, parts.as_slice()) {
             ("char", [g, u]) => if let (Some(g), Some(c)) = (hex(g), letra(u)) { put(c, g) },
-            ("range", [a, b, u]) if !u.starts_with('[') => if let (Some(a), Some(b), Some(start)) = (hex(a), hex(b), hex(u)) {
+            // Códigos de 16 bits: uma faixa maior (até 2^32 passos) só travaria a leitura.
+            ("range", [a, b, u]) if !u.starts_with('[') => if let (Some(a), Some(b), Some(start)) = (hex(a), hex(b).map(|b| b.min(0xFFFF)), hex(u)) {
                 for (k, g) in (a..=b).enumerate() { if let Some(c) = char::from_u32(start + k as u32) { put(c, g) } }
             },
             ("range", [a, _b, rest @ ..]) => if let Some(a) = hex(a) {
@@ -1697,7 +1682,11 @@ fn dict_of(doc: &lopdf::Document, object: Option<&lopdf::Object>) -> lopdf::Dict
 /// Tira o texto antigo de um conteúdo e dos objetos de desenho que ele usa (o Canva põe a página
 /// inteira dentro deles). Objetos mudados viram cópias novas (podem ser usados em outras páginas).
 /// Devolve o conteúdo novo e os recursos novos, ou `None` se nada mudou.
-fn limpar(doc: &mut lopdf::Document, conteudo: &[u8], resources: &lopdf::Dictionary, ctm: Matriz, caixas: &[[f64; 4]], mbox: [f64; 4], depth: u32) -> Option<(Vec<u8>, lopdf::Dictionary)> {
+/// Formulários (Form XObjects) limpos por página, somando todos os níveis: um formulário que
+/// desenha outro várias vezes, em 8 níveis, seria exponencial.
+const MAX_FORMULARIOS: u32 = 2000;
+
+fn limpar(doc: &mut lopdf::Document, conteudo: &[u8], resources: &lopdf::Dictionary, ctm: Matriz, caixas: &[[f64; 4]], mbox: [f64; 4], depth: u32, orcamento: &mut u32) -> Option<(Vec<u8>, lopdf::Dictionary)> {
     use lopdf::{Object, Stream};
     let (content, removed, draws) = sem_texto(conteudo, caixas, mbox, ctm)?;
     let mut xobjects = dict_of(doc, resources.get(b"XObject").ok());
@@ -1711,7 +1700,9 @@ fn limpar(doc: &mut lopdf::Document, conteudo: &[u8], resources: &lopdf::Diction
                 .map(|a| numeros(a)).filter(|n| n.len() == 6).map(|n| [n[0], n[1], n[2], n[3], n[4], n[5]]).unwrap_or(IDENTIDADE);
             let inner = stream.decompressed_content().unwrap_or_else(|_| stream.content.clone());
             let form_resources = dict_of(doc, stream.dict.get(b"Resources").ok());
-            let Some((new_content, new_resources)) = limpar(doc, &inner, &form_resources, mult(matrix, at), caixas, mbox, depth + 1) else { continue };
+            if *orcamento == 0 { break; }
+            *orcamento -= 1;
+            let Some((new_content, new_resources)) = limpar(doc, &inner, &form_resources, mult(matrix, at), caixas, mbox, depth + 1, orcamento) else { continue };
             let mut dict = stream.dict.clone();
             dict.remove(b"Filter");
             dict.remove(b"DecodeParms");
@@ -1764,7 +1755,7 @@ pub fn aplicar(original: &Path, destino: &Path, fichas: &[Ficha]) -> Result<(), 
         let caixas: Vec<[f64; 4]> = campos.iter().filter(|(c, _)| !matches!(c.tipo, Tipo::Bolinhas { .. })).map(|(c, _)| c.caixa).collect();
         let current = doc.get_page_content(page).map_err(lopdf_error)?;
         let page_resources = recursos(&doc, page)?;
-        let (content, resources) = limpar(&mut doc, &current, &page_resources, IDENTIDADE, &caixas, mbox, 0).unwrap_or((current, page_resources));
+        let (content, resources) = limpar(&mut doc, &current, &page_resources, IDENTIDADE, &caixas, mbox, 0, &mut MAX_FORMULARIOS.clone()).unwrap_or((current, page_resources));
         doc.get_object_mut(page).and_then(Object::as_dict_mut).map_err(lopdf_error)?.set("Resources", Object::Dictionary(resources));
         let mut body = b"q\n".to_vec();
         body.extend(content);
@@ -2099,6 +2090,10 @@ pub(crate) mod tests {
         let cmap = "/CIDInit /ProcSet findresource begin\n2 beginbfchar\n<0003> <0020>\n<0010> <00C7>\nendbfchar\n2 beginbfrange\n<0024> <0026> <0041>\n<0030> <0031> [<0035> <0036>]\nendbfrange\nend";
         let glifos = to_unicode(cmap);
         assert_eq!((glifos[&' '], glifos[&'Ç'], glifos[&'A'], glifos[&'C'], glifos[&'5'], glifos[&'6']), (3, 0x10, 0x24, 0x26, 0x30, 0x31));
+        // Faixa com fim de 32 bits: antes eram até 2^32 voltas; agora para no último código de 16 bits.
+        let t = std::time::Instant::now();
+        let enorme = to_unicode("1 beginbfrange\n<0000> <FFFFFFFF> <0041>\nendbfrange");
+        assert!(t.elapsed() < std::time::Duration::from_secs(5) && enorme[&'A'] == 0);
         let fonte = Fonte { glifos, larguras: BTreeMap::from([(0x24, 600.0)]), padrao: 500.0 };
         assert_eq!(fonte.largura("A C"), Some(1600.0));
         assert_eq!(fonte.largura("AZ"), None, "letra fora da fonte: a linha vai em Helvetica");

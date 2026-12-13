@@ -34,6 +34,125 @@
   --ayla-on-accent: #1d1206;
   --ayla-error: #ffb4a2;
 
+  /* Ações, avisos e mensagens */
+  --ayla-avatar-ink: #111214;
+  --ayla-danger: #e5484d;
+  --ayla-danger-surface: #5c2620;
+  --ayla-danger-border: #7a3229;
+  --ayla-on-danger: #ffd9d2;
+  --ayla-danger-hover: #6e2d25;
+  --ayla-danger-border-hover: #8f3b30;
+  --ayla-trash-hover: #ff9b8c;
+  --ayla-import-warning: #e0a030;
+  --ayla-move-warning: #d9a441;
+  --ayla-tooltip-text: #f2f2f3;
+  --ayla-drop-backdrop: #111214e6;
+  --ayla-change-added: #6cc28a;
+  --ayla-change-modified: #e0b25c;
+  --ayla-change-deleted: #e07a6c;
+  --ayla-change-renamed: #79a8e0;
+  --ayla-change-conflict: #ff5c5c;
+  --ayla-terminal-addition: #7ee2a8;
+
+  /* Mídia, prévias de documento e ferramentas de edição */
+  --ayla-black: #000;
+  --ayla-white: #fff;
+  --ayla-media-bg: #0b0b0d;
+  --ayla-media-text: #eee;
+  --ayla-media-text-soft: #ddd;
+  --ayla-media-label: #bbb;
+  --ayla-media-muted: #aaa;
+  --ayla-media-hint: #999;
+  --ayla-media-disabled: #888;
+  --ayla-media-page-bg: #1c1c20;
+  --ayla-pdf-thumb: #f4f4f2;
+  --ayla-design-icon-bg: #f4f4f6;
+  --ayla-transparency-tile: #e6e6ea;
+  --ayla-design-spinner-ink: #3a3a48;
+  --ayla-preview-ink: #555;
+  --ayla-field-outline: #3b82f6;
+  --ayla-field-fill: rgb(59 130 246 / .12);
+  --ayla-field-selected-fill: rgb(255 145 40 / .18);
+  --ayla-spectrum-red: #f66;
+  --ayla-spectrum-yellow: #fd5;
+  --ayla-spectrum-green: #6e8;
+  --ayla-spectrum-cyan: #5cf;
+  --ayla-spectrum-violet: #a7f;
+  --ayla-spectrum-pink: #f6a;
+
+  /* Sombras e superfícies translúcidas */
+  --ayla-shade-13: #0002;
+  --ayla-shade-20: #0003;
+  --ayla-shade-27: #0004;
+  --ayla-shade-33: #0005;
+  --ayla-shade-40: #0006;
+  --ayla-shade-47: #0007;
+  --ayla-shade-53: #0008;
+  --ayla-shade-60: #0009;
+  --ayla-shade-67: #000a;
+  --ayla-shade-73: #000b;
+  --ayla-shade-80: #000c;
+  --ayla-shade-87: #000d;
+  --ayla-shade-93: #000e;
+  --ayla-shade-25: rgb(0 0 0 / .25);
+  --ayla-shade-28: rgb(0 0 0 / .28);
+  --ayla-shade-30: rgb(0 0 0 / .3);
+  --ayla-shade-35: rgb(0 0 0 / .35);
+  --ayla-shade-45: rgb(0 0 0 / .45);
+  --ayla-shade-50: rgb(0 0 0 / .5);
+  --ayla-shade-55: rgb(0 0 0 / .55);
+  --ayla-shade-62: rgb(0 0 0 / .62);
+  --ayla-shade-70: rgb(0 0 0 / .7);
+  --ayla-shade-82: rgb(0 0 0 / 82%);
+
+  /* Controles translúcidos sobre mídia */
+  --ayla-tint-3: #ffffff08;
+  --ayla-tint-5: #ffffff0d;
+  --ayla-tint-6: #ffffff10;
+  --ayla-tint-8: #ffffff14;
+  --ayla-tint-10: #ffffff1a;
+  --ayla-tint-12: #ffffff1f;
+  --ayla-tint-13: #ffffff22;
+  --ayla-tint-14: #ffffff24;
+  --ayla-tint-16: #ffffff2a;
+  --ayla-tint-22: #ffffff38;
+  --ayla-tint-38: #ffffff60;
+  --ayla-tint-50: #ffffff80;
+  --ayla-tint-28: rgb(255 255 255 / 0.28);
+
+  /* Espaçamentos entre controles e seções; os números correspondem à medida em px. */
+  --space-1: 1px;
+  --space-2: 2px;
+  --space-3: 3px;
+  --space-4: 4px;
+  --space-5: 5px;
+  --space-6: 6px;
+  --space-7: 7px;
+  --space-8: 8px;
+  --space-9: 9px;
+  --space-10: 10px;
+  --space-11: 11px;
+  --space-12: 12px;
+  --space-14: 14px;
+  --space-16: 16px;
+  --space-18: 18px;
+  --space-20: 20px;
+  --space-22: 22px;
+  --space-24: 24px;
+  --space-26: 26px;
+  --space-28: 28px;
+  --space-30: 30px;
+  --space-32: 32px;
+  --space-36: 36px;
+  --space-38: 38px;
+  --space-40: 40px;
+  --space-46: 46px;
+  --space-48: 48px;
+  --space-56: 56px;
+  --space-60: 60px;
+  --space-64: 64px;
+  --space-80: 80px;
+
   /* Escala das quinas (Aparência): 0 = retas, 1 = padrão, 1,5 = arredondadas */
   --ayla-round: 1;
 

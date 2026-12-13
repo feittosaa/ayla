@@ -572,7 +572,7 @@ pub(super) async fn resolver(state: &Core, pedido: hand::Pedido, contexto: &Cont
                 let media = state.store.lock().map_err(|_| "Dados ocupados")?.media_files().map_err(|_| "Falha ao ler a Iris")?;
                 let mut pares: Vec<(i64, String, String)> = media.into_iter().map(|(f, ..)| f).filter(|f| f.kind == Kind::Video && contexto.iris_nomes.contains(&f.name) && f.path == format!("files/{}/{}", f.id, f.name))
                     .map(|f| (f.created_at, f.id, f.name)).collect();
-                pares.sort_by(|a, b| b.0.cmp(&a.0));
+                pares.sort_by_key(|x| std::cmp::Reverse(x.0));
                 pares.dedup_by(|a, b| a.2 == b.2);
                 hand::plan_from_iris(&pares.into_iter().map(|(_, id, nome)| (id, nome)).collect::<Vec<_>>(), &pasta)
             } else {
@@ -997,6 +997,31 @@ async fn ciclo(state: &Core, id: &str, events: &Channel<Value>, token: &Cancella
     let dir = input_dir(state);
     fs::create_dir_all(&dir).map_err(|_| "Não foi possível preparar o Hand")?;
     let tela = dir.join("tela.jpg");
+    // Primeiro os passos que não precisam olhar a tela (abrir, digitar), em ordem, só no começo.
+    let (plano_inicial, ja_feitos) = with_tarefa(id, |t| (t.plano.clone(), t.passos))?;
+    if ja_feitos == 0 {
+        let mut todos = true;
+        for passo in &plano_inicial {
+            let Some(acoes) = hand_agent::passo_direto(passo) else { todos = false; break };
+            for acao in acoes {
+                if token.is_cancelled() { return Ok(json!({"estado":"parada","mensagem":"Parei."})); }
+                let texto = hand_agent::descrever(&acao);
+                let abrir = acao.acao == Ato::AbrirPrograma;
+                let feito = { let (dir, acao) = (dir.clone(), acao.clone()); tauri::async_runtime::spawn_blocking(move || {
+                    let monitor = hand_agent::monitor_em_foco()?;
+                    agir(&dir, &monitor, &acao)
+                }).await.map_err(|_| "O Hand parou")? };
+                let linha = match &feito { Ok(()) => texto.clone(), Err(e) => format!("{texto} (falhou: {e})") };
+                with_tarefa(id, |t| { t.feitos.push(linha.clone()); t.passos += 1; })?;
+                let _ = events.send(json!({"type":"passo","texto": linha}));
+                if feito.is_err() { todos = false; break; }
+                // O programa recém-aberto precisa de um instante para receber o teclado.
+                tokio::time::sleep(std::time::Duration::from_millis(if abrir { 1500 } else { 300 })).await;
+            }
+            if !todos { break; }
+        }
+        if todos && !plano_inicial.is_empty() { return Ok(json!({"estado":"concluida","mensagem":"Pronto."})); }
+    }
     loop {
         if token.is_cancelled() { return Ok(json!({"estado":"parada","mensagem":"Parei."})); }
         let (objetivo, plano, feitos, passos) = with_tarefa(id, |t| (t.objetivo.clone(), t.plano.clone(), t.feitos.clone(), t.passos))?;
@@ -1016,6 +1041,9 @@ async fn ciclo(state: &Core, id: &str, events: &Channel<Value>, token: &Cancella
         if token.is_cancelled() { return Ok(json!({"estado":"parada","mensagem":"Parei."})); }
         let acao = hand_agent::ler_acao(&raw).ok_or("O modelo não respondeu com uma ação válida")?;
         let texto = hand_agent::descrever(&acao);
+        if acao.acao != Ato::Concluido && hand_agent::repetindo(&feitos, &texto) {
+            return Ok(json!({"estado":"limite","mensagem":format!("A tela não respondeu como eu esperava: ia repetir “{texto}” pela terceira vez, então parei.")}));
+        }
         if acao.acao == Ato::Concluido {
             return Ok(json!({"estado":"concluida","mensagem": if acao.motivo.trim().is_empty() { "Pronto.".to_string() } else { acao.motivo.trim().to_string() }}));
         }
@@ -1179,7 +1207,7 @@ pub async fn hand_abas_pelo_zen(state: tauri::State<'_, Core>, id: String, abas:
                 Ok((_, texto)) => {
                     mensagem_mover = texto;
                     for (url, arquivo) in &baixados {
-                        let para = plano.iter().find_map(|p| match p { Passo::Mover { de, para } if PathBuf::from(de) == *arquivo => Some(PathBuf::from(para)), _ => None });
+                        let para = plano.iter().find_map(|p| match p { Passo::Mover { de, para } if std::path::Path::new(de) == arquivo.as_path() => Some(PathBuf::from(para)), _ => None });
                         let final_ = para.filter(|p| p.exists()).unwrap_or_else(|| arquivo.clone());
                         resultados.push(json!({"url": url, "ok": true, "nome": final_.file_name().map(|n| n.to_string_lossy().into_owned()), "bytes": fs::metadata(&final_).map(|m| m.len()).unwrap_or(0)}));
                     }
@@ -1285,22 +1313,20 @@ const NAVEGADOR: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/2010010
 fn cliente_abas() -> Result<reqwest::Client, String> {
     reqwest::Client::builder().user_agent(NAVEGADOR).connect_timeout(std::time::Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::custom(|a| if a.previous().len() < 5 && hand_abas::endereco_publico(a.url().as_str()) { a.follow() } else { a.stop() }))
+        .dns_resolver(hand_abas::SoPublico)
         .build().map_err(|_| "Não consegui preparar o download".to_string())
 }
 
 /// Página da aba: o texto (até 5 MB), para achar o vídeo.
 async fn pagina_da_aba(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    let mut resposta = client.get(url).timeout(std::time::Duration::from_secs(25)).send().await.map_err(|_| "A página não respondeu")?;
+    let resposta = client.get(url).timeout(std::time::Duration::from_secs(25)).send().await.map_err(|_| "A página não respondeu")?;
     if !resposta.status().is_success() {
         let codigo = resposta.status().as_u16();
-        let corpo = resposta.text().await.unwrap_or_default();
+        let bytes = crate::core::http_body::prefix(resposta, 5 << 20).await.unwrap_or_default();
+        let corpo = String::from_utf8_lossy(&bytes);
         return Err(if hand_abas::teste_de_navegador(codigo, &corpo) { BLOQUEIO.to_string() } else { format!("A página respondeu {codigo}") });
     }
-    let mut bytes: Vec<u8> = Vec::new();
-    while let Some(parte) = resposta.chunk().await.map_err(|_| "A página parou de responder")? {
-        bytes.extend_from_slice(&parte);
-        if bytes.len() > 5 * 1024 * 1024 { break; }
-    }
+    let bytes = crate::core::http_body::prefix(resposta, 5 << 20).await.map_err(|_| "A página parou de responder")?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -1426,7 +1452,7 @@ mod abas_testes {
         std::fs::create_dir_all(root.join("hand").join("abas")).unwrap();
         std::fs::write(root.join("hand").join("abas").join("abc123.json"), json!({"pasta": pasta, "nomes": ["a.mp4", "sumiu.mp4"]}).to_string()).unwrap();
         let cartao = json!({"hand": {"tipo": "abas", "id": "abc123", "site": "x", "abas": []}});
-        let contexto = Contexto::de(&[cartao.clone()]).com_abas(&core);
+        let contexto = Contexto::de(std::slice::from_ref(&cartao)).com_abas(&core);
         assert_eq!(contexto.arquivos, [pasta.join("a.mp4")], "só o que ainda existe");
         assert!(segue_hand_texto(&contexto, "move esses wallpapers pra pasta Wallpapers/animated"));
         // Na Iris: guarda os nomes, não caminhos.

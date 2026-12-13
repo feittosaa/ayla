@@ -1,97 +1,15 @@
+// Funções de serviço recebem o núcleo, as preferências, o canal e o cancelamento juntos, e alguns
+// resultados são tuplas aninhadas de banco: o estilo do projeto aceita os dois (clippy, 12/12/2026).
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[macro_use]
+mod commands;
 mod core;
 mod desktop;
 mod seletor;
 use core::services::Core;
-use std::fs::File;
-use std::io::{self, Read};
-use std::net::TcpListener;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::io;
 use std::sync::Mutex;
 use tauri::Manager;
-
-#[derive(Default)]
-struct ManagedBackend(Mutex<Option<BackendState>>);
-
-struct BackendState {
-    child: Mutex<Option<Child>>,
-    url: String,
-    token: String,
-}
-
-impl BackendState {
-    fn start() -> io::Result<Self> {
-        // P0: desenvolvimento Linux. Distribuição será definida na próxima etapa.
-        if !cfg!(target_os = "linux") || !cfg!(debug_assertions) {
-            return Err(io::Error::other(
-                "Este P0 suporta desenvolvimento Linux; instaladores serão preparados depois.",
-            ));
-        }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| io::Error::other("Diretório do projeto não encontrado"))?;
-        let backend = root.join("backend");
-        let python = std::env::var_os("AYLA_PYTHON")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| root.join(".venv/bin/python"));
-        // Aleatoriedade do sistema operacional, sem dependência adicional.
-        let mut random = [0u8; 32];
-        File::open("/dev/urandom")?.read_exact(&mut random)?;
-        let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-        let child = Command::new(python)
-            .arg(backend.join("run.py"))
-            .current_dir(&backend)
-            .env("AYLA_TOKEN", &token)
-            .env("AYLA_PORT", port.to_string())
-            .stdin(Stdio::null())
-            .spawn()?;
-        Ok(Self {
-            child: Mutex::new(Some(child)),
-            url: format!("http://127.0.0.1:{port}"),
-            token,
-        })
-    }
-
-    fn stop(&self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-}
-
-impl Drop for BackendState {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-#[tauri::command]
-fn backend_connection(
-    state: tauri::State<'_, ManagedBackend>,
-) -> Result<serde_json::Value, String> {
-    let mut backend = state.0.lock().map_err(|_| "Falha ao acessar a Ayla")?;
-    if backend.is_none() {
-        *backend = Some(
-            BackendState::start().map_err(|_| "Não foi possível iniciar o serviço de conversa")?,
-        );
-    }
-    let state = backend.as_ref().unwrap();
-    let mut guard = state.child.lock().map_err(|_| "Falha ao acessar a Ayla")?;
-    let child = guard.as_mut().ok_or("Ayla encerrada")?;
-    if child
-        .try_wait()
-        .map_err(|_| "Falha ao consultar a Ayla")?
-        .is_some()
-    {
-        return Err("O serviço da Ayla não iniciou".into());
-    }
-    Ok(serde_json::json!({ "url": state.url, "token": state.token }))
-}
 
 /// O WebKitGTK nega mídia por padrão. Libera só áudio (microfone), pedido pela
 /// própria interface da Ayla após clique; câmera e outras permissões seguem negadas.
@@ -142,9 +60,38 @@ pub fn remember_windows(app: &tauri::AppHandle) {
     }
 }
 
+/// Navegação dentro das janelas só no próprio app e nos protocolos da Ayla. Um link de fora (num
+/// PDF, numa nota, numa página do Odin) abriria o site na própria janela, com acesso à ponte do
+/// núcleo; ele vai para o navegador.
+fn navigation_allowed(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" | "blob" | "data" | "about" | "athena-file" | "iris-file" | "biblioteca-file" => true,
+        scheme if scheme == core::organs::SCHEME => true,
+        "http" | "https" => url.host_str() == Some("tauri.localhost")
+            || (cfg!(debug_assertions) && matches!(url.host_str(), Some("localhost" | "127.0.0.1")) && url.port() == Some(5173)),
+        _ => false,
+    }
+}
+
+fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navegacao")
+        .on_navigation(|webview, url| {
+            if navigation_allowed(url) { return true; }
+            // Janela oculta do leitor do Odin: lê páginas de resultado de fora (sem acesso ao núcleo).
+            if core::leitor::e_do_leitor(webview.label()) { return url.scheme() != core::leitor::ESQUEMA; }
+            if matches!(url.scheme(), "http" | "https") { let _ = core::cloud::open_url(url.as_str()); }
+            false
+        })
+        .build()
+}
+
 pub fn run() {
     if let Some(code) = install_organ_cli() {
         std::process::exit(code);
+    }
+    // Ponte do servidor MCP (decisão do usuário, 12/12/2026): o cliente fala pela entrada e saída padrão.
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        std::process::exit(core::mcp::ponte(&desktop::data_root()));
     }
     let initial = desktop::Launch::from_args();
     let (instance, requests) = match desktop::register(initial, desktop::OpenRequest::from_args()) {
@@ -153,6 +100,7 @@ pub fn run() {
         Err(error) => { eprintln!("Falha ao registrar a Ayla na sessão: {error}"); return; }
     };
     let exit_code = tauri::Builder::default()
+        .plugin(navigation_guard())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         // Camada de compatibilidade da Moneta: a página dela aparece dentro da Ayla e cada pedido
@@ -297,8 +245,10 @@ pub fn run() {
             });
             app.manage(core::organs::Organ::moneta(&directory));
             app.manage(core);
+            // Servidor MCP (só depois de o núcleo estar registrado).
+            tauri::async_runtime::spawn(core::services::mcp::servir(app.handle().clone()));
+            core::services::mcp_uso::atualizar_dica(&directory);
             app.manage(core::pad::Pad::default());
-            app.manage(ManagedBackend::default());
             app.manage(Mutex::new(desktop::View::default()));
             desktop::launch(app.handle(), initial).map_err(io::Error::other)?;
             // No login (segundo plano) nenhuma janela aparece, nem a Athena anotada no fim da sessão.
@@ -319,272 +269,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            desktop::desktop_view,
-            desktop::quick_ready,
-            desktop::desktop_action,
-            desktop::open_requests,
-            core::services::athena_open_external,
-            core::services::bases_list,
-            core::services::bases_install,
-            core::services::bases_remove,
-            core::services::bases_validate,
-            core::services::bases_approve,
-            core::services::bases_discard,
-            core::services::image_keys_status,
-            core::services::image_key_set,
-            core::services::image_save,
-            core::services::iris_open_external,
-            core::services::iris_external_list,
-            backend_connection,
-            core::services::desktop_snapshot,
-            core::services::save_preferences,
-            core::services::cloud_key,
-            core::services::import_model,
-            core::services::remove_model,
-            core::services::install_runtime,
-            core::services::install_catalog_model,
-            core::services::setup_start,
-            core::services::transcribe_preview,
-            core::services::rename_conversation,
-            core::services::conversation_unread,
-            core::services::delete_conversation,
-            core::services::projects,
-            core::services::pick_files,
-            core::services::cloud_providers,
-            core::services::cloud_connect,
-            core::services::cloud_login,
-            core::services::cloud_disconnect,
-            core::services::cloud_models,
-            core::services::open_link,
-            core::services::open_web,
-            core::services::generate_image,
-            core::services::file_data,
-            core::services::export_file,
-            core::services::add_file,
-            core::services::add_file_data,
-            core::services::capture_screen,
-            core::services::remove_file,
-            core::services::project_sources::project_links,
-            core::services::project_sources::project_source_options,
-            core::services::project_sources::project_link,
-            core::services::project_sources::project_unlink,
-            core::services::project_sources::project_import_database,
-            core::services::project_files,
-            core::services::create_project,
-            core::services::update_project,
-            core::services::set_project_look,
-            core::services::delete_project,
-            core::services::memory_list,
-            core::services::memory_save,
-            core::services::memory_delete,
-            core::services::conversation_memories,
-            core::services::cancel_job,
-            core::services::unload_models,
-            core::services::conversations,
-            core::services::create_conversation,
-            core::services::conversation_messages,
-            core::services::conversation_select,
-            core::services::conversation_consent,
-            core::services::chat,
-            core::services::cloud_references,
-            core::services::reminders_list,
-            core::notify::notify_test,
-            core::services::athena_pick_folder,
-            core::services::athena_tree,
-            core::services::athena_add_vault,
-            core::services::athena_remove_vault,
-            core::services::athena_mkdir,
-            core::services::athena_backlinks,
-            core::services::athena_rename,
-            core::services::athena_rename_folder,
-            core::services::athena_overview,
-            core::services::athena_attachment,
-            core::services::athena_read,
-            core::services::athena_write,
-            core::services::athena_paste_image,
-            core::services::athena_set_banner,
-            core::services::athena_import,
-            core::services::athena_import_pick,
-            core::services::library_list,
-            core::services::library_add_folder,
-            core::services::library_remove_folder,
-            core::services::library_import,
-            core::services::library_import_pick,
-            core::services::library_progress,
-            core::services::library_mode,
-            core::services::library_mark,
-            core::services::library_trash,
-            core::services::library_mkdir,
-            core::services::library_move,
-            core::services::athena_protect,
-            core::services::athena_unlock,
-            core::services::athena_lock,
-            core::services::athena_unprotect,
-            core::services::athena_change_password,
-            core::services::athena_recover,
-            core::services::athena_recovery_status,
-            core::services::athena_recovery_create,
-            core::services::athena_recovery_activate,
-            core::services::athena_create,
-            core::services::athena_daily,
-            core::services::athena_trash,
-            core::services::athena_search,
-            core::services::athena_open_folder,
-            core::services::athena_reveal,
-            desktop::iris_default, desktop::iris_default_set,
-            core::services::athena_trash_folder,
-            core::services::media_open,
-            core::services::media_path,
-            core::services::extensoes::extras_call,
-            core::services::musica::odin_musica,
-            core::services::musica::odin_escolher_audio,
-            core::services::odin::odin_lista,
-            core::services::odin::odin_abrir,
-            core::services::odin::odin_apagar,
-            core::services::odin::odin_pesquisar,
-            core::services::odin::odin_escolher_imagem,
-            core::services::odin::odin_imagem_recebida,
-            core::services::odin::odin_reversa_conferir,
-            core::services::odin::odin_reversa,
-            core::services::extensoes::open_private,
-            desktop::appearance_icon,
-            core::services::save_appearance,
-            core::services::athena_move_file,
-            core::services::athena_rename_file,
-            core::services::athena_trash_file,
-            core::services::athena_move_root,
-            core::services::iris_library,
-            core::services::iris_rename_folder,
-            core::services::iris_trash_image,
-            core::services::iris_rename,
-            core::services::iris_change_folder,
-            core::services::iris_move_folder,
-            core::services::athena_open_obsidian,
-            core::services::athena_git_status,
-            core::services::athena_git_diff,
-            core::services::athena_git_sync,
-            core::services::reminder_delete,
-            core::services::reminder_snooze,
-            core::services::backup_data,
-            core::services::semantic_memory,
-            core::services::voice_task,
-            core::services::import_legacy,
-            core::organs::organ_status,
-            core::organs::organ_install,
-            core::organs::organ_start,
-            core::organs::organ_theme,
-            core::organs::organ_remove,
-            core::organs::organ_open_separate,
-            core::organs::organ_local_words,
-            core::research::suggests_web_search,
-            core::research::automatic_check,
-            core::research::cloud_notes_check,
-            core::services::set_response_source,
-            core::services::source_remove,
-            core::services::iris_upscale,
-            core::services::iris_upscaler,
-            core::services::iris_upscale_batch,
-            core::services::iris_trash_batch,
-            core::services::iris_move_batch,
-            core::services::iris_destinations,
-            core::services::ficha_status,
-            core::services::ficha_pagina,
-            core::services::ficha_modelo,
-            core::services::ficha_modelo_salvar,
-            core::services::ficha_abrir,
-            core::services::ficha_previa,
-            core::services::ficha_aplicar,
-            core::services::ficha_cancelar,
-            core::services::hand::hand_estado,
-            core::services::hand::hand_pastas,
-            core::services::hand::hand_capturar,
-            core::services::hand::hand_buscar,
-            core::services::hand::hand_planejar,
-            core::services::hand::hand_aplicar,
-            core::services::hand::hand_abas_baixar,
-            core::services::hand::hand_abas_pelo_zen,
-            core::services::hand::hand_historico,
-            core::services::hand::hand_desfazer,
-            core::services::hand::hand_programas,
-            core::services::hand::hand_abrir_programa,
-            core::services::hand::hand_abrir,
-            core::services::hand::hand_comando,
-            core::services::hand::hand_janelas,
-            core::services::hand::hand_focar,
-            core::services::hand::hand_fechar,
-            core::services::hand::hand_digitar,
-            core::services::hand::hand_teclas,
-            core::services::hand::hand_clicar,
-            core::services::hand::hand_rolar,
-            core::services::hand::hand_cursor,
-            core::services::hand::hand_tarefa_planejar,
-            core::services::hand::hand_tarefa_executar,
-            core::services::hand::hand_tarefa_responder,
-            core::services::hand::hand_tarefa_parar,
-            core::services::hand::hand_papel_de_parede,
-            core::services::hand::hand_miniatura,
-            core::services::hand_sistema::hand_programas_grade,
-            core::services::hand_sistema::hand_programas_avaliar,
-            core::services::hand_sistema::hand_icone,
-            core::services::hand_sistema::hand_programa_previa,
-            core::services::hand_sistema::hand_programa_desinstalar,
-            core::services::hand_sistema::hand_atalhos,
-            core::services::hand_sistema::hand_atalho_mudar,
-            core::services::hand_sistema::hand_macros,
-            core::services::hand_sistema::hand_macro_salvar,
-            core::services::hand_sistema::hand_macro_apagar,
-            core::services::hand_sistema::hand_macro_rodar,
-            core::services::hand_sistema::hand_gravar_comecar,
-            core::services::hand_sistema::hand_gravar_parar,
-            core::services::hand_sistema::hand_dotfiles_estado,
-            core::services::hand_sistema::hand_dotfiles_conteudo,
-            core::services::hand_sistema::hand_dotfiles_explicar,
-            core::services::hand_sistema::hand_dotfiles_sincronizar,
-            core::services::hand_sistema::hand_grub_estado,
-            core::services::hand_sistema::hand_grub_repo,
-            core::services::hand_sistema::hand_grub_sincronizar,
-            core::services::hand_sistema::hand_grub_preview,
-            core::services::hand_sistema::hand_grub_aplicar,
-            core::services::rotinas::rotinas_lista,
-            core::services::design_doc::design_documento,
-            core::services::feriados::feriados_estado,
-            core::services::feriados::feriados_buscar,
-            core::services::design_doc::design_documento_base,
-            core::services::design_doc::design_documento_atual,
-            core::services::design_doc::design_documento_gravar,
-            core::services::design_doc::design_documento_exportar,
-            core::services::rotinas::rotina_salvar,
-            core::services::rotinas::rotina_ativar,
-            core::services::rotinas::rotina_apagar,
-            core::services::rotinas::rotina_testar,
-            core::services::backups_abrir,
-            core::services::iris_editor,
-            core::services::conversation_discard_empty,
-            core::services::iris_edit_image,
-            core::services::iris_edit_video,
-            core::services::design_list,
-            core::services::design_read,
-            core::services::design_save,
-            core::services::design_delete,
-            core::services::design_export,
-            core::services::design_fonts,
-            core::services::design_font,
-            core::services::design_icons,
-            core::services::design_image, core::services::design_image_sources, core::services::design_image_search, core::services::design_image_fetch,
-            core::services::calendar_range,
-            core::services::calendar_save,
-            core::pad::pad_open_dialog,
-            core::pad::pad_save_dialog,
-            core::pad::pad_read,
-            core::pad::pad_write,
-            core::pad::pad_modified,
-            core::pad::pad_requests,
-            core::pad::pad_session_load,
-            core::pad::pad_session_save,
-            core::services::source_restore,
-            core::version::app_version
-        ])
+        .invoke_handler(ayla_commands!(tauri::generate_handler))
         .build(tauri::generate_context!())
         .expect("Não foi possível iniciar a Ayla")
         .run_return(|app, event| {
@@ -616,13 +301,6 @@ pub fn run() {
                     // No reinício, espera a Moneta gravar e sair antes de a nova Ayla subi-la de novo.
                     organ.stop(desktop::restart_requested());
                 }
-                if let Some(state) = app.try_state::<ManagedBackend>() {
-                    if let Ok(mut backend) = state.0.lock() {
-                        if let Some(backend) = backend.take() {
-                            backend.stop();
-                        }
-                    }
-                }
             }
         });
     drop(instance);
@@ -630,74 +308,53 @@ pub fn run() {
     std::process::exit(exit_code);
 }
 
-// O backend Python legado só sobe em build de desenvolvimento (ver `BackendState::start`): em
-// `--release` ele recusa de propósito, então estes testes só valem sem otimização.
-#[cfg(all(test, debug_assertions))]
-mod tests {
-    use super::*;
-    use std::io::Write;
-    use std::net::TcpStream;
-    use std::time::{Duration, Instant};
-
-    fn health(state: &BackendState, authenticated: bool) -> io::Result<String> {
-        let address = state.url.trim_start_matches("http://");
-        let mut socket = TcpStream::connect(address)?;
-        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
-        let header = if authenticated {
-            format!("X-Ayla-Token: {}\r\n", state.token)
-        } else {
-            String::new()
-        };
-        write!(
-            socket,
-            "GET /health HTTP/1.1\r\nHost: localhost\r\n{header}Connection: close\r\n\r\n"
-        )?;
-        let mut response = String::new();
-        socket.read_to_string(&mut response)?;
-        Ok(response)
-    }
+#[cfg(test)]
+mod ipc_tests {
+    use super::{core, Core};
+    use tauri::Manager;
 
     #[test]
-    fn backend_lifecycle_without_ai() {
-        // A execução deste teste deve usar banco temporário e IA desligada.
-        let database =
-            std::env::var("AYLA_DB_PATH").expect("Defina AYLA_DB_PATH temporário para o teste");
-        assert!(
-            !Path::new(&database).exists(),
-            "O teste exige um banco novo e descartável"
-        );
-        assert_eq!(std::env::var("AYLA_LOCAL_ENABLED").as_deref(), Ok("false"));
-        assert_eq!(std::env::var("AYLA_CLOUD_ENABLED").as_deref(), Ok("false"));
-        let start = Instant::now();
-        let state = BackendState::start().expect("Iniciar backend Python");
-        let mut ready = false;
-        while start.elapsed() < Duration::from_secs(10) {
-            if let Ok(response) = health(&state, true) {
-                if response.starts_with("HTTP/1.1 200") && response.contains("\"status\":\"ok\"") {
-                    assert!(response.contains("\"ai_configured\":false"));
-                    ready = true;
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(50));
+    fn comandos_da_ayla_ficam_nas_janelas_autorizadas() {
+        use tauri::{test, webview::InvokeRequest, WebviewUrl, WebviewWindowBuilder};
+        let root = std::env::temp_dir().join(format!("ayla-ipc-{}", core::store::id()));
+        let app = test::mock_builder()
+            .invoke_handler(tauri::generate_handler![crate::core::services::conversations])
+            .build(tauri::generate_context!()).unwrap();
+        app.manage(Core::open(root.clone()).unwrap());
+
+        let invoke = |label: &str| {
+            let window = app.get_webview_window(label).unwrap_or_else(|| {
+                WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into())).build().unwrap()
+            });
+            test::get_ipc_response(&window, InvokeRequest {
+                cmd: "conversations".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: app.config().build.dev_url.clone().unwrap_or_else(|| "tauri://localhost".parse().unwrap()),
+                body: tauri::ipc::InvokeBody::Json(serde_json::json!({})),
+                headers: Default::default(),
+                invoke_key: test::INVOKE_KEY.into(),
+            })
+        };
+
+        assert!(invoke("main").is_ok());
+        assert!(invoke("athena").is_ok());
+        assert!(invoke(core::organs::SEPARATE_WINDOW).is_err());
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    #[test]
+    fn janelas_so_navegam_dentro_do_app() {
+        let ok = |u: &str| super::navigation_allowed(&u.parse().unwrap());
+        for dentro in ["tauri://localhost/index.html", "http://tauri.localhost/", "moneta://localhost/painel", "athena-file://localhost/a/b.png", "blob:tauri://localhost/x", "about:blank"] {
+            assert!(ok(dentro), "{dentro}");
         }
-        assert!(
-            ready,
-            "Backend precisa ficar pronto sem modelos ou rede externa"
-        );
-        println!(
-            "Backend pronto sem IA em {} ms",
-            start.elapsed().as_millis()
-        );
-        let unauthorized = health(&state, false).expect("Consultar sem token");
-        assert!(unauthorized.starts_with("HTTP/1.1 401"));
-        assert!(!unauthorized.contains(&state.token));
-        assert!(
-            !Path::new(&database).exists(),
-            "Inicialização e health não devem criar banco"
-        );
-        state.stop();
-        assert!(state.child.lock().unwrap().is_none());
-        assert!(TcpStream::connect(state.url.trim_start_matches("http://")).is_err());
+        for fora in ["https://exemplo.com/", "http://tauri.localhost.exemplo.com/", "file:///etc/passwd", "javascript:alert(1)", "http://localhost:8080/"] {
+            assert!(!ok(fora), "{fora}");
+        }
     }
 }

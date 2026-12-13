@@ -1,20 +1,34 @@
-/** Tamanho de cada trecho pedido ao núcleo. */
+/** Cada resposta do núcleo contém no máximo 16 MiB. O fim do intervalo é exclusivo. */
 const PART = 16 * 1024 * 1024;
 
-/** Lê um arquivo em trechos (`Range`) pelos endereços da Ayla (athena-file://, iris-file://) e
- * monta um Blob. Usado pelo vídeo (o player do WebKit no Linux não toca esses endereços) e pelo
- * leitor de PDF. Falha com "grande" acima de `max` e "indisponível" se o núcleo não entregar. */
-export async function download(src: string, signal: AbortSignal, max: number, fallbackType: string): Promise<Blob> {
-  const probe = await fetch(src, { headers: { Range: 'bytes=0-0' }, signal });
-  const total = Number(probe.headers.get('Content-Range')?.split('/')[1] ?? 0);
-  const type = probe.headers.get('Content-Type') ?? fallbackType;
-  if (!probe.ok || !total) throw new Error('indisponível');
-  if (total > max) throw new Error('grande');
+export async function readRange(src: string, begin: number, end: number, signal: AbortSignal, expectedTotal?: number) {
+  if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || end <= begin) throw new Error('indisponível');
   const parts: Blob[] = [];
-  for (let start = 0; start < total; start += PART) {
-    const response = await fetch(src, { headers: { Range: `bytes=${start}-${Math.min(total, start + PART) - 1}` }, signal });
-    if (!response.ok) throw new Error('indisponível');
-    parts.push(await response.blob());
-  }
-  return new Blob(parts, { type });
+  let total = expectedTotal;
+  let type = '';
+  let start = begin;
+  do {
+    const last = Math.min(start + PART, end) - 1;
+    const response = await fetch(src, { headers: { Range: `bytes=${start}-${last}` }, signal });
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range') ?? '');
+    const size = Number(match?.[3]);
+    if (response.status !== 206 || !match || !Number.isSafeInteger(size) || size <= start ||
+        (total !== undefined && total !== size) || Number(match[1]) !== start ||
+        Number(match[2]) !== Math.min(last, size - 1)) throw new Error('indisponível');
+    total = size;
+    type = response.headers.get('Content-Type') ?? '';
+    const part = await response.blob();
+    if (part.size !== Number(match[2]) - start + 1) throw new Error('indisponível');
+    parts.push(part);
+    start += part.size;
+  } while (start < Math.min(total, end));
+  return { total, blob: parts.length === 1 ? parts[0] : new Blob(parts, { type }) };
+}
+
+/** O player do WebKit usa um Blob local para vídeos da Athena e da Iris. */
+export async function download(src: string, signal: AbortSignal, max: number, fallbackType: string): Promise<Blob> {
+  const { total } = await readRange(src, 0, 1, signal);
+  if (total > max) throw new Error('grande');
+  const { blob } = await readRange(src, 0, total, signal, total);
+  return blob.type ? blob : blob.slice(0, blob.size, fallbackType);
 }

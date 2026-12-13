@@ -12,7 +12,7 @@
 //! como dado associado, para um cabeçalho ou conteúdo não ser trocado de arquivo.
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -77,12 +77,27 @@ pub struct Entry {
     pub kind: String,
     pub modified: i64,
     pub bytes: u64,
+    /// Versão para conferir conflitos, em milissegundos e sempre crescente. Arquivos gravados
+    /// antes dela têm 0 e valem pela data em segundos até a próxima gravação.
+    #[serde(default)]
+    pub version: i64,
     #[serde(skip)]
     pub id: String,
 }
 
+impl Entry {
+    /// A versão que a interface guarda ao abrir e devolve ao salvar.
+    pub fn stamp(&self) -> i64 {
+        if self.version > 0 { self.version } else { self.modified }
+    }
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 fn random<const N: usize>() -> Result<[u8; N], String> {
@@ -91,7 +106,16 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(bytes)
 }
 
+/// Teto dos parâmetros lidos do `.athena-lock.json` (que chega pelo Git): um valor absurdo
+/// esgotaria a memória ou travaria a Athena ao digitar a senha. Os usados são 64 MiB e 3 passagens.
+const MAX_MEMORY_KIB: u32 = 1024 * 1024;
+const MAX_ITERATIONS: u32 = 64;
+const MAX_PARALLELISM: u32 = 16;
+
 fn derive(password: &str, salt: &[u8], memory: u32, iterations: u32, parallelism: u32) -> Result<Zeroizing<[u8; 32]>, String> {
+    if memory > MAX_MEMORY_KIB || iterations > MAX_ITERATIONS || parallelism > MAX_PARALLELISM {
+        return Err("Proteção da pasta inválida".into());
+    }
     let params = Params::new(memory, iterations, parallelism, Some(32)).map_err(|_| "Proteção da pasta inválida")?;
     let mut out = Zeroizing::new([0u8; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
@@ -170,18 +194,7 @@ fn file_of(dir: &Path, id: &str) -> PathBuf {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let temporary = path.with_file_name(format!(".{}.tmp", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-        return Err("Não foi possível gravar na pasta protegida".into());
-    }
-    Ok(())
+    super::atomic_file::write(path, bytes).map_err(|_| "Não foi possível gravar na pasta protegida".into())
 }
 
 fn encode(key: &Key, id: &str, entry: &Entry, body: &[u8]) -> Result<Vec<u8>, String> {
@@ -256,14 +269,16 @@ pub fn write(dir: &Path, key: &Key, path: &str, body: &[u8], expected: Option<i6
     }
     let existing = all.iter().find(|e| e.path == path);
     if let (Some(existing), Some(expected)) = (existing, expected) {
-        if existing.modified > expected {
+        // Em segundos, duas janelas salvando no mesmo segundo não se viam; qualquer diferença conta.
+        if existing.stamp() != expected {
             return Err("Esta nota mudou desde que foi aberta. Ela foi recarregada; refaça a última alteração.".into());
         }
     }
     // A data só avança: duas gravações no mesmo segundo não parecem conflito na seguinte.
     let modified = existing.map_or(now(), |e| now().max(e.modified));
     let id = match existing { Some(e) => e.id.clone(), None => hex(&random::<16>()?) };
-    let entry = Entry { path: path.clone(), kind: "file".into(), modified, bytes: body.len() as u64, id: id.clone() };
+    let version = existing.map_or(0, |e| e.version + 1).max(now_ms());
+    let entry = Entry { path: path.clone(), kind: "file".into(), modified, bytes: body.len() as u64, version, id: id.clone() };
     write_atomic(&file_of(dir, &id), &encode(key, &id, &entry, body)?)?;
     ensure_parents(dir, key, &path, &all)?;
     Ok(entry)
@@ -287,7 +302,7 @@ pub fn add_folder(dir: &Path, key: &Key, path: &str) -> Result<(), String> {
         return Ok(());
     }
     let id = hex(&random::<16>()?);
-    let entry = Entry { path, kind: "folder".into(), modified: now(), bytes: 0, id: id.clone() };
+    let entry = Entry { path, kind: "folder".into(), modified: now(), bytes: 0, version: 0, id: id.clone() };
     write_atomic(&file_of(dir, &id), &encode(key, &id, &entry, &[])?)
 }
 
@@ -674,17 +689,22 @@ pub fn file_modified(target: &Target) -> i64 {
     fs::metadata(target.path()).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Grava o conteúdo novo (mesma proteção); recusa se mudou desde `expected`.
+/// Versão do arquivo protegido no disco para conferir conflitos (data em milissegundos).
+pub fn file_version(target: &Target) -> i64 {
+    fs::metadata(target.path()).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Grava o conteúdo novo (mesma proteção); recusa se mudou desde `expected` (de `file_version`).
 pub fn file_write(target: &Target, key: &Key, plain: &[u8], expected: Option<i64>) -> Result<i64, String> {
     if plain.len() as u64 > MAX_FILE {
         return Err("Arquivos protegidos vão até 100 MB".into());
     }
-    if expected.is_some_and(|e| file_modified(target) > e) {
+    if expected.is_some_and(|e| file_version(target) != e) {
         return Err("Esta nota mudou fora da Ayla. Ela foi recarregada; refaça a última alteração.".into());
     }
     let (lock, _) = read_target(target)?;
     write_target(target, &lock, &seal(&key.0, FILE_MAGIC, plain)?)?;
-    Ok(file_modified(target))
+    Ok(file_version(target))
 }
 
 /// Tira a proteção de um arquivo: volta a ser comum, no mesmo lugar.
@@ -749,7 +769,7 @@ pub fn protect(root: &Path, folder: &str, password: &str, global: &[u8; 32]) -> 
     let as_text = |path: &Path| path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     for sub in &folders {
         let id = hex(&random::<16>()?);
-        let entry = Entry { path: as_text(sub), kind: "folder".into(), modified: now(), bytes: 0, id: id.clone() };
+        let entry = Entry { path: as_text(sub), kind: "folder".into(), modified: now(), bytes: 0, version: 0, id: id.clone() };
         let result = encode(&key, &id, &entry, &[]).and_then(|data| write_atomic(&file_of(&dir, &id), &data));
         if let Err(error) = result { undo(&created); return Err(error); }
         created.push(file_of(&dir, &id));
@@ -760,7 +780,7 @@ pub fn protect(root: &Path, folder: &str, password: &str, global: &[u8; 32]) -> 
             let modified = fs::metadata(dir.join(file)).ok().and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(now(), |d| d.as_secs() as i64);
             let id = hex(&random::<16>()?);
-            let entry = Entry { path: as_text(file), kind: "file".into(), modified, bytes: body.len() as u64, id: id.clone() };
+            let entry = Entry { path: as_text(file), kind: "file".into(), modified, bytes: body.len() as u64, version: now_ms(), id: id.clone() };
             let target = file_of(&dir, &id);
             write_atomic(&target, &encode(&key, &id, &entry, &body)?)?;
             created.push(target);
@@ -790,6 +810,8 @@ pub fn protect(root: &Path, folder: &str, password: &str, global: &[u8; 32]) -> 
 pub fn unprotect(dir: &Path, key: &Key) -> Result<usize, String> {
     let all = entries(dir, key);
     for entry in &all {
+        // O caminho vem do cabeçalho cifrado: nada absoluto, com `..` ou oculto.
+        clean(&entry.path)?;
         if dir.join(&entry.path).exists() {
             return Err(format!("Já existe {} fora da proteção; renomeie antes", entry.path));
         }
@@ -840,6 +862,14 @@ pub fn end_session(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parametros_absurdos_do_arquivo_sao_recusados_antes_de_derivar() {
+        assert!(derive("senha-longa", &[0u8; 16], 64 * 1024 * 1024, 3, 1).is_err(), "64 GiB");
+        assert!(derive("senha-longa", &[0u8; 16], 1024, 1_000_000, 1).is_err());
+        assert!(derive("senha-longa", &[0u8; 16], 1024, 1, 1000).is_err());
+        assert!(derive("senha-longa", &[0u8; 16], 1024, 1, 1).is_ok());
+    }
+
     use super::*;
 
     fn temp() -> PathBuf {
@@ -894,8 +924,19 @@ mod tests {
 
         // Editar, criar, renomear e apagar sem sair da proteção.
         let (_, entry) = read(&dir, &key, "Email.md").unwrap();
-        let saved = write(&dir, &key, "Email.md", b"nova", Some(entry.modified)).unwrap();
-        assert!(write(&dir, &key, "Email.md", b"antiga", Some(saved.modified - 10)).is_err(), "conflito");
+        let saved = write(&dir, &key, "Email.md", b"nova", Some(entry.stamp())).unwrap();
+        assert!(write(&dir, &key, "Email.md", b"antiga", Some(saved.stamp() - 10)).is_err(), "conflito");
+        // Duas janelas com a mesma versão aberta, salvando no mesmo segundo: a segunda é recusada.
+        let aberta = saved.stamp();
+        let primeira = write(&dir, &key, "Email.md", b"da janela A", Some(aberta)).unwrap();
+        assert!(primeira.stamp() > aberta, "a versão sempre avança");
+        assert!(write(&dir, &key, "Email.md", b"da janela B", Some(aberta)).is_err(), "a janela B não apaga a A");
+        assert_eq!(read(&dir, &key, "Email.md").unwrap().0, b"da janela A");
+        write(&dir, &key, "Email.md", b"nova", Some(primeira.stamp())).unwrap();
+        // Arquivo gravado antes da versão em milissegundos: vale a data em segundos até a próxima gravação.
+        let antigo = Entry { version: 0, ..primeira.clone() };
+        assert_eq!(antigo.stamp(), antigo.modified);
+        assert!(serde_json::from_str::<Entry>(r#"{"path":"a.md","kind":"file","modified":5,"bytes":1}"#).is_ok_and(|e| e.stamp() == 5));
         write(&dir, &key, "Cofres/Casa.md", b"chave", None).unwrap();
         assert!(entries(&dir, &key).iter().any(|e| e.path == "Cofres" && e.kind == "folder"));
         rename(&dir, &key, "Bancos", "Finanças/Bancos").unwrap();
@@ -964,7 +1005,7 @@ mod tests {
         assert!(unlock(&target, "senha errada").is_err());
         let key = unlock(&target, "senha forte 123").unwrap();
         assert_eq!(file_read(&target, &key).unwrap(), b"banco: hunter2");
-        let stamp = file_modified(&target);
+        let stamp = file_version(&target);
         file_write(&target, &key, b"banco: novo", Some(stamp)).unwrap();
         assert!(file_write(&target, &key, b"x", Some(stamp - 10)).is_err(), "conflito");
         assert_eq!(file_read(&target, &key).unwrap(), b"banco: novo");

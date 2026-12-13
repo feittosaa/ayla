@@ -218,7 +218,7 @@ pub fn collect_files(sources: &[PathBuf]) -> (Vec<(String, PathBuf)>, usize) {
 }
 
 /// Copia os anexos coletados para a pasta da raiz, sem sobrescrever ("Foto 2.png"); a cópia passa
-/// por um temporário oculto, então um arquivo pela metade nunca aparece.
+/// por um temporário oculto antes de tentar publicar o arquivo com um nome livre.
 pub fn import_files(root: &Path, folder: &str, files: &[(String, PathBuf)]) -> Result<usize, String> {
     let folder = safe_folder(folder).ok_or("Pasta inválida")?;
     let mut count = 0;
@@ -228,14 +228,18 @@ pub fn import_files(root: &Path, folder: &str, files: &[(String, PathBuf)]) -> R
         let stem = wanted.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = wanted.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let parent = wanted.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut target = wanted.clone();
-        let mut n = 2;
-        while root.join(&target).exists() { target = parent.join(format!("{stem} {n}.{ext}")); n += 1; }
-        let destination = root.join(&target);
-        fs::create_dir_all(root.join(&parent)).map_err(|_| "Não foi possível criar a pasta")?;
-        let temporary = root.join(&parent).join(format!(".{stem}.{ext}.ayla-tmp"));
-        fs::copy(source, &temporary).and_then(|_| fs::rename(&temporary, &destination))
-            .map_err(|_| { let _ = fs::remove_file(&temporary); format!("Não foi possível copiar {}", relative) })?;
+        let wanted = root.join(wanted);
+        let parent = root.join(parent);
+        fs::create_dir_all(&parent).map_err(|_| "Não foi possível criar a pasta")?;
+        super::atomic_file::create_unique(
+            &wanted,
+            |file| {
+                let mut source = fs::File::open(source)?;
+                std::io::copy(&mut source, file)?;
+                file.set_permissions(source.metadata()?.permissions())
+            },
+            |n| if n == 1 { wanted.clone() } else { parent.join(format!("{stem} {n}.{ext}")) },
+        ).map_err(|_| format!("Não foi possível copiar {relative}"))?;
         count += 1;
     }
     Ok(count)
@@ -248,13 +252,7 @@ pub fn import_into(root: &Path, folder: &str, notes: &[(String, String)]) -> Res
     for (relative, content) in notes {
         let base = folder.join(relative);
         // `with_extension` trocaria o ".2" de "Gancho 10.2" e conferiria o nome errado.
-        let mut target = PathBuf::from(format!("{}.md", base.to_string_lossy()));
-        let mut n = 2;
-        while root.join(&target).exists() {
-            target = PathBuf::from(format!("{} {n}.md", base.to_string_lossy()));
-            n += 1;
-        }
-        write(root, &relative_string(&target), content, None)?;
+        create_named_note(root, &base, content)?;
         count += 1;
     }
     Ok(count)
@@ -262,6 +260,12 @@ pub fn import_into(root: &Path, folder: &str, notes: &[(String, String)]) -> Res
 
 fn modified(meta: &fs::Metadata) -> i64 {
     meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Versão da nota no disco para conferir conflitos: data em milissegundos (em segundos, uma
+/// gravação de fora no mesmo segundo do último salvamento passaria despercebida e seria perdida).
+fn stamp(meta: &fs::Metadata) -> i64 {
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 fn relative_string(path: &Path) -> String {
@@ -459,35 +463,25 @@ pub fn read(root: &Path, relative: &str) -> Result<(String, i64), String> {
         return Err("Esta nota é grande demais para abrir aqui".into());
     }
     let text = fs::read_to_string(&path).map_err(|_| "Não foi possível ler a nota (ela precisa estar em UTF-8)")?;
-    Ok((text, modified(&meta)))
+    Ok((text, stamp(&meta)))
 }
 
-/// Grava uma nota. Com `expected`, recusa se o arquivo mudou por fora (ex.: no Obsidian) desde
-/// que foi aberto. Devolve a nova data de modificação.
+/// Grava uma nota. Com `expected` (a versão de `read`/`write`), recusa se o arquivo mudou por fora
+/// (ex.: no Obsidian ou pelo Git) desde que foi aberto. Devolve a nova versão.
 pub fn write(root: &Path, relative: &str, content: &str, expected: Option<i64>) -> Result<i64, String> {
     let path = root.join(safe_text(relative).ok_or("Nota inválida")?);
     if content.len() as u64 > MAX_NOTE_BYTES {
         return Err("Nota grande demais".into());
     }
     if let (Some(expected), Ok(meta)) = (expected, fs::metadata(&path)) {
-        if modified(&meta) > expected {
+        if stamp(&meta) != expected {
             return Err("Esta nota mudou fora da Ayla. Ela foi recarregada; refaça a última alteração.".into());
         }
     }
     let dir = path.parent().ok_or("Nota inválida")?;
     fs::create_dir_all(dir).map_err(|_| "Não foi possível criar a pasta da nota")?;
-    let temporary = dir.join(format!(".{}.ayla-tmp", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&temporary, &path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-        return Err("Não foi possível salvar a nota".into());
-    }
-    fs::metadata(&path).map(|m| modified(&m)).map_err(|_| "Não foi possível salvar a nota".into())
+    super::atomic_file::write(&path, content.as_bytes()).map_err(|_| "Não foi possível salvar a nota")?;
+    fs::metadata(&path).map(|m| stamp(&m)).map_err(|_| "Não foi possível salvar a nota".into())
 }
 
 /// Nome de arquivo a partir de um título (sem caracteres que o Obsidian ou o sistema recusam).
@@ -508,16 +502,24 @@ pub fn create(root: &Path, title: &str, content: &str) -> Result<String, String>
 /// Cria a nota dentro de uma pasta da raiz.
 pub fn create_in(root: &Path, folder: &str, title: &str, content: &str) -> Result<String, String> {
     let folder = safe_folder(folder).ok_or("Pasta inválida")?;
-    let base = file_name(title);
-    let mut relative = folder.join(format!("{base}.md"));
-    let mut n = 2;
-    while root.join(&relative).exists() {
-        relative = folder.join(format!("{base} {n}.md"));
-        n += 1;
+    create_named_note(root, &folder.join(file_name(title)), content)
+}
+
+fn create_named_note(root: &Path, base: &Path, content: &str) -> Result<String, String> {
+    let base = base.to_str().ok_or("Nota inválida")?;
+    let first = safe_relative(&format!("{base}.md")).ok_or("Nota inválida")?;
+    if content.len() as u64 > MAX_NOTE_BYTES {
+        return Err("Nota grande demais".into());
     }
-    let relative = relative_string(&relative);
-    write(root, &relative, content, None)?;
-    Ok(relative)
+    let path = root.join(&first);
+    let dir = path.parent().ok_or("Nota inválida")?;
+    fs::create_dir_all(dir).map_err(|_| "Não foi possível criar a pasta da nota")?;
+    let result = super::atomic_file::create_unique(
+        &path,
+        |file| file.write_all(content.as_bytes()),
+        |n| if n == 1 { path.clone() } else { root.join(format!("{base} {n}.md")) },
+    ).map_err(|_| "Não foi possível salvar a nota")?;
+    Ok(relative_string(result.strip_prefix(root).map_err(|_| "Nota inválida")?))
 }
 
 /// Links wiki de uma nota: alvos de `[[alvo]]`, `[[alvo|apelido]]` e `[[alvo#seção]]`.
@@ -1424,6 +1426,44 @@ mod tests {
     }
 
     #[test]
+    fn salvar_preserva_arquivos_vizinhos_e_permissoes() {
+        let dir = temp();
+        let vizinho = dir.join(".Teste.md.ayla-tmp");
+        fs::write(&vizinho, "rascunho").unwrap();
+        write(&dir, "Teste.md", "inicial", None).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("Teste.md");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+            write(&dir, "Teste.md", "alterado", None).unwrap();
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o640);
+        }
+        assert_eq!(fs::read_to_string(vizinho).unwrap(), "rascunho");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn criacao_e_importacao_concorrentes_preservam_as_duas_notas() {
+        let dir = temp();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                barrier.wait();
+                create(&dir, "Ideias", "nova").unwrap()
+            });
+            barrier.wait();
+            assert_eq!(import_into(&dir, "", &[("Ideias".into(), "importada".into())]).unwrap(), 1);
+            a.join().unwrap();
+        });
+        let mut notes = [read(&dir, "Ideias.md").unwrap().0, read(&dir, "Ideias 2.md").unwrap().0];
+        notes.sort();
+        assert_eq!(notes, ["importada", "nova"]);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn caminhos_seguros() {
         assert!(safe_relative("Ideias.md").is_some());
         assert!(safe_relative("Projetos/RPG/Sessão 1.md").is_some());
@@ -1453,6 +1493,11 @@ mod tests {
         assert_eq!(text, "# Ideias\n");
         let stamp = write(&root, "Ideias.md", "# Ideias\n- livro\n", Some(stamp)).unwrap();
         assert!(write(&root, "Ideias.md", "velho", Some(stamp - 10)).is_err(), "mudou desde que abriu");
+        // Gravação de fora logo depois de salvar (Git, Obsidian), ainda no mesmo segundo: não se perde.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(root.join("Ideias.md"), "# Ideias\n- livro\n- do Obsidian\n").unwrap();
+        assert!(write(&root, "Ideias.md", "# Ideias\n- livro\n- da Ayla\n", Some(stamp)).is_err(), "mudança de fora no mesmo segundo");
+        assert_eq!(read(&root, "Ideias.md").unwrap().0, "# Ideias\n- livro\n- do Obsidian\n");
         assert!(write(&root, "../fora.md", "x", None).is_err());
         trash(&root, "Ideias.md").unwrap();
         assert!(!root.join("Ideias.md").exists() && root.join(".trash/Ideias.md").exists());
@@ -1564,7 +1609,7 @@ mod tests {
         fs::write(src.join("Fera 10.2.PNG"), b"png2").unwrap();
         fs::write(src.join("planilha.xlsx"), b"x").unwrap();
         fs::write(src.join(".git/oculto.png"), b"x").unwrap();
-        let (files, big) = collect_files(&[src.clone()]);
+        let (files, big) = collect_files(std::slice::from_ref(&src));
         assert_eq!(files.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["Antigas/Fera 10.2.png", "Antigas/Viagens/mapa.pdf", "Antigas/foto.png"]);
         assert_eq!(big, 0);
         fs::write(root.join("Importadas/Antigas/foto.png"), b"ja existia").unwrap();

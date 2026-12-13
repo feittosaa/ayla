@@ -4,12 +4,79 @@
 use super::{athena, policy, preferences::Preferences, services::Core, understand::Understanding};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::{collections::{HashMap, VecDeque}, path::Path, time::{Duration, Instant}};
 use tokio_util::sync::CancellationToken;
 
-/// No máximo duas notas por envio, cada uma com até 12 mil caracteres.
+/// No máximo duas notas por envio; a leitura local usa até 12 mil caracteres por nota.
 pub const MAX_NOTES: usize = 2;
 pub const MAX_CHARS: usize = 12_000;
+/// Notas aceitas para a nuvem vão inteiras, sem limite (decisão do usuário, 11/12/2026): cortada,
+/// a nuvem inventava o meio que faltava ao reescrever. A conferência local lê a nota em partes.
+pub const CLOUD_CHARS: usize = usize::MAX;
+/// Partes conferidas ao mesmo tempo pelo modelo local.
+const LOTE: usize = 2;
+/// Trecho repetido entre partes vizinhas: um endereço ou contato partido ao meio também é visto.
+const SOBREPOSICAO: usize = 300;
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct OfferScope {
+    conversation: Option<String>,
+    message: [u8; 32],
+    edit_of: Option<i64>,
+    regenerate: Option<i64>,
+}
+
+impl OfferScope {
+    pub(crate) fn new(conversation: Option<&str>, message: &str, edit_of: Option<i64>, regenerate: Option<i64>) -> Self {
+        Self { conversation: conversation.map(str::to_owned), message: Sha256::digest(message.trim().as_bytes()).into(), edit_of, regenerate }
+    }
+}
+
+struct PendingOffer {
+    id: String,
+    created: Instant,
+    scope: OfferScope,
+    notes: HashMap<String, [u8; 32]>,
+}
+
+#[derive(Default)]
+pub(crate) struct PendingOffers(VecDeque<PendingOffer>);
+
+impl PendingOffers {
+    pub(crate) fn save(&mut self, scope: OfferScope, notes: &[Offered]) -> Result<String, String> {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(|_| "Não foi possível preparar a oferta de notas")?;
+        let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        self.0.retain(|offer| offer.created.elapsed() < Duration::from_secs(600));
+        if self.0.len() >= 32 { self.0.pop_front(); }
+        self.0.push_back(PendingOffer {
+            id: id.clone(), created: Instant::now(), scope,
+            notes: notes.iter().map(|note| (note.path.clone(), note.fingerprint)).collect(),
+        });
+        Ok(id)
+    }
+
+    pub(crate) fn take(&mut self, id: Option<&str>, scope: &OfferScope, paths: &[String]) -> Result<HashMap<String, [u8; 32]>, String> {
+        let error = "A oferta de notas mudou ou expirou. Revise o pedido antes de enviar.";
+        let index = self.0.iter().position(|offer| Some(offer.id.as_str()) == id
+            && &offer.scope == scope && offer.created.elapsed() < Duration::from_secs(600)).ok_or(error)?;
+        let offer = self.0.remove(index).ok_or(error)?;
+        let selected: HashMap<_, _> = paths.iter().filter_map(|path| {
+            offer.notes.get(path).map(|digest| (path.clone(), *digest))
+        }).collect();
+        if selected.len() != paths.len() { return Err(error.into()); }
+        Ok(selected)
+    }
+}
+
+pub(super) fn fingerprint(note: &Note) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(note.title.len().to_le_bytes());
+    hash.update(note.title.as_bytes());
+    hash.update(note.text.as_bytes());
+    hash.finalize().into()
+}
 
 /// Nota oferecida no cartão: o caminho é a chave da busca (absoluto), usada de novo no envio.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -17,6 +84,8 @@ pub struct Offered {
     pub title: String,
     pub path: String,
     pub cut: bool,
+    #[serde(skip)]
+    fingerprint: [u8; 32],
 }
 
 #[derive(Debug)]
@@ -63,10 +132,15 @@ fn title_of(path: &str) -> String {
 /// Lê a nota só se ela estiver numa raiz visível da Athena (o projeto da conversa, cofres
 /// disponíveis e as notas da Ayla) e aparecer na lista dela, que já deixa de fora o que é trancado.
 pub fn read(state: &Core, prefs: &Preferences, path: &str, project: Option<&str>) -> Result<Note, String> {
+    read_up_to(state, prefs, path, project, MAX_CHARS)
+}
+
+/// `read` com outro limite de caracteres (uma nota inteira para reescrever).
+pub fn read_up_to(state: &Core, prefs: &Preferences, path: &str, project: Option<&str>, max: usize) -> Result<Note, String> {
     // Ficha de personagem (PDF do cofre): só as páginas dele, em texto.
     if path.starts_with("ficha:") {
         let (title, text) = super::services::ficha_como_texto(state, prefs, path)?;
-        let (text, cut) = cut(&text, MAX_CHARS);
+        let (text, cut) = cut(&text, max);
         return Ok(Note { title, path: path.to_string(), text, cut });
     }
     let full = Path::new(path);
@@ -77,7 +151,7 @@ pub fn read(state: &Core, prefs: &Preferences, path: &str, project: Option<&str>
         let relative = relative.to_string_lossy().to_string();
         if !athena::list(&root.path).iter().any(|n| n.path == relative) { continue; }
         let (text, _) = athena::read(&root.path, &relative)?;
-        let (text, cut) = cut(&text, MAX_CHARS);
+        let (text, cut) = cut(&text, max);
         return Ok(Note { title: title_of(&relative), path: path.to_string(), text, cut });
     }
     Err("Essa nota não está mais na Athena".into())
@@ -185,10 +259,43 @@ pub async fn sensitive(state: &Core, prefs: &Preferences, note: &Note, cancel: &
     let Ok(model) = super::models::choose(&models, super::models::Capability::Text, state.budget(prefs), prefs.context_tokens, None)
         else { return Some("não há modelo local para conferir".into()) };
     let schema = json!({"type":"object","properties":{"sensivel":{"type":"boolean"},"motivo":{"type":"string","maxLength":120}},"required":["sensivel","motivo"],"additionalProperties":false});
-    let content = format!("Nota \"{}\":\n\n{}", note.title, note.text);
-    let messages = vec![json!({"role":"system","content":CHECK}), json!({"role":"user","content":content})];
-    let raw = state.runtime.complete_json(&model, prefs, messages, schema, cancel).await;
-    verdict(raw.ok().as_deref())
+    // Cada parte cabe no contexto do modelo local (instruções e resposta à parte, ~2,5 caracteres por token).
+    let contexto = state.runtime.context_for(&model, prefs) as usize;
+    let cabe = (contexto.saturating_sub(1_024) * 5 / 2).max(2_000);
+    let partes = partes(&note.text, cabe);
+    let total = partes.len();
+    // Em lotes; para no primeiro trecho sensível (ou que não deu para conferir).
+    for (l, lote) in partes.chunks(LOTE).enumerate() {
+        let vereditos = futures_util::future::join_all(lote.iter().enumerate().map(|(i, parte)| {
+            let rotulo = if total > 1 { format!(" (parte {} de {total})", l * LOTE + i + 1) } else { String::new() };
+            let content = format!("Nota \"{}\"{rotulo}:\n\n{parte}", note.title);
+            let messages = vec![json!({"role":"system","content":CHECK}), json!({"role":"user","content":content})];
+            let (model, schema) = (&model, schema.clone());
+            async move { verdict(state.runtime.complete_json(model, prefs, messages, schema, cancel).await.ok().as_deref()) }
+        })).await;
+        if let Some(motivo) = vereditos.into_iter().flatten().next() { return Some(motivo); }
+    }
+    None
+}
+
+/// Texto em partes de até `max` caracteres, cortadas em quebra de linha quando dá, com as últimas
+/// `SOBREPOSICAO` letras de cada parte repetidas no começo da seguinte.
+pub fn partes(texto: &str, max: usize) -> Vec<String> {
+    let letras: Vec<char> = texto.chars().collect();
+    if letras.len() <= max { return vec![texto.to_string()]; }
+    let mut lista = Vec::new();
+    let mut inicio = 0;
+    while inicio < letras.len() {
+        let mut fim = (inicio + max).min(letras.len());
+        if fim < letras.len() {
+            // Recua até uma quebra de linha na segunda metade da parte.
+            if let Some(q) = (inicio + max / 2..fim).rev().find(|&i| letras[i] == '\n') { fim = q + 1; }
+        }
+        lista.push(letras[inicio..fim].iter().collect());
+        if fim == letras.len() { break; }
+        inicio = fim.saturating_sub(SOBREPOSICAO).max(inicio + 1);
+    }
+    lista
 }
 
 /// Resposta do modelo → motivo para manter local (sem resposta válida, mantém).
@@ -238,10 +345,13 @@ pub async fn offer(state: &Core, prefs: &Preferences, message: &str, recente: &s
     let (mut offered, mut kept) = (Vec::new(), Vec::new());
     for path in paths.into_iter().take(MAX_NOTES + 2) {
         if offered.len() == MAX_NOTES { break; }
-        let Ok(note) = read(state, prefs, &path, project) else { continue };
+        let Ok(note) = read_up_to(state, prefs, &path, project, CLOUD_CHARS) else { continue };
         match sensitive(state, prefs, &note, cancel).await {
             Some(reason) => kept.push(Kept { title: note.title, reason }),
-            None => offered.push(Offered { title: note.title, path: note.path, cut: note.cut }),
+            None => {
+                let fingerprint = fingerprint(&note);
+                offered.push(Offered { title: note.title, path: note.path, cut: note.cut, fingerprint });
+            }
         }
     }
     if !offered.is_empty() { return Offer::Notes(offered, kept); }
@@ -261,23 +371,75 @@ pub fn block(notes: &[Note]) -> String {
     out
 }
 
-/// Releitura no envio: as notas aceitas no cartão continuam na Athena e sem dado sensível.
-pub fn confirmed(state: &Core, prefs: &Preferences, paths: &[String], project: Option<&str>) -> Result<Vec<Note>, String> {
+/// Antes do envio, confere novamente a versão atual de cada nota neste computador.
+pub(super) async fn confirmed(
+    state: &Core,
+    prefs: &Preferences,
+    paths: &[String],
+    project: Option<&str>,
+    cancel: &CancellationToken,
+    selected: &HashMap<String, [u8; 32]>,
+) -> Result<Vec<Note>, String> {
     if paths.len() > MAX_NOTES {
         return Err("Envie até duas notas por pedido".into());
     }
-    paths.iter().map(|path| {
-        let note = read(state, prefs, path, project)?;
-        if let Some(reason) = policy::certain_reason(&note.text) {
-            return Err(format!("A nota \"{}\" mudou e agora tem {reason}. Ela fica neste computador.", note.title));
+    let mut notes = Vec::with_capacity(paths.len());
+    for path in paths {
+        let note = read_up_to(state, prefs, path, project, CLOUD_CHARS)?;
+        if selected.get(path) != Some(&fingerprint(&note)) {
+            return Err("Uma nota mudou desde a revisão. Revise o pedido antes de enviar.".into());
         }
-        Ok(note)
-    }).collect()
+        if let Some(reason) = sensitive(state, prefs, &note, cancel).await {
+            return Err(format!("A nota \"{}\" fica neste computador: {reason}.", note.title));
+        }
+        notes.push(note);
+    }
+    Ok(notes)
+}
+
+/// Notas criadas pelas outras versões da resposta (ao gerar de novo ou editar), pelo caminho.
+pub fn sibling_paths(state: &Core, conversation: Option<&str>, edit_of: Option<i64>, regenerate: Option<i64>) -> Vec<String> {
+    let (Some(conversation), true) = (conversation, edit_of.is_some() || regenerate.is_some()) else { return Vec::new() };
+    let Ok(db) = state.store.lock() else { return Vec::new() };
+    let Ok((placement, _)) = db.placement(conversation, edit_of, regenerate) else { return Vec::new() };
+    db.sibling_notes(conversation, &placement).unwrap_or_default().iter().filter_map(|n| n["note"].as_str().map(str::to_string)).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nota_longa_e_conferida_em_partes_que_cobrem_tudo() {
+        let linha = "O grupo atravessa a ilha e conversa ao redor da fogueira.\n";
+        let texto = format!("{}Telefone 11 98765-4321\n{}", linha.repeat(150), linha.repeat(150));
+        assert_eq!(partes("curta", 2_000), vec!["curta"]);
+        let lista = partes(&texto, 2_000);
+        assert!(lista.len() > 4 && lista.iter().all(|p| p.chars().count() <= 2_000));
+        assert!(lista[..lista.len() - 1].iter().all(|p| p.ends_with('\n')), "corta em quebra de linha");
+        // Sem buraco: o fim de cada parte reaparece no começo da seguinte.
+        for par in lista.windows(2) {
+            let cauda: String = par[0].chars().rev().take(SOBREPOSICAO).collect::<Vec<_>>().into_iter().rev().collect();
+            assert!(par[1].starts_with(&cauda), "sobreposição entre partes");
+        }
+        assert!(lista.iter().any(|p| p.contains("Telefone 11 98765-4321")), "o contato aparece inteiro numa parte");
+        assert!(lista.last().unwrap().ends_with(linha), "vai até o fim");
+    }
+
+    #[test]
+    fn oferta_vale_para_o_pedido_e_as_notas_exatas_uma_vez() {
+        let mut offers = PendingOffers::default();
+        let scope = || OfferScope::new(Some("conversa"), "Escreva um resumo", Some(3), None);
+        let note = Offered { title: "Nota".into(), path: "/notas/Nota.md".into(), cut: false, fingerprint: [7; 32] };
+        let paths = vec![note.path.clone()];
+        let id = offers.save(scope(), std::slice::from_ref(&note)).unwrap();
+        let other = OfferScope::new(Some("conversa"), "Escreva um resumo", Some(4), None);
+        assert!(offers.take(Some(&id), &other, &paths).is_err());
+        assert!(offers.take(Some(&id), &scope(), &["/notas/Outra.md".into()]).is_err());
+        let id = offers.save(scope(), &[note]).unwrap();
+        assert_eq!(offers.take(Some(&id), &scope(), &paths).unwrap()[&paths[0]], [7; 32]);
+        assert!(offers.take(Some(&id), &scope(), &paths).is_err());
+    }
 
     #[test]
     fn corta_sem_partir_acentos_e_avisa() {
@@ -295,12 +457,4 @@ mod tests {
         assert!(verdict(Some(r#"{"sensivel":true,"motivo":"  "}"#)).is_some());
         assert!(verdict(Some("texto")).is_some() && verdict(None).is_some());
     }
-}
-
-/// Notas criadas pelas outras versões da resposta (ao gerar de novo ou editar), pelo caminho.
-pub fn sibling_paths(state: &Core, conversation: Option<&str>, edit_of: Option<i64>, regenerate: Option<i64>) -> Vec<String> {
-    let (Some(conversation), true) = (conversation, edit_of.is_some() || regenerate.is_some()) else { return Vec::new() };
-    let Ok(db) = state.store.lock() else { return Vec::new() };
-    let Ok((placement, _)) = db.placement(conversation, edit_of, regenerate) else { return Vec::new() };
-    db.sibling_notes(conversation, &placement).unwrap_or_default().iter().filter_map(|n| n["note"].as_str().map(str::to_string)).collect()
 }

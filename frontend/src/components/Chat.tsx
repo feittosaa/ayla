@@ -2,12 +2,14 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import Confirm from './Confirm';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { native, nativeTask, taskId, errorText, formatBytes, supports, savePreferences, fileLabels, type Capability, type Conversation, type Fact, type FileInfo, type Message, type Project, type Sensitivity, type Snapshot, type ChatRequest, type DesignCard, type Effort, type Reference, type OfferedNote, type KeptNote, type CreatedNote } from '../services/Desktop';
+import { native, nativeTask, taskId, errorText, formatBytes, supports, savePreferences, fileLabels, type Capability, type Conversation, type Fact, type FileInfo, type Message, type Project, type Sensitivity, type Snapshot, type ChatRequest, type BaseRevisao, type DesignCard, type Effort, type Reference, type OfferedNote, type KeptNote, type CreatedNote, type NotaEscolha, type McpAcao } from '../services/Desktop';
 import { base64, recordWav, RECORD_LIMIT_MS, type Recording } from '../services/Audio';
 import { asksForImage, asksAboutScreen } from '../services/Intent';
 import ImageResults from './ImageResults';
 import { extras as extensions, hasExtras } from '../services/Extras';
 import ChatDesigns from './ChatDesigns';
+import ChatNotaEscolha from './ChatNotaEscolha';
+import ChatMcpAcao from './ChatMcpAcao';
 import ChatFicha from './ChatFicha';
 import ChatHand, { type HandCard } from './ChatHand';
 import type { FichaCard } from '../services/Ficha';
@@ -52,7 +54,7 @@ const fitHeight = (el: HTMLTextAreaElement) => { el.style.height = 'auto'; el.st
 /** Editar uma pergunta (nova versão dela) ou gerar outra resposta: `id` da pergunta; `cut`, a
  * posição a partir da qual a tela troca; `files`, os anexos da pergunta original. */
 type Branch = { kind: 'edit' | 'regenerate'; id: number; text: string; cut: number; files: FileInfo[] };
-const withExtras = (m: Message): Message => m.extras ? { ...m, extra: m.extras.extra ?? m.extra, images: m.extras.images ?? m.images, sources: m.extras.sources ?? m.sources, designs: m.extras.designs ?? m.designs, ficha: m.extras.ficha ?? m.ficha, hand: m.extras.hand ?? m.hand, created: m.extras.created ?? m.created } : m;
+const withExtras = (m: Message): Message => m.extras ? { ...m, extra: m.extras.extra ?? m.extra, images: m.extras.images ?? m.images, sources: m.extras.sources ?? m.sources, designs: m.extras.designs ?? m.designs, ficha: m.extras.ficha ?? m.ficha, hand: m.extras.hand ?? m.hand, created: m.extras.created ?? m.created, notaEscolha: m.extras.nota_escolha ?? m.notaEscolha, mcpAcoes: m.extras.mcp_acoes ?? m.mcpAcoes } : m;
 
 /** Setas para alternar entre as versões de uma mensagem (‹ 2/3 ›). */
 function Versions({ message, disabled, onPick }: { message: Message; disabled: boolean; onPick: (id: number) => void }) {
@@ -91,7 +93,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
   // O modo escolhido vale para as próximas conversas até ser trocado.
   const [source, setSource] = useState<ResponseSource>(snapshot.preferences.response_source || (snapshot.preferences.usage_mode === 'hybrid' ? 'auto' : 'local'));
   /** Automático em dúvida: a pessoa escolhe entre nuvem e este computador. */
-  const [ask, setAsk] = useState<{ message: string; search: boolean; notes?: OfferedNote[]; kept?: KeptNote[]; manual?: boolean; held?: number } | null>(null);
+  const [ask, setAsk] = useState<{ message: string; search: boolean; notes?: OfferedNote[]; note_offer?: string; kept?: KeptNote[]; manual?: boolean; held?: number; bases?: BaseRevisao[] } | null>(null);
+  const [skipBases, setSkipBases] = useState<string[]>([]);
   const [skipNotes, setSkipNotes] = useState<string[]>([]);
   const [routeNotice, setRouteNotice] = useState('');
   /** A nuvem falhou no Automático (limite, sem conexão): dá para responder aqui com um clique. */
@@ -374,7 +377,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     }
     const message = text; if (spokenText === undefined && !branch && !about) setInput('');
     const sent = about ? about.files : branch ? branch.files : shot ? [...attachments, shot] : attachments; if (!branch && !about) setAttachments([]);
-    const offered = choice === 'cloud' ? (ask?.notes ?? []).filter(note => !skipNotes.includes(note.path)) : []; setAsk(null); setRouteNotice(''); setRetryLocal(null);
+    const offered = choice === 'cloud' ? (ask?.notes ?? []).filter(note => !skipNotes.includes(note.path)) : [];
+    const basesRevisadas = choice === 'cloud' ? (ask?.bases ?? []).filter(b => !skipBases.includes(b.id)).map(b => ({ id: b.id, sql: b.sql, assinatura: b.assinatura })) : []; setAsk(null); setRouteNotice(''); setRetryLocal(null);
     const question: Message = { role: 'user', content: message, complete: true, attachments: sent };
     const pending: Message = { role: 'assistant', content: '', complete: false };
     setMessages(prev => branch ? [...prev.slice(0, branch.cut), ...(branch.kind === 'edit' ? [question] : []), pending] : [...prev, question, pending]);
@@ -388,31 +392,43 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     /** Devolve o pedido à caixa de texto e mostra o cartão de escolha. */
     const holdFor = async (next: NonNullable<typeof ask>) => {
       if (branch) { askBranch.current = branch; await reload(current.id); } else { setMessages(prev => prev.slice(0, -2)); setAttachments(sent); setInput(message); }
-      setAsk(next); setSkipNotes([]); active.current = null; setBusy(false); setStatus('');
+      setAsk(next); setSkipNotes([]); setSkipBases([]); active.current = null; setBusy(false); setStatus('');
     };
     if (automaticCloud && choice) autoRoute = choice === 'cloud' && ask?.search ? 'search' : choice;
     else if (automaticCloud) {
       setStatus('Verificando a privacidade do pedido…');
       try {
-        const check = await native<{ route: 'local' | 'cloud' | 'search' | 'ask' | 'notes'; search: boolean; notes?: OfferedNote[]; kept?: KeptNote[]; notice?: string; held?: number }>('automatic_check', { message, project: project?.id ?? null, ...versionOf });
-        if (check.route === 'ask' || check.route === 'notes') { await holdFor({ message, search: check.search, notes: check.notes, kept: check.kept, held: check.held }); return; }
+        const check = await native<{ route: 'local' | 'cloud' | 'search' | 'ask' | 'notes'; search: boolean; notes?: OfferedNote[]; note_offer?: string; kept?: KeptNote[]; notice?: string; held?: number }>('automatic_check', { message, project: project?.id ?? null, ...versionOf });
+        if (check.route === 'ask' || check.route === 'notes') { await holdFor({ message, search: check.search, notes: check.notes, note_offer: check.note_offer, kept: check.kept, held: check.held }); return; }
         if (check.notice) setRouteNotice(check.notice);
         autoRoute = check.route;
       } catch { autoRoute = 'local'; }
     } else if (cloud && !choice && !sent.length && !designing) {
       // Nuvem manual: as notas que o pedido usa só vão junto se a pessoa aceitar.
       setStatus('Procurando notas para o pedido…');
-      const check = await native<{ notes: OfferedNote[]; kept?: KeptNote[]; notice?: string }>('cloud_notes_check', { message, project: project?.id ?? null, ...versionOf }).catch(() => ({ notes: [] as OfferedNote[], kept: undefined, notice: undefined }));
-      if (check.notes.length) { await holdFor({ message, search: false, notes: check.notes, kept: check.kept, manual: true }); return; }
+      const check = await native<{ notes: OfferedNote[]; note_offer?: string; kept?: KeptNote[]; notice?: string }>('cloud_notes_check', { message, project: project?.id ?? null, ...versionOf }).catch(() => ({ notes: [] as OfferedNote[], kept: undefined, note_offer: undefined, notice: undefined }));
+      // Bases públicas do pedido: o resultado é consultado aqui e só vai junto se a pessoa mantiver marcado.
+      setStatus('Consultando as bases do pedido…');
+      const tabelas = await native<{ bases: BaseRevisao[] }>('cloud_bases_check', { message, conversation: current.id, project: project?.id ?? null, bases: bases.map(b => b.id) }).catch(() => ({ bases: [] as BaseRevisao[] }));
+      if (check.notes.length || tabelas.bases.length) { await holdFor({ message, search: false, notes: check.notes, note_offer: check.note_offer, kept: check.kept, manual: true, bases: tabelas.bases }); return; }
       if (check.notice) setRouteNotice(check.notice);
     }
     // A imagem anexada fica neste computador: o pedido sobre ela é respondido aqui.
     const toCloud = cloud && !about;
-    const request: ChatRequest = { id, conversation: current.id, message, personality_preview: toCloud ? snapshot.system_prompt : null, capability: kind === 'auto' ? null : kind, model: destination === 'auto' ? null : model || null, attachments: branch ? [] : sent.map(file => file.id), edit_of: branch?.kind === 'edit' ? branch.id : null, regenerate: branch?.kind === 'regenerate' ? branch.id : null, sensitivity, reviewed, request_cloud: toCloud, automatic: destination === 'auto', auto_route: autoRoute, web_search: Boolean(research && toCloud), cloud_model: toCloud ? cloudModel || null : null, effort: destination === 'local' ? null : effort || null, references: toCloud ? kept : [], bases: bases.map(b => b.id), design: designing && !about, hand: handing && !about, notes: offered.map(note => note.path) };
+    const request: ChatRequest = { id, conversation: current.id, message, personality_preview: toCloud ? snapshot.system_prompt : null, capability: kind === 'auto' ? null : kind, model: destination === 'auto' ? null : model || null, attachments: branch ? [] : sent.map(file => file.id), edit_of: branch?.kind === 'edit' ? branch.id : null, regenerate: branch?.kind === 'regenerate' ? branch.id : null, sensitivity, reviewed, request_cloud: toCloud, automatic: destination === 'auto', auto_route: autoRoute, web_search: Boolean(research && toCloud), cloud_model: toCloud ? cloudModel || null : null, effort: destination === 'local' ? null : effort || null, references: toCloud ? kept : [], bases: bases.map(b => b.id), bases_revisadas: basesRevisadas, design: designing && !about, hand: handing && !about, notes: offered.map(note => note.path), note_offer: offered.length ? ask?.note_offer : undefined };
     if (designing) setDesigning(false);
     if (handing) setHanding(false);
     if (bases.length) onBasesUsed?.();
     let receivedText = false;
+    // Os pedaços da resposta entram na tela uma vez por quadro, não um a um (cada atualização
+    // redesenha a conversa).
+    let pendingText = ''; let frame = 0;
+    const flushText = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      const text = pendingText; pendingText = '';
+      if (text) setMessages(prev => { const next = [...prev]; const last = next[next.length - 1]; next[next.length - 1] = { ...last, content: last.content + text }; return next; });
+    };
     try {
       await nativeTask<void>('chat', { request }, event => {
         if (event.type === 'origin') setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, origin: event.origin } : m));
@@ -422,6 +438,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
         if (event.type === 'extra') { const item = (event as unknown as { item?: unknown }).item; setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, extra: item } : m)); }
         if (event.type === 'images') setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, images: { query: event.query ?? '', items: event.items ?? [], links: event.links ?? [] } } : m));
         if (event.type === 'note_created') { const item = (event as unknown as { item?: CreatedNote }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, created: [...(m.created ?? []), item] } : m)); }
+        if (event.type === 'mcp_acao') { const item = (event as unknown as { item?: McpAcao }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, mcpAcoes: [...(m.mcpAcoes ?? []), item] } : m)); }
+        if (event.type === 'nota_escolha') { const item = (event as unknown as { item?: NotaEscolha }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, notaEscolha: item } : m)); }
         if (event.type === 'hand') { const item = (event as unknown as { item?: HandCard }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, hand: item } : m)); }
         if (event.type === 'ficha') { const item = (event as unknown as { item?: FichaCard }).item; if (item) setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, ficha: item } : m)); }
         if (event.type === 'designs') { const items = (event as unknown as { items?: DesignCard[] }).items ?? []; setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, designs: items } : m)); }
@@ -431,12 +449,15 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
         if (event.type === 'status') setStatus(event.text || '');
         if (event.type === 'sources' && event.files?.length) setMessages(prev => { const next = [...prev]; const last = next[next.length - 1]; const known = last.sources || []; next[next.length - 1] = { ...last, sources: [...known, ...event.files!.filter(f => !known.some(k => k.id === f.id))] }; return next; });
         if (event.type === 'token' && event.text) { receivedText = true; setStatus(''); }
-        if (event.type === 'token' && event.text) setMessages(prev => { const next = [...prev]; const last = next[next.length - 1]; next[next.length - 1] = { ...last, content: last.content + event.text }; return next; });
+        if (event.type === 'token' && event.text) { pendingText += event.text; if (!frame) frame = requestAnimationFrame(flushText); }
+        else if (pendingText) flushText();
       });
+      flushText();
       setMessages(prev => prev.map((m, index) => index === prev.length - 1 ? { ...m, complete: true } : m));
       // Ids e versões vêm do núcleo (para editar e gerar de novo).
       await reload(current.id, true);
     } catch (e) {
+      flushText();
       setError(errorText(e));
       if (branch) {
         await reload(current.id);
@@ -584,6 +605,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
                   {m.ficha ? <ChatFicha item={m.ficha} conversa={conversationId} onOpen={onOpenNote} /> : null}
                   {m.extra !== undefined && extensions.Resultados && <extensions.Resultados dados={m.extra} project={project?.id ?? null} onError={setError} onAsk={busy ? undefined : (file, text) => void send(undefined, undefined, undefined, { text, files: [file] })} />}
                   {m.images && <ImageResults results={m.images} project={project?.id ?? null} onError={setError} onAsk={busy ? undefined : (file, text) => void send(undefined, undefined, undefined, { text, files: [file] })} />}
+                  {m.mcpAcoes?.map((acao, k) => <ChatMcpAcao key={k} item={acao} indice={k} conversa={conversationId} onDecidida={novo => setMessages(prev => prev.map(x => x === m ? { ...x, mcpAcoes: (x.mcpAcoes ?? []).map((a, j) => j === k ? novo : a) } : x))} />)}
+                  {m.notaEscolha ? <ChatNotaEscolha item={m.notaEscolha} conversa={conversationId} onSalva={(nota, escolha) => setMessages(prev => prev.map(x => x === m ? { ...x, notaEscolha: { ...m.notaEscolha!, estado: escolha }, created: [...(x.created ?? []), nota] } : x))} /> : null}
                   {m.created?.length && onOpenNote ? <p className="message-created">{m.created.map(item => <button key={item.note} type="button" className="file-chip link-chip" title={item.note} onClick={() => onOpenNote(item.note)}><FileIcon size={14} />Abrir “{item.title}” na Athena</button>)}</p> : null}
                   {m.sources?.length ? <p className="message-sources"><span>Fontes</span>{m.sources.map(source => {
                     const label = <><FileIcon size={14} />{source.name}{source.date ? ` · ${source.date}` : ''}{source.pages.length ? ` · p. ${source.pages.join(', ')}` : ''}</>;
@@ -603,7 +626,8 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
                   </div>}
                 </div>
               </div>)}
-          {learned.map(fact => <div key={fact.id} className="memory-note"><span>Ayla lembrou: {fact.content}</span><Confirm className="link-button" question="Apagar esta memória?" confirm="Apagar" onConfirm={() => void forget(fact)}>Desfazer</Confirm></div>)}
+          {/* Aprendizado silencioso (decisão do usuário, 11/12/2026): só o "lembre que…" pedido na conversa aparece aqui. */}
+          {learned.filter(fact => fact.origin === 'explicit').map(fact => <div key={fact.id} className="memory-note"><span>Ayla lembrou: {fact.content}</span><Confirm className="link-button" question="Apagar esta memória?" confirm="Apagar" onConfirm={() => void forget(fact)}>Desfazer</Confirm></div>)}
         </div>
       </div>
 
@@ -614,7 +638,20 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
           <div className="button-row"><button type="button" onClick={() => void send(undefined, 'local')}>Responder neste computador</button></div>
         </div>}
         {routeNotice && !busy && !ask && <p className="route-notice" role="status">{routeNotice}</p>}
-        {ask && !busy && (ask.notes?.length ? <div className="route-ask" role="group" aria-label="Enviar notas à nuvem">
+        {ask && !busy && !!ask.bases?.length && <div className="route-ask" role="group" aria-label="Enviar resultado das bases à nuvem">
+          <p>Consultei {ask.bases.length === 1 ? 'esta base pública' : 'estas bases públicas'} neste computador. Envio o resultado junto à nuvem?</p>
+          {ask.bases.map(b => <div key={b.id} className="route-ask-base">
+            <label className="check"><input type="checkbox" checked={!skipBases.includes(b.id)} onChange={e => setSkipBases(prev => e.target.checked ? prev.filter(id => id !== b.id) : [...prev, b.id])} />{b.name} · {b.rows.length} {b.rows.length === 1 ? 'linha' : 'linhas'}{b.more ? ' (há mais)' : ''}</label>
+            <div className="route-ask-table"><table><thead><tr>{b.columns.map(c => <th key={c}>{c}</th>)}</tr></thead>
+              <tbody>{b.rows.slice(0, 12).map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody></table>
+              {b.rows.length > 12 && <small>e mais {b.rows.length - 12} {b.rows.length - 12 === 1 ? 'linha' : 'linhas'}</small>}</div>
+          </div>)}
+          {!ask.notes?.length && <div className="button-row">
+            <button type="button" onClick={() => void send(undefined, 'cloud')}>{ask.bases.every(b => skipBases.includes(b.id)) ? 'Enviar só o pedido' : 'Enviar com o resultado'}</button>
+            <button type="button" onClick={() => void send(undefined, 'local')}>Enviar só o pedido</button>
+          </div>}
+        </div>}
+        {ask && !busy && (ask.bases?.length && !ask.notes?.length ? null : ask.notes?.length ? <div className="route-ask" role="group" aria-label="Enviar notas à nuvem">
           <p>{ask.notes.length === 1 ? 'Achei esta nota para o pedido' : 'Achei estas notas para o pedido'} e conferi neste computador: nada sensível. {ask.manual ? 'Envio junto à nuvem?' : `Posso ${ask.search ? 'pesquisar na internet' : 'responder pela nuvem'} enviando seu pedido com as notas marcadas, ou manter tudo neste computador.`}</p>
           <ul className="route-ask-notes">{ask.notes.map(note => <li key={note.path}><label title={note.path}>
             <input type="checkbox" checked={!skipNotes.includes(note.path)} onChange={e => setSkipNotes(prev => e.target.checked ? prev.filter(p => p !== note.path) : [...prev, note.path])} />{note.title}</label></li>)}</ul>

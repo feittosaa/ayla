@@ -173,17 +173,32 @@ fn corte(texto: &str, max: usize) -> String {
 fn espacos(texto: &str) -> String { texto.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 /// Entidades HTML mais comuns (títulos que chegam escapados nas APIs e no RSS).
+/// Entidades comuns e numéricas numa passada só (antes, cada `&#…;` reconstruía o texto inteiro:
+/// quadrático numa página cheia delas).
 pub fn entidades(texto: &str) -> String {
     if !texto.contains('&') { return texto.to_string(); }
-    let mut s = texto.replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&apos;", "'")
-        .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ");
-    while let Some(i) = s.find("&#") {
-        let Some(fim) = s[i..].find(';').map(|f| i + f) else { break };
-        let num = &s[i + 2..fim];
-        let c = if let Some(hex) = num.strip_prefix(['x', 'X']) { u32::from_str_radix(hex, 16).ok() } else { num.parse().ok() };
-        match c.and_then(char::from_u32) { Some(c) => s.replace_range(i..=fim, &c.to_string()), None => break }
+    let mut out = String::with_capacity(texto.len());
+    let mut resto = texto;
+    while let Some(i) = resto.find('&') {
+        out.push_str(&resto[..i]);
+        resto = &resto[i..];
+        let fim = resto.char_indices().take(12).find(|(_, c)| *c == ';').map(|(i, _)| i);
+        let nome = fim.map(|f| &resto[1..f]).unwrap_or("");
+        let troca = match nome {
+            "quot" => Some('"'), "#39" | "#x27" | "apos" => Some('\''), "lt" => Some('<'), "gt" => Some('>'), "nbsp" => Some(' '), "amp" => Some('&'),
+            n if n.starts_with('#') => {
+                let num = &n[1..];
+                num.strip_prefix(['x', 'X']).map_or_else(|| num.parse().ok(), |hex| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        match (troca, fim) {
+            (Some(c), Some(f)) => { out.push(c); resto = &resto[f + 1..]; }
+            _ => { out.push('&'); resto = &resto[1..]; }
+        }
     }
-    s.replace("&amp;", "&")
+    out.push_str(resto);
+    out
 }
 
 /// Páginas dos próprios buscadores (anúncios, outra busca) não são fontes.
@@ -366,7 +381,7 @@ pub fn distancia(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for (i, linha) in d.iter_mut().enumerate() { linha[0] = i; }
-    for j in 0..=b.len() { d[0][j] = j; }
+    for (j, celula) in d[0].iter_mut().enumerate() { *celula = j; }
     for i in 1..=a.len() {
         for j in 1..=b.len() {
             let custo = usize::from(a[i - 1] != b[j - 1]);
@@ -469,6 +484,7 @@ pub fn cliente() -> Result<reqwest::Client, String> {
             h
         })
         .redirect(reqwest::redirect::Policy::custom(|a| if a.previous().len() < 6 && endereco_publico(a.url().as_str()) { a.follow() } else { a.stop() }))
+        .dns_resolver(super::hand_abas::SoPublico)
         .build().map_err(|_| "Não consegui preparar a conexão".to_string())
 }
 
@@ -579,7 +595,49 @@ const BLOCO: [&str; 24] = ["p", "div", "section", "article", "main", "li", "ul",
 
 /// Lê o HTML: percorre a árvore juntando o texto em blocos (cada elemento de bloco fecha um),
 /// fora de menus, rodapés, formulários e scripts. Títulos de seção ganham `## `.
+/// Aninhamento máximo antes de analisar: o parser de HTML é quadrático na profundidade (100 mil
+/// níveis levam ~14 s de CPU em release; o limite de 3 MB permite ~270 mil). Páginas reais ficam
+/// abaixo de 100.
+const MAX_ANINHAMENTO: usize = 1000;
+
+/// O HTML até onde o aninhamento aproximado passa de `MAX_ANINHAMENTO` (contagem linear das tags;
+/// vazias, as que se fecham sozinhas, comentários, scripts e estilos não contam).
+fn cortar_aninhamento(html: &str) -> &str {
+    const SEM_FECHO: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+        "p", "li", "dt", "dd", "option", "optgroup", "tr", "td", "th", "thead", "tbody", "tfoot", "rb", "rt", "rp", "colgroup", "caption", "!doctype"];
+    let bytes = html.as_bytes();
+    let (mut i, mut nivel) = (0usize, 0usize);
+    while let Some(at) = html[i..].find('<').map(|a| i + a) {
+        i = at + 1;
+        if html[at..].starts_with("<!--") { i = html[at..].find("-->").map_or(html.len(), |e| at + e + 3); continue; }
+        let fecha = bytes.get(i) == Some(&b'/');
+        let inicio = if fecha { i + 1 } else { i };
+        let fim = html[inicio..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '!')).map_or(html.len(), |e| inicio + e);
+        let nome = html[inicio..fim].to_ascii_lowercase();
+        if nome.is_empty() || SEM_FECHO.contains(&nome.as_str()) { continue; }
+        let fim_tag = html[fim..].find('>').map_or(html.len(), |e| fim + e);
+        if fecha { nivel = nivel.saturating_sub(1); continue; }
+        if html[..fim_tag].ends_with('/') { continue; }
+        if matches!(nome.as_str(), "script" | "style" | "textarea" | "title") {
+            // Fecho do bloco sem copiar o resto da página (`</script`, maiúsculas ou não).
+            let mut k = fim_tag;
+            i = loop {
+                match html[k..].find("</") {
+                    Some(e) if bytes.get(k + e + 2..k + e + 2 + nome.len()).is_some_and(|b| b.eq_ignore_ascii_case(nome.as_bytes())) => break k + e,
+                    Some(e) => k += e + 2,
+                    None => break html.len(),
+                }
+            };
+            continue;
+        }
+        nivel += 1;
+        if nivel > MAX_ANINHAMENTO { return &html[..at]; }
+    }
+    html
+}
+
 pub fn extrair(html: &str, url: &str) -> Pagina {
+    let html = cortar_aninhamento(html);
     let doc = scraper::Html::parse_document(html);
     let sel = |s: &str| scraper::Selector::parse(s).unwrap();
     let titulo = doc.select(&sel("meta[property='og:title']")).next().and_then(|m| m.value().attr("content")).map(espacos)
@@ -589,7 +647,7 @@ pub fn extrair(html: &str, url: &str) -> Pagina {
     let mut atual = String::new();
     let mut vistos = HashSet::new();
     let raiz = doc.select(&sel("body")).next();
-    if let Some(body) = raiz { andar(body, false, &mut atual, &mut blocos, &mut vistos); }
+    if let Some(body) = raiz { andar(body, false, 0, &mut atual, &mut blocos, &mut vistos); }
     fechar(&mut atual, &mut blocos, &mut vistos, false);
     let base = reqwest::Url::parse(url).ok();
     let mut links = Vec::new();
@@ -606,7 +664,12 @@ pub fn extrair(html: &str, url: &str) -> Pagina {
     Pagina { url: url.to_string(), titulo: entidades(&titulo), descricao: entidades(&descricao), blocos, links, bytes: html.len(), pelo_buscador: None }
 }
 
-fn andar(el: scraper::ElementRef<'_>, em_artigo: bool, atual: &mut String, blocos: &mut Vec<String>, vistos: &mut HashSet<String>) {
+/// Profundidade máxima lida: uma página com milhares de elementos aninhados estouraria a pilha
+/// e derrubaria a Ayla; texto real não fica tão fundo.
+const MAX_PROFUNDIDADE: usize = 256;
+
+fn andar(el: scraper::ElementRef<'_>, em_artigo: bool, profundidade: usize, atual: &mut String, blocos: &mut Vec<String>, vistos: &mut HashSet<String>) {
+    if profundidade > MAX_PROFUNDIDADE { return; }
     let e = el.value();
     let nome = e.name();
     if PULAR.contains(&nome) || (nome == "header" && !em_artigo) { return; }
@@ -620,7 +683,7 @@ fn andar(el: scraper::ElementRef<'_>, em_artigo: bool, atual: &mut String, bloco
     if bloco { fechar(atual, blocos, vistos, false); }
     for filho in el.children() {
         if let Some(t) = filho.value().as_text() { atual.push_str(t); }
-        else if let Some(f) = scraper::ElementRef::wrap(filho) { andar(f, em_artigo, atual, blocos, vistos); }
+        else if let Some(f) = scraper::ElementRef::wrap(filho) { andar(f, em_artigo, profundidade + 1, atual, blocos, vistos); }
     }
     if bloco { fechar(atual, blocos, vistos, titulo); } else if matches!(nome, "span" | "a" | "strong" | "em" | "b" | "i" | "code") { atual.push(' '); }
 }
@@ -629,7 +692,7 @@ fn fechar(atual: &mut String, blocos: &mut Vec<String>, vistos: &mut HashSet<Str
     let t = entidades(&espacos(atual));
     atual.clear();
     let n = t.chars().count();
-    if (titulo && n >= 3 && n <= 200) || n >= 40 {
+    if (titulo && (3..=200).contains(&n)) || n >= 40 {
         let t = if titulo { format!("## {t}") } else { t };
         if vistos.insert(t.clone()) { blocos.push(t); }
     }
@@ -921,6 +984,22 @@ impl Relogio { pub fn ms(&self) -> u64 { self.inicio.elapsed().as_millis() as u6
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pagina_muito_aninhada_nao_derruba_o_processo() {
+        // Antes, cada nível era uma chamada recursiva: 30 mil `<div>` estouravam a pilha.
+        let html = format!("<html><body><p>Topo do artigo com texto suficiente para virar bloco.</p>{}fundo{}</body></html>", "<div>".repeat(30_000), "</div>".repeat(30_000));
+        let pagina = std::thread::Builder::new().stack_size(2 << 20).spawn(move || extrair(&html, "https://exemplo.com/a")).unwrap().join().unwrap();
+        assert!(pagina.blocos.iter().any(|b| b.contains("Topo do artigo")));
+        // O pré-passo corta o aninhamento absurdo antes do parser (quadrático na profundidade).
+        let fundo = format!("<body><p>a</p>{}x", "<div>".repeat(5_000));
+        assert!(cortar_aninhamento(&fundo).len() < fundo.len());
+        let normal = "<!doctype html><html><head><script>if (a<b) x()</script><style>p{}</style></head><body><ul><li>1<li>2</ul><p>um<p>dois<br><img src=a.png><div><span>x</span></div></body></html>";
+        assert_eq!(cortar_aninhamento(normal), normal, "página comum fica inteira");
+        let t = std::time::Instant::now();
+        let _ = extrair(&format!("<body>{}fundo</body>", "<div>".repeat(200_000)), "https://exemplo.com/b");
+        assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
+    }
+
     use super::*;
 
     #[test]
@@ -1121,6 +1200,11 @@ mod tests {
     #[test]
     fn entidades_numericas() {
         assert_eq!(entidades("P&#227;o &#x26; caf&eacute;"), "Pão & caf&eacute;");
+        assert_eq!(entidades("&amp;lt; &lt;b&gt; çã&quot; &#999999999; & fim"), "&lt; <b> çã\" &#999999999; & fim");
+        let longo = "&#65;".repeat(50_000);
+        let t = std::time::Instant::now();
+        assert_eq!(entidades(&longo).len(), 50_000);
+        assert!(t.elapsed() < std::time::Duration::from_secs(1), "linear");
     }
 
     #[test]
