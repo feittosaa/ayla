@@ -1,14 +1,14 @@
 import { invoke, Channel } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { errorText, native } from '../services/Desktop';
 
 type Avaliacao = { resumo: string; desinstalar: string; junto: string[]; libera: string; essencial: boolean; modelo: boolean };
 type Uso = { ultimo: number | null; desde: number };
-type App = { id: string; name: string; comment: string; icone: string | null; origem: 'sistema' | 'flatpak' | 'manual'; pacote: string; versao: string; avaliacao: Avaliacao | null; uso: Uso | null };
-type Previa = { origem: App['origem']; pacote: string; sairiam: string[]; libera: string; essencial: boolean; explicacao: string; comando: string | null };
+type App = { id: string; name: string; comment: string; icone: string | null; origem: 'sistema' | 'flatpak' | 'appimage' | 'manual'; pacote: string; versao: string; avaliacao: Avaliacao | null; uso: Uso | null };
+type Previa = { origem: App['origem']; pacote: string; arquivos: string[]; sairiam: string[]; libera: string; essencial: boolean; explicacao: string; comando: string | null };
 
-const origens: Record<App['origem'], string> = { sistema: 'Pacote do sistema', flatpak: 'Flatpak', manual: 'Sem pacote' };
-const filtros: [string, string][] = [['', 'Todos'], ['sistema', 'Sistema'], ['flatpak', 'Flatpak'], ['manual', 'Outros']];
+const origens: Record<App['origem'], string> = { sistema: 'Pacote do sistema', flatpak: 'Flatpak', appimage: 'AppImage', manual: 'Sem pacote' };
+const filtros: [string, string][] = [['', 'Todos'], ['sistema', 'Sistema'], ['flatpak', 'Flatpak'], ['appimage', 'AppImage'], ['manual', 'Outros']];
 const plain = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const DAY = 86400;
 const SIX_MONTHS = 182 * DAY;
@@ -89,6 +89,13 @@ export default function HandPrograms({ active, fail }: { active: boolean; fail: 
   }
   const hide = () => { window.clearTimeout(hideTimer.current); hideTimer.current = window.setTimeout(() => setHover(null), 160); };
   const keep = () => window.clearTimeout(hideTimer.current);
+  // A rolagem é de um ancestral: o cartão some ao rolar, em vez de ficar fora do lugar.
+  useEffect(() => {
+    if (!hover) return;
+    const off = () => setHover(null);
+    window.addEventListener('scroll', off, true);
+    return () => window.removeEventListener('scroll', off, true);
+  }, [hover]);
   const openApp = (app: App) => void native('hand_abrir_programa', { id: app.id }).then(() => setNotice(`Abrindo ${app.name}…`)).catch(fail);
 
   return <div className="hand-panel hand-programs">
@@ -107,7 +114,7 @@ export default function HandPrograms({ active, fail }: { active: boolean; fail: 
     {progress && progress.total > 0 && <p role="status" className="hand-progress">A Ayla está avaliando {progress.total === 1 ? 'um programa novo' : `${progress.total} programas novos ou atualizados`}: {progress.feitos} de {progress.total}.</p>}
     {notice && <p role="status" className="hand-done">{notice}</p>}
     {!list ? <p role="status" className="panel-muted">Lendo os programas…</p>
-      : <div className="hand-app-grid-wrap" ref={grid} onScroll={() => setHover(null)}>
+      : <div className="hand-app-grid-wrap" ref={grid}>
         <ul className="hand-app-grid" aria-label="Programas">
           {shown.map(app => <li key={app.id}>
             <button className="hand-app" onMouseEnter={e => show(app, e.currentTarget)} onMouseLeave={hide} onFocus={e => show(app, e.currentTarget)} onBlur={hide} onClick={() => openApp(app)}
@@ -127,14 +134,29 @@ export default function HandPrograms({ active, fail }: { active: boolean; fail: 
 function Info({ app, pos, onEnter, onLeave, onOpen, onRemove }: { app: App; pos: { x: number; y: number; left: boolean }; onEnter: () => void; onLeave: () => void; onOpen: () => void; onRemove: () => void }) {
   const a = app.avaliacao;
   const canRemove = app.origem !== 'manual' && !a?.essencial;
-  return <div id="hand-app-info" role="tooltip" className={pos.left ? 'hand-app-info left' : 'hand-app-info'} style={{ top: pos.y, left: pos.x }} onMouseEnter={onEnter} onMouseLeave={onLeave}>
+  const box = useRef<HTMLDivElement>(null);
+  // Nos programas de baixo, o cartão sobe até caber na área visível (da janela e de quem rola).
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    let top = 0, bottom = window.innerHeight;
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const o = getComputedStyle(p).overflowY;
+      if (o === 'auto' || o === 'scroll' || o === 'hidden') { const b = p.getBoundingClientRect(); top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom); break; }
+    }
+    const margin = 8;
+    const over = r.bottom - (bottom - margin);
+    if (over > 0) el.style.top = `${pos.y - Math.min(over, Math.max(0, r.top - (top + margin)))}px`;
+  }, [app, pos.x, pos.y]);
+  return <div ref={box} id="hand-app-info" role="tooltip" className={pos.left ? 'hand-app-info left' : 'hand-app-info'} style={{ top: pos.y, left: pos.x }} onMouseEnter={onEnter} onMouseLeave={onLeave}>
     <header><b>{app.name}</b><small>{origens[app.origem]}{app.pacote ? ` · ${app.pacote}` : ''}{app.versao ? ` ${app.versao}` : ''}</small></header>
     <p>{a?.resumo || app.comment || 'Ainda sem avaliação.'}</p>
     <p className="hand-app-usage">{usageText(app.uso)}</p>
-    <p className="hand-app-remove"><span>Se desinstalar:</span> {a ? a.desinstalar : app.origem === 'manual' ? 'Não veio de um pacote: não dá para desinstalar por aqui.' : 'A Ayla ainda está avaliando.'}</p>
+    <p className="hand-app-remove"><span>Se desinstalar:</span> {a ? a.desinstalar : app.origem === 'manual' ? 'Não veio de um pacote: não dá para desinstalar por aqui.' : app.origem === 'appimage' ? 'O AppImage e o atalho do menu vão para a Lixeira.' : 'A Ayla ainda está avaliando.'}</p>
     {a && a.modelo && !a.essencial && a.junto.length > 0 && <p className={a.junto.length >= 20 ? 'hand-app-cascade big' : 'hand-app-cascade'}>
       {a.junto.length >= 20 ? 'Leva muita coisa junto: ' : 'Sai junto: '}{a.junto.length} {a.junto.length === 1 ? 'pacote' : 'pacotes'} ({a.junto.slice(0, 4).join(', ')}{a.junto.length > 4 ? '…' : ''}){a.libera ? `, libera ${a.libera}` : ''}.</p>}
-    {a && !a.modelo && app.origem !== 'manual' && <small className="panel-muted">Pela descrição do pacote (sem modelo local).</small>}
+    {a && !a.modelo && (app.origem === 'sistema' || app.origem === 'flatpak') && <small className="panel-muted">Pela descrição do pacote (sem modelo local).</small>}
     <div className="row-actions">
       <button className="ghost-button" onClick={onOpen}>Abrir</button>
       {canRemove && <button className="ghost-button danger-text" onClick={onRemove}>Desinstalar…</button>}
@@ -162,15 +184,16 @@ function Uninstall({ app, close, done }: { app: App; close: () => void; done: (n
       {previa && <>
         <p>{app.avaliacao?.desinstalar && app.avaliacao.modelo ? app.avaliacao.desinstalar : previa.explicacao}</p>
         {outros.length >= 20 && <p className="app-error">Atenção: isso leva {outros.length} pacotes junto. Confira a lista antes.</p>}
+        {previa.origem === 'appimage' && previa.arquivos.length > 0 && <><p className="hand-options-label">Vão para a Lixeira ({previa.arquivos.length}):</p><ul className="hand-pkg-list">{previa.arquivos.map(p => <li key={p}><code>{p}</code></li>)}</ul></>}
         {outros.length > 0 && <><p className="hand-options-label">Sairiam junto ({outros.length}):</p><ul className="hand-pkg-list">{outros.map(p => <li key={p}><code>{p}</code></li>)}</ul></>}
         {previa.libera && <p className="panel-muted">Libera {previa.libera}.</p>}
-        {previa.comando && <p className="panel-muted">Vai rodar <code>{previa.comando}</code>{previa.origem === 'sistema' ? '; o sistema pede a sua senha.' : '.'}</p>}
+        {previa.comando && previa.origem !== 'appimage' && <p className="panel-muted">Vai rodar <code>{previa.comando}</code>{previa.origem === 'sistema' ? '; o sistema pede a sua senha.' : '.'}</p>}
         {previa.origem === 'flatpak' && <p className="panel-muted">Os dados do app continuam em ~/.var/app/{previa.pacote}.</p>}
       </>}
       {error && <p role="alert" className="app-error">{error}</p>}
       <div className="row-actions dialog-actions">
         {step === 'confirmar'
-          ? <><span className="confirm-question">Tem certeza? Isso remove {outros.length ? `${outros.length + 1} pacotes` : 'o programa'} do computador.</span><button className="danger-action" onClick={() => void run()}>Sim, desinstalar</button><button className="ghost-button" onClick={() => setStep('ver')}>Voltar</button></>
+          ? <><span className="confirm-question">Tem certeza? {previa?.origem === 'appimage' ? `Isso manda ${previa.arquivos.length} arquivos para a Lixeira.` : `Isso remove ${outros.length ? `${outros.length + 1} pacotes` : 'o programa'} do computador.`}</span><button className="danger-action" onClick={() => void run()}>Sim, desinstalar</button><button className="ghost-button" onClick={() => setStep('ver')}>Voltar</button></>
           : <><button className="ghost-button" disabled={step === 'rodando'} onClick={close}>Cancelar</button>
             <button className="danger-action" disabled={!previa?.comando || step === 'rodando'} onClick={() => setStep('confirmar')}>{step === 'rodando' ? 'Desinstalando…' : 'Desinstalar'}</button></>}
       </div>
