@@ -1561,7 +1561,8 @@ mod tests {
         for c in ["find /home/feit -type d -iname '*fritchii*' 2>/dev/null | head -n 5", "find ~ -name '*.pdf'", "grep -ril \"senha\" ~/Documentos | sort | uniq -c",
             "du -sh ~/Downloads/* 2>&1 | sort -h | tail -n 3", "plocate -i wallpaper | head", "ls ~/Downloads | wc -l",
             // Maiores arquivos (relato de 12/12/2026: `ls -S` trazia pastas): só arquivos, tamanho legível.
-            "find /home/feit/Downloads -type f -printf '%s\\t%p\\n' 2>/dev/null | sort -rn | head -n 5 | numfmt --to=iec --field=1"] {
+            "find /home/feit/Downloads -type f -printf '%s\\t%p\\n' 2>/dev/null | sort -rn | head -n 5 | numfmt --to=iec --field=1",
+            "du -sh \"/home/feit/Downloads\"/*/ 2>/dev/null | sort -rh | head -n 5"] {
             assert_eq!(d(c), Some(Direto::Rodar), "{c}");
         }
         for c in ["find ~ -name a -exec rm {} +", "find ~ -name '*.tmp' -delete", "find ~ -fprint /tmp/x", "find ~ -fprintf /tmp/x '%p'", "sort -o ~/a.txt ~/b.txt", "sort -ro x y", "sort --output=x y", "sort --compress-program=sh x",
