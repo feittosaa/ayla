@@ -212,7 +212,8 @@ pub fn hand_atalho_mudar(state: tauri::State<'_, Core>, op: OpAtalho) -> Result<
     };
     match op {
         OpAtalho::Criar { mods, tecla, descricao, acao, arg, substituir } => {
-            let novo = Novo { id: novo_id(), combo: Combo::novo(&mods, &tecla), flags: String::new(), descricao, acao, arg, substitui: None };
+            let mut novo = Novo { id: novo_id(), combo: Combo::novo(&mods, &tecla), flags: String::new(), descricao, acao, arg, substitui: None };
+            atalhos::normalizar(&mut novo, crate::core::hand_agent::no_path);
             atalhos::validar(&novo)?;
             if let Some(c) = checar(&novo.combo, None, substituir, &mut mudancas)? { return Ok(c); }
             mudancas.novos.push(novo);

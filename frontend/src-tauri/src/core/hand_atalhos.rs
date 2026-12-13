@@ -290,12 +290,31 @@ pub fn validar(novo: &Novo) -> Result<(), String> {
     Ok(())
 }
 
+/// Ações do Hyprland que alguém pode escrever como se fossem um comando.
+const DISPATCHERS: &[&str] = &["workspace", "movetoworkspace", "movetoworkspacesilent", "togglespecialworkspace", "killactive", "togglefloating",
+    "fullscreen", "pseudo", "pin", "movefocus", "movewindow", "swapwindow", "resizeactive", "moveactive", "focusmonitor", "movecurrentworkspacetomonitor",
+    "focuswindow", "cyclenext", "swapnext", "layoutmsg", "togglegroup", "changegroupactive", "centerwindow", "focusurgentorlast", "focuscurrentorlast", "exit"];
+
+/// "Rodar um comando" com o nome de uma ação do Hyprland que não é programa (relato de
+/// 12/12/2026: `exec, movetoworkspacesilent 10` não fazia nada): vira a ação, com o resto de argumento.
+pub fn normalizar(novo: &mut Novo, existe: impl Fn(&str) -> bool) {
+    if novo.acao != "exec" { return; }
+    let arg = novo.arg.trim().to_string();
+    let (primeiro, resto) = arg.split_once(char::is_whitespace).map(|(a, b)| (a.to_string(), b.trim().to_string())).unwrap_or((arg.clone(), String::new()));
+    if DISPATCHERS.contains(&primeiro.as_str()) && !existe(&primeiro) {
+        novo.acao = primeiro;
+        novo.arg = resto;
+    }
+}
+
 /// Conteúdo do `ayla.conf`: primeiro os `unbind`, depois os atalhos novos.
 pub fn gerar(mudancas: &Mudancas) -> String {
     let mut out = String::from("# Gerado pela Ayla (Hand › Atalhos). Não edite: as mudanças por aqui são substituídas.\n# Desfaça pela Ayla ou apague este arquivo e a linha \"source\" dele em custom/keybinds.conf.\n\n");
     for c in &mudancas.desativados { out.push_str(&format!("unbind = {}, {}\n", c.mods_texto(), c.tecla)); }
     if !mudancas.desativados.is_empty() { out.push('\n'); }
     for n in &mudancas.novos {
+        let mut n = n.clone();
+        normalizar(&mut n, super::hand_agent::no_path);
         let mut flags: String = n.flags.chars().filter(|c| *c != 'd').collect();
         flags.push('d');
         // A descrição vai entre vírgulas: vírgulas nela quebrariam a linha.
@@ -368,6 +387,22 @@ pub fn restaurar(mudancas: &mut Mudancas, combo: &Combo) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn acao_do_hyprland_escrita_como_comando() {
+        let combo = Combo { mods: vec!["SUPER".into(), "SHIFT".into()], tecla: "0".into() };
+        let mut n = Novo { id: "x".into(), combo, flags: String::new(), descricao: "Mandar a janela para o workspace 10".into(), acao: "exec".into(), arg: "movetoworkspacesilent 10".into(), substitui: None };
+        normalizar(&mut n, |_| false);
+        assert_eq!((n.acao.as_str(), n.arg.as_str()), ("movetoworkspacesilent", "10"));
+        let mut prog = Novo { acao: "exec".into(), arg: "kitty -e htop".into(), ..n.clone() };
+        normalizar(&mut prog, |_| false);
+        assert_eq!(prog.acao, "exec", "programa de verdade continua comando");
+        let mut instalado = Novo { acao: "exec".into(), arg: "workspace 3".into(), ..n.clone() };
+        normalizar(&mut instalado, |p| p == "workspace");
+        assert_eq!(instalado.acao, "exec", "se existir um programa com esse nome, é ele");
+        let gerado = gerar(&Mudancas { desativados: vec![], novos: vec![Novo { acao: "exec".into(), arg: "movetoworkspacesilent 10".into(), ..n }] });
+        assert!(gerado.contains("bindd = SUPER SHIFT, 0, Mandar a janela para o workspace 10, movetoworkspacesilent, 10"), "{gerado}");
+    }
+
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
