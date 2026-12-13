@@ -17,7 +17,10 @@ pub enum Origem {
     /// Pacote do Fedora (dnf/rpm).
     Sistema,
     Flatpak,
-    /// Atalho sem pacote (criado à mão, AppImage, a própria Ayla): não se desinstala por aqui.
+    /// AppImage na pasta pessoal: desinstalar manda o arquivo, o atalho e o ícone para a Lixeira.
+    #[serde(rename = "appimage")]
+    AppImage,
+    /// Atalho sem pacote (criado à mão, a própria Ayla): não se desinstala por aqui.
     Manual,
 }
 
@@ -37,6 +40,9 @@ pub struct App {
     pub instalacao: String,
     /// Quando foi usado pela última vez (aproximado).
     pub uso: Option<Uso>,
+    /// AppImage: o que vai para a Lixeira ao desinstalar (o arquivo, o atalho e o ícone).
+    #[serde(skip)]
+    pub lixo: Vec<PathBuf>,
 }
 
 /// Último uso, pelo horário de acesso do executável (o sistema atualiza no máximo uma vez por
@@ -112,8 +118,11 @@ impl App {
     /// Chave da avaliação guardada: muda quando o programa é atualizado.
     pub fn chave(&self) -> String {
         match self.origem {
-            Origem::Sistema => format!("rpm:{}@{}", self.pacote, self.versao),
-            Origem::Flatpak => format!("flatpak:{}@{}", self.pacote, self.versao),
+            // Por programa, não só por pacote: um pacote pode trazer vários atalhos (o seletor de
+            // emoji vem no plasma-desktop) e cada um tem o seu resumo.
+            Origem::Sistema => format!("rpm:{}@{}:{}", self.pacote, self.versao, self.id),
+            Origem::Flatpak => format!("flatpak:{}@{}:{}", self.pacote, self.versao, self.id),
+            Origem::AppImage => format!("appimage:{}", self.id),
             Origem::Manual => format!("manual:{}", self.id),
         }
     }
@@ -257,18 +266,48 @@ pub fn icone_valido(path: &Path) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Pacotes
 
-/// `Exec=` da seção principal de um `.desktop`.
-fn exec_de(text: &str) -> Option<String> {
+/// Valor de uma chave (`Exec`, `TryExec`, `Icon`…) da seção principal de um `.desktop`.
+fn campo(text: &str, key: &str) -> Option<String> {
     let mut main = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') { main = line == "[Desktop Entry]"; continue; }
-        if main { if let Some(v) = line.strip_prefix("Exec=") { return Some(v.trim().to_string()); } }
+        if main { if let Some((k, v)) = line.split_once('=') { if k.trim() == key { return Some(v.trim().to_string()); } } }
     }
     None
 }
 
-/// Programas do menu com o arquivo `.desktop` e o `Exec=` de cada um.
-fn desktops() -> Vec<(hand::Programa, PathBuf, String)> {
+fn exec_de(text: &str) -> Option<String> { campo(text, "Exec") }
+
+/// AppImage do usuário por trás de um atalho: o arquivo e o que vai para a Lixeira ao
+/// desinstalar. Só quando o atalho está na pasta de atalhos do usuário (`atalhos`, normalmente
+/// `~/.local/share/applications`), o arquivo está na pasta
+/// pessoal e é um AppImage (extensão `.appimage` ou atalho marcado `X-AppImage-*`). O ícone só vai
+/// junto se for um arquivo da pasta pessoal que nenhum outro atalho usa.
+pub fn appimage(text: &str, desktop: &Path, home: &Path, atalhos: &Path, icones_usados: &HashMap<String, usize>) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let home = fs::canonicalize(home).ok()?;
+    let atalhos = fs::canonicalize(atalhos).ok()?;
+    if !desktop.starts_with(&atalhos) { return None; }
+    let alvo = campo(text, "TryExec").and_then(|t| executavel(&t)).or_else(|| campo(text, "Exec").and_then(|e| executavel(&e)))?;
+    let alvo = fs::canonicalize(alvo).ok()?;
+    let marcado = text.lines().any(|l| l.trim_start().starts_with("X-AppImage-"));
+    let extensao = alvo.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage"));
+    if !(alvo.starts_with(&home) && alvo.is_file() && (extensao || marcado)) { return None; }
+    let mut lixo = vec![alvo.clone(), desktop.to_path_buf()];
+    if let Some(icon) = campo(text, "Icon") {
+        let path = fs::canonicalize(&icon).unwrap_or_default();
+        if Path::new(&icon).is_absolute() && icones_usados.get(&icon) == Some(&1) && path.starts_with(&home) && path.is_file() && path != alvo { lixo.push(path); }
+    }
+    Some((alvo, lixo))
+}
+
+/// Caminho para mostrar, com `~` no lugar da pasta pessoal.
+pub fn curto(path: &Path) -> String {
+    let home = fs::canonicalize(hand::home()).unwrap_or_else(|_| hand::home());
+    path.strip_prefix(&home).map(|r| format!("~/{}", r.display())).unwrap_or_else(|_| path.display().to_string())
+}
+
+/// Programas do menu com o arquivo `.desktop`, o `Exec=` e o texto de cada um.
+fn desktops() -> Vec<(hand::Programa, PathBuf, String, String)> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for dir in hand::application_dirs() {
@@ -279,7 +318,7 @@ fn desktops() -> Vec<(hand::Programa, PathBuf, String)> {
             let id = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             if !seen.insert(id.clone()) { continue; }
             let Ok(text) = fs::read_to_string(&path) else { continue };
-            if let Some(program) = hand::parse_desktop(&id, &text) { out.push((program, fs::canonicalize(&path).unwrap_or(path), exec_de(&text).unwrap_or_default())); }
+            if let Some(program) = hand::parse_desktop(&id, &text) { let exec = exec_de(&text).unwrap_or_default(); out.push((program, fs::canonicalize(&path).unwrap_or(path), exec, text)); }
         }
     }
     out
@@ -332,10 +371,15 @@ fn icones() -> std::sync::Arc<Icones> {
 pub fn listar() -> Vec<App> {
     let icones = icones();
     let items = desktops();
-    let system: Vec<String> = items.iter().map(|(_, p, _)| p.to_string_lossy().into_owned()).filter(|p| !p.contains("/flatpak/")).collect();
+    let system: Vec<String> = items.iter().map(|(_, p, _, _)| p.to_string_lossy().into_owned()).filter(|p| !p.contains("/flatpak/")).collect();
     let owners = donos(&system);
     let flats = flatpaks();
-    let mut apps: Vec<App> = items.into_iter().map(|(p, path, exec)| {
+    let home = hand::home();
+    let atalhos = hand::application_dirs().into_iter().next().unwrap_or_default();
+    let mut icones_usados: HashMap<String, usize> = HashMap::new();
+    for (_, _, _, text) in &items { if let Some(icon) = campo(text, "Icon") { *icones_usados.entry(icon).or_default() += 1; } }
+    let mut apps: Vec<App> = items.into_iter().map(|(p, path, exec, text)| {
+        let mut lixo = Vec::new();
         let file = path.to_string_lossy().into_owned();
         let flatpak = file.contains("/flatpak/").then(|| flats.keys().filter(|id| p.id == **id || p.id.starts_with(&format!("{id}."))).max_by_key(|id| id.len()).cloned()).flatten();
         let (origem, pacote, versao, instalacao) = if let Some(id) = flatpak {
@@ -343,12 +387,15 @@ pub fn listar() -> Vec<App> {
             (Origem::Flatpak, id, v, inst)
         } else if let Some((name, version)) = owners.get(&file) {
             (Origem::Sistema, name.clone(), version.clone(), String::new())
+        } else if let Some((arquivo, arquivos)) = appimage(&text, &path, &home, &atalhos, &icones_usados) {
+            lixo = arquivos;
+            (Origem::AppImage, curto(&arquivo), String::new(), String::new())
         } else {
             (Origem::Manual, String::new(), String::new(), String::new())
         };
         let uso = if origem == Origem::Flatpak { uso_flatpak(&pacote, &instalacao) }
             else { executavel(&exec).as_deref().and_then(tempos).map(|(a, c)| uso_por_tempos(a, c)) };
-        App { icone: icones.achar(&p.icon).map(|i| i.to_string_lossy().into_owned()), id: p.id, name: p.name, comment: p.comment, origem, pacote, versao, instalacao, uso }
+        App { icone: icones.achar(&p.icon).map(|i| i.to_string_lossy().into_owned()), id: p.id, name: p.name, comment: p.comment, origem, pacote, versao, instalacao, uso, lixo }
     }).collect();
     apps.sort_by_key(|a| fold(&a.name));
     apps
@@ -430,7 +477,9 @@ pub fn simular(pacote: &str) -> Result<Simulacao, String> {
 pub fn avaliacao_basica(app: &App, resumo_pacote: &str, sim: Option<&Simulacao>, protegidos: &[String]) -> Avaliacao {
     let resumo = if !app.comment.is_empty() { app.comment.clone() } else { resumo_pacote.to_string() };
     match app.origem {
-        Origem::Manual => Avaliacao { resumo, desinstalar: "Não veio de um pacote (atalho criado à mão, AppImage ou a própria Ayla): não dá para desinstalar por aqui.".into(), ..Default::default() },
+        Origem::Manual => Avaliacao { resumo, desinstalar: "Não veio de um pacote (atalho criado à mão ou a própria Ayla): não dá para desinstalar por aqui.".into(), ..Default::default() },
+        Origem::AppImage => Avaliacao { resumo, desinstalar: format!("O AppImage ({}) e o atalho do menu{} vão para a Lixeira, de onde dá para recuperar. Configurações e dados do programa continuam.",
+            app.pacote, if app.lixo.len() > 2 { ", com o ícone," } else { "" }), ..Default::default() },
         Origem::Flatpak => Avaliacao { resumo, desinstalar: format!("Sai só o app (Flatpak, {}). Os dados dele ficam em ~/.var/app/{}.", if app.instalacao == "user" { "só deste usuário" } else { "do sistema" }, app.pacote), ..Default::default() },
         Origem::Sistema => {
             let junto: Vec<String> = sim.map(|s| s.sairiam.iter().filter(|p| **p != app.pacote).cloned().collect()).unwrap_or_default();
@@ -460,13 +509,15 @@ pub fn descricoes(pacotes: &[String]) -> HashMap<String, (String, String)> {
 }
 
 /// Pedido ao modelo local para um lote de programas.
-pub fn avaliacao_pedido(itens: &[(String, &App, String, String, &Avaliacao)]) -> Vec<Value> {
+/// `irmaos`: pacote → nomes dos programas que vêm nele (o atalho avaliado é um deles).
+pub fn avaliacao_pedido(itens: &[(String, &App, String, String, &Avaliacao)], irmaos: &HashMap<String, Vec<String>>) -> Vec<Value> {
     let lista: Vec<Value> = itens.iter().map(|(chave, app, resumo, descricao, base)| json!({
         "chave": chave, "nome": app.name, "pacote": app.pacote, "origem": app.origem, "comentario": app.comment, "resumo_do_pacote": resumo,
+        "outros_programas_do_pacote": irmaos.get(&app.pacote).into_iter().flatten().filter(|n| **n != app.name).take(8).collect::<Vec<_>>(),
         "descricao": descricao, "pacotes_que_sairiam_junto": base.junto.len(), "alguns_deles": base.junto.iter().take(25).collect::<Vec<_>>(), "essencial": base.essencial,
     })).collect();
     vec![
-        json!({"role":"system","content":"Você explica programas instalados no Fedora Linux para uma pessoa leiga, em português do Brasil. Para cada programa, escreva: \"resumo\": o que ele faz neste sistema, em uma frase curta (até 20 palavras), concreta (\"Gerenciador de arquivos do GNOME\", \"Toca música do Spotify\"). \"desinstalar\": o que a pessoa perde ao desinstalar, em uma frase curta e concreta (\"Você perde o gerenciador de arquivos; as pastas continuam lá.\"). Use \"alguns_deles\" (pacotes que o sistema removeria junto) só para dizer o que mais deixaria de funcionar (\"o KDE inteiro sairia junto\", \"as máquinas virtuais param\"); não liste nomes de pacotes nem diga quantos são, a Ayla já mostra a lista. Se \"essencial\" for true, diga só que é parte do sistema. Não invente recursos; se não souber, use a descrição. Responda só o JSON."}),
+        json!({"role":"system","content":"Você explica programas instalados no Fedora Linux para uma pessoa leiga, em português do Brasil. \"nome\" e \"comentario\" dizem qual é o programa (o atalho do menu); \"pacote\" é só de onde ele vem e pode trazer muito mais coisa. Para cada programa, escreva: \"resumo\": o que esse programa faz (pelo nome e pelo comentário, não pelo pacote), em uma frase curta (até 20 palavras), concreta (\"Gerenciador de arquivos do GNOME\", \"Toca música do Spotify\"). \"desinstalar\": o que a pessoa perde ao desinstalar, em uma frase curta e concreta (\"Você perde o gerenciador de arquivos; as pastas continuam lá.\"). Use \"alguns_deles\" (pacotes que o sistema removeria junto) só para dizer o que mais deixaria de funcionar (\"o KDE inteiro sairia junto\", \"as máquinas virtuais param\"); não liste nomes de pacotes nem diga quantos são, a Ayla já mostra a lista. Se \"outros_programas_do_pacote\" não estiver vazio, o programa não sai sozinho: em \"desinstalar\", diga que ele só sai junto com o pacote inteiro e o que mais se perde. Se \"essencial\" for true, diga só que é parte do sistema. Não invente recursos; se não souber, use a descrição. Responda só o JSON."}),
         json!({"role":"user","content": serde_json::to_string(&lista).unwrap_or_default()}),
     ]
 }
@@ -502,7 +553,8 @@ pub fn comando_desinstalar(app: &App) -> Option<(String, Vec<String>)> {
     match app.origem {
         Origem::Sistema => Some(("pkexec".into(), vec!["dnf".into(), "remove".into(), "-y".into(), app.pacote.clone()])),
         Origem::Flatpak => Some(("flatpak".into(), vec!["uninstall".into(), "-y".into(), "--noninteractive".into(), if app.instalacao == "user" { "--user".into() } else { "--system".into() }, app.pacote.clone()])),
-        Origem::Manual => None,
+        Origem::AppImage if !app.lixo.is_empty() => Some(("gio".into(), ["trash".to_string(), "--".into()].into_iter().chain(app.lixo.iter().map(|p| p.display().to_string())).collect())),
+        Origem::AppImage | Origem::Manual => None,
     }
 }
 
@@ -528,7 +580,7 @@ mod tests {
         for p in ["systemd-container", "gnome-shell-extension-apps-menu", "polkit-kde", "kernel-tools", "setup-extra", "flatpak-kcm"] { assert!(!essencial(p, &prot), "{p} não é essencial"); }
         assert!(!essencial("nautilus", &prot));
         assert!(!essencial("vlc", &prot));
-        let app = App { id: "x".into(), name: "X".into(), comment: String::new(), icone: None, origem: Origem::Sistema, pacote: "nautilus".into(), versao: "1".into(), instalacao: String::new(), uso: None };
+        let app = App { id: "x".into(), name: "X".into(), comment: String::new(), icone: None, origem: Origem::Sistema, pacote: "nautilus".into(), versao: "1".into(), instalacao: String::new(), uso: None, lixo: vec![] };
         let sim = Simulacao { sairiam: vec!["nautilus".into(), "systemd".into()], libera: "1 MiB".into(), instalado: true, recusado: false };
         assert!(avaliacao_basica(&app, "", Some(&sim), &prot).essencial, "levaria junto algo essencial");
         let sim = Simulacao { sairiam: vec!["nautilus".into(), "papers-nautilus".into()], libera: "15 MiB".into(), instalado: true, recusado: false };
@@ -544,13 +596,54 @@ mod tests {
         let wanted: HashSet<String> = ["/usr/share/applications/a.desktop".to_string()].into();
         let text = "nautilus\t49.5\t/usr/bin/nautilus\nnautilus\t49.5\t/usr/share/applications/a.desktop\n";
         assert_eq!(ler_donos(text, &wanted).get("/usr/share/applications/a.desktop"), Some(&("nautilus".into(), "49.5".into())));
-        let mut app = App { id: "a".into(), name: "A".into(), comment: String::new(), icone: None, origem: Origem::Sistema, pacote: "nautilus".into(), versao: "1".into(), instalacao: String::new(), uso: None };
+        let mut app = App { id: "a".into(), name: "A".into(), comment: String::new(), icone: None, origem: Origem::Sistema, pacote: "nautilus".into(), versao: "1".into(), instalacao: String::new(), uso: None, lixo: vec![] };
         assert_eq!(comando_desinstalar(&app).unwrap().1, vec!["dnf", "remove", "-y", "nautilus"]);
         app.origem = Origem::Flatpak; app.pacote = "com.spotify.Client".into(); app.instalacao = "system".into();
         assert_eq!(comando_desinstalar(&app).unwrap(), ("flatpak".into(), vec!["uninstall".into(), "-y".into(), "--noninteractive".into(), "--system".into(), "com.spotify.Client".into()]));
         app.origem = Origem::Manual;
         assert!(comando_desinstalar(&app).is_none());
         assert_ne!(App { versao: "2".into(), ..app.clone() }.chave(), App { origem: Origem::Sistema, ..app }.chave());
+    }
+
+    #[test]
+    fn appimage_vai_para_a_lixeira_so_da_pasta_pessoal() {
+        let dir = std::env::temp_dir().join(format!("ayla-appimage-{}", std::process::id()));
+        let home = dir.join("home");
+        let apps = home.join(".local/share/applications");
+        fs::create_dir_all(&apps).unwrap();
+        fs::create_dir_all(home.join("AppImages/.icons")).unwrap();
+        let arquivo = home.join("AppImages/x.AppImage");
+        fs::write(&arquivo, b"elf").unwrap();
+        let icone = home.join("AppImages/.icons/x");
+        fs::write(&icone, b"png").unwrap();
+        let desktop = apps.join("x.desktop");
+        let texto = format!("[Desktop Entry]\nType=Application\nName=X\nIcon={}\nExec=env DESKTOPINTEGRATION=1 {} %U\n", icone.display(), arquivo.display());
+        fs::write(&desktop, &texto).unwrap();
+        let desktop = fs::canonicalize(&desktop).unwrap();
+        let mut usados = HashMap::from([(icone.display().to_string(), 1)]);
+        let (alvo, lixo) = appimage(&texto, &desktop, &home, &apps, &usados).expect("é AppImage");
+        assert_eq!(alvo, fs::canonicalize(&arquivo).unwrap());
+        assert_eq!(lixo.len(), 3, "arquivo, atalho e ícone");
+        usados.insert(icone.display().to_string(), 2);
+        assert_eq!(appimage(&texto, &desktop, &home, &apps, &usados).unwrap().1.len(), 2, "ícone usado por outro atalho fica");
+        // Atalho fora de ~/.local/share/applications, programa comum ou arquivo fora da pasta pessoal: não.
+        assert!(appimage(&texto, &dir.join("x.desktop"), &home, &apps, &usados).is_none());
+        assert!(appimage("[Desktop Entry]\nExec=/bin/sh\nX-AppImage-Name=X\n", &desktop, &home, &apps, &usados).is_none());
+        let script = home.join("bin-x");
+        fs::write(&script, b"#!/bin/sh").unwrap();
+        assert!(appimage(&format!("[Desktop Entry]\nExec={}\n", script.display()), &desktop, &home, &apps, &usados).is_none(), "sem extensão nem marca");
+        assert!(appimage(&format!("[Desktop Entry]\nExec={}\nX-AppImage-Name=X\n", script.display()), &desktop, &home, &apps, &usados).is_some(), "marcado pelo atalho");
+        let app = App { id: "x".into(), name: "X".into(), comment: String::new(), icone: None, origem: Origem::AppImage, pacote: "~/AppImages/x.AppImage".into(), versao: String::new(), instalacao: String::new(), uso: None, lixo };
+        let (programa, args) = comando_desinstalar(&app).unwrap();
+        assert_eq!((programa.as_str(), &args[..2]), ("gio", &["trash".to_string(), "--".to_string()][..]));
+        assert!(avaliacao_basica(&app, "", None, &[]).desinstalar.contains("Lixeira"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn avaliacao_guardada_por_programa_nao_por_pacote() {
+        let app = App { id: "org.kde.plasma.emojier".into(), name: "Seletor de emoji".into(), comment: String::new(), icone: None, origem: Origem::Sistema, pacote: "plasma-desktop".into(), versao: "6".into(), instalacao: String::new(), uso: None, lixo: vec![] };
+        assert_ne!(app.chave(), App { id: "org.kde.plasmashell".into(), ..app.clone() }.chave());
     }
 
     #[test]

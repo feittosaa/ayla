@@ -47,9 +47,15 @@ pub async fn hand_programas_avaliar(state: tauri::State<'_, Core>, events: Chann
     result
 }
 
+/// Só pacotes (do sistema ou Flatpak) passam pelo modelo; AppImages e atalhos à mão ficam com o
+/// comentário do atalho e o texto fixo.
+fn modelo_avalia(app: &App) -> bool { matches!(app.origem, Origem::Sistema | Origem::Flatpak) }
+
 async fn avaliar(state: &Core, events: &Channel<Value>) -> Result<Value, String> {
     let path = cache_path(state);
     let apps = tauri::async_runtime::spawn_blocking(programas::listar).await.map_err(|_| "Falha ao listar os programas")?;
+    let mut irmaos: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for a in apps.iter().filter(|a| modelo_avalia(a)) { irmaos.entry(a.pacote.clone()).or_default().push(a.name.clone()); }
     let mut cache = programas::cache_load(&path);
     // Avaliações de programas que saíram ou mudaram de versão não servem mais.
     let atuais: std::collections::HashSet<String> = apps.iter().map(App::chave).collect();
@@ -60,7 +66,7 @@ async fn avaliar(state: &Core, events: &Channel<Value>) -> Result<Value, String>
     let model = models::choose(&state.models()?, Capability::Text, state.budget(&prefs), prefs.context_tokens, None).ok();
     let mut seen = std::collections::HashSet::new();
     let pendentes: Vec<App> = apps.into_iter().filter(|a| seen.insert(a.chave()))
-        .filter(|a| cache.get(&a.chave()).is_none_or(|c| !c.modelo && model.is_some() && a.origem != Origem::Manual)).collect();
+        .filter(|a| cache.get(&a.chave()).is_none_or(|c| !c.modelo && model.is_some() && modelo_avalia(a))).collect();
     let total = pendentes.len();
     if total == 0 { return Ok(json!({"avaliados": 0})); }
     let _ = events.send(json!({"feitos": 0, "total": total}));
@@ -78,11 +84,11 @@ async fn avaliar(state: &Core, events: &Channel<Value>) -> Result<Value, String>
             (a.chave(), programas::avaliacao_basica(a, &resumo, simulacoes.get(i).and_then(Option::as_ref), &protegidos), resumo, descricao)
         }).collect();
         if let Some(model) = &model {
-            let itens: Vec<(String, &App, String, String, &Avaliacao)> = lote.iter().filter(|a| a.origem != Origem::Manual)
+            let itens: Vec<(String, &App, String, String, &Avaliacao)> = lote.iter().filter(|a| modelo_avalia(a))
                 .map(|a| { let b = base.iter().find(|b| b.0 == a.chave()).expect("base"); (b.0.clone(), a, b.2.clone(), b.3.clone(), &b.1) }).collect();
             if !itens.is_empty() {
                 let token = CancellationToken::new();
-                if let Ok(raw) = state.runtime.complete_json_sized(model, &prefs, programas::avaliacao_pedido(&itens), programas::avaliacao_schema(), 900, 0.2, &token).await {
+                if let Ok(raw) = state.runtime.complete_json_sized(model, &prefs, programas::avaliacao_pedido(&itens, &irmaos), programas::avaliacao_schema(), 900, 0.2, &token).await {
                     let textos = programas::ler_avaliacao(&raw);
                     for (chave, avaliacao, _, _) in base.iter_mut() {
                         if let Some((resumo, desinstalar)) = textos.get(chave) {
@@ -126,7 +132,7 @@ pub async fn hand_programa_previa(id: String) -> Result<Value, String> {
         let sim = (app.origem == Origem::Sistema).then(|| programas::simular(&app.pacote)).transpose()?;
         let avaliacao = programas::avaliacao_basica(&app, "", sim.as_ref(), &protegidos);
         let comando = programas::comando_desinstalar(&app).map(|(p, a)| format!("{p} {}", a.join(" ")));
-        Ok(json!({"origem": app.origem, "pacote": app.pacote, "sairiam": sim.as_ref().map(|s| s.sairiam.clone()).unwrap_or_default(),
+        Ok(json!({"origem": app.origem, "pacote": app.pacote, "arquivos": app.lixo.iter().map(|p| programas::curto(p)).collect::<Vec<_>>(), "sairiam": sim.as_ref().map(|s| s.sairiam.clone()).unwrap_or_default(),
             "libera": sim.as_ref().map(|s| s.libera.clone()).unwrap_or_default(), "essencial": avaliacao.essencial, "explicacao": avaliacao.desinstalar,
             "comando": if avaliacao.essencial { None } else { comando }}))
     }).await.map_err(|_| "A simulação parou")?

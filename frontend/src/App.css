@@ -254,7 +254,7 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .athena-item small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ayla-text-faint); font-size: 12px; }
 .athena-status { font-size: 12px; color: var(--ayla-text-faint); }
 .athena-empty { color: var(--ayla-text-faint); }
-.athena-welcome { margin: auto; max-width: 560px; display: flex; flex-direction: column; gap: var(--space-12); color: var(--ayla-text-soft); }
+.athena-welcome { margin: auto; max-width: 560px; padding: 0 var(--space-20); box-sizing: content-box; display: flex; flex-direction: column; gap: var(--space-12); color: var(--ayla-text-soft); }
 .athena-welcome h1 { margin: 0; color: var(--ayla-text); }
 .athena-git { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-10) var(--space-8) 0; border-top: 1px solid var(--ayla-border-soft); font-size: 13px; color: var(--ayla-text-soft); }
 .athena-git small { color: var(--ayla-text-faint); font-size: 12px; }
@@ -559,7 +559,8 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .panel-files li > span:last-child { color: var(--ayla-text-soft); }
 .change-kind { flex: 0 0 14px; font-family: var(--ayla-font-mono); font-size: 11px; font-weight: 700; text-align: center; }
 .change.novo .change-kind { color: var(--ayla-change-added); } .change.modificado .change-kind { color: var(--ayla-change-modified); } .change.apagado .change-kind { color: var(--ayla-change-deleted); } .change.renomeado .change-kind { color: var(--ayla-change-renamed); } .change.conflito .change-kind { color: var(--ayla-change-conflict); }
-@media (max-width: 980px) { .athena-panel { flex-basis: 240px; } }
+/* Janela estreita (meia tela): as laterais, com a largura que a pessoa arrastou, não espremem a nota. */
+@media (max-width: 1000px) { .athena-sidebar { max-width: 30%; } .athena-panel { max-width: 28%; } }
 /* Arrastar notas e pastas: para uma pasta (mover) ou para uma tela (abrir; nas laterais, dividir). */
 .athena.dragging, .athena.dragging * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
 .drag-ghost { position: fixed; z-index: 100; max-width: 260px; padding: var(--space-5) var(--space-10); border-radius: calc(8px * var(--ayla-round, 1)); background: var(--ayla-panel); border: 1px solid var(--ayla-border); box-shadow: 0 8px 24px var(--ayla-shade-53); color: var(--ayla-text); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }

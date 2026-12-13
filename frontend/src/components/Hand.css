@@ -123,7 +123,7 @@
 .hand-bind-group h3 { margin: var(--space-10) 0 var(--space-4); font-family: var(--hand-mono); font-size: 12px; font-weight: 500; color: var(--ayla-text-faint); }
 .hand-bind-group h3::before { content: '## '; color: var(--ayla-accent); opacity: .7; }
 .hand-binds { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--ayla-border-soft); }
-.hand-binds > li { display: grid; grid-template-columns: minmax(150px, 230px) 1fr auto; align-items: center; gap: var(--space-4) var(--space-12); padding: var(--space-7) var(--space-4); border-bottom: 1px solid var(--ayla-border-soft); }
+.hand-binds > li { display: grid; grid-template-columns: minmax(120px, min(230px, 30%)) minmax(0, 1fr) auto; align-items: center; gap: var(--space-4) var(--space-12); padding: var(--space-7) var(--space-4); border-bottom: 1px solid var(--ayla-border-soft); }
 .hand-binds > li.off { opacity: .55; }
 .hand-binds > li.off .hand-keys kbd { text-decoration: line-through; }
 .hand-keys { display: inline-flex; flex-wrap: wrap; gap: var(--space-3); }
