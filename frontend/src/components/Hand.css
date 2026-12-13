@@ -248,3 +248,6 @@
 .hand-grub-sync h3 { margin: 0; font-family: var(--hand-mono); font-size: 12px; font-weight: 500; color: var(--ayla-text-faint); }
 .hand-grub-sync h3::before { content: '## '; color: var(--ayla-accent); opacity: .7; }
 .hand-grub-sync .hand-dot-file small { margin-left: auto; }
+
+/* Passo da macro que já existe como atalho do sistema. */
+.hand-step-hint { flex-basis: 100%; color: var(--ayla-accent); font-size: 12px; }

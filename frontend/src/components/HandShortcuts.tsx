@@ -58,6 +58,25 @@ function describe(a: Pick<Atalho, 'acao' | 'arg' | 'descricao'>) {
 const comboLabel = (c: Combo) => [...c.mods.map(m => MOD_LABEL[m] ?? m), keyLabel(c.tecla)].filter(Boolean);
 const actionLabel = (a: Pick<Atalho, 'acao' | 'arg'>) => a.acao === 'exec' ? a.arg : `${a.acao}${a.arg ? ` ${a.arg}` : ''}`;
 const plain = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const MOD_ALIAS: Record<string, string> = { super: 'super', mod4: 'super', win: 'super', meta: 'super', ctrl: 'ctrl', control: 'ctrl', shift: 'shift', alt: 'alt', mod1: 'alt' };
+/** Atalho do sistema que faz o mesmo que um passo da macro (pedido do usuário, 12/12/2026): a
+ * mesma combinação de teclas ou um atalho que abre o mesmo programa. */
+function atalhoDoPasso(p: Passo, atalhos: Atalho[]): Atalho | undefined {
+  const ativos = atalhos.filter(a => a.estado === 'ativo' && !a.submapa);
+  if (p.tipo === 'teclas') {
+    const partes = p.atalho.toLowerCase().split('+').map(x => x.trim()).filter(Boolean);
+    if (!partes.length) return undefined;
+    const tecla = partes[partes.length - 1];
+    const mods = partes.slice(0, -1).map(m => MOD_ALIAS[m] ?? m).sort().join(' ');
+    return ativos.find(a => keyLabel(a.combo.tecla).toLowerCase() === tecla && a.combo.mods.map(m => MOD_ALIAS[m.toLowerCase()] ?? m.toLowerCase()).sort().join(' ') === mods);
+  }
+  if (p.tipo === 'abrir' && p.programa) {
+    const id = p.programa.replace(/\.desktop$/, '').toLowerCase();
+    const curto = id.split('.').pop() ?? id;
+    return ativos.find(a => a.acao === 'exec' && (a.arg.toLowerCase().includes(id) || new RegExp(`(^|[\\s/])${curto.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`).test(a.arg.toLowerCase())));
+  }
+  return undefined;
+}
 
 /** Tecla do navegador → nome do Hyprland (XKB). */
 function hyprKey(code: string): string | null {
@@ -289,7 +308,7 @@ function Macros({ atalhos, reloadShortcuts, fail, active }: { atalhos: Atalho[];
     try { await native('hand_macro_rodar', { id: m.id, espera: 3 }); setNotice(`“${m.nome}” terminou.`); }
     catch (e) { setNotice(''); fail(e); }
   }
-  if (editing) return <MacroEditor initial={editing} binario={state?.binario ?? 'ayla'} falta={state?.falta ?? null} shortcut={shortcutOf(editing.id)} fail={fail}
+  if (editing) return <MacroEditor initial={editing} binario={state?.binario ?? 'ayla'} falta={state?.falta ?? null} shortcut={shortcutOf(editing.id)} atalhos={atalhos} fail={fail}
     close={saved => { setEditing(null); if (saved) { setNotice(`Macro “${saved}” salva.`); void load(); void reloadShortcuts(); } }} />;
   return <>
     <p className="panel-muted">Uma macro repete teclado e mouse: monte passo a passo ou grave o que você faz. Rode pelo botão ou por um atalho.</p>
@@ -311,7 +330,7 @@ function Macros({ atalhos, reloadShortcuts, fail, active }: { atalhos: Atalho[];
   </>;
 }
 
-function MacroEditor({ initial, binario, falta, shortcut, fail, close }: { initial: Macro; binario: string; falta: string | null; shortcut?: Atalho; fail: (e: unknown) => void; close: (saved?: string) => void }) {
+function MacroEditor({ initial, binario, falta, shortcut, atalhos, fail, close }: { initial: Macro; binario: string; falta: string | null; shortcut?: Atalho; atalhos: Atalho[]; fail: (e: unknown) => void; close: (saved?: string) => void }) {
   const [nome, setNome] = useState(initial.nome);
   const [passos, setPassos] = useState<Passo[]>(initial.passos);
   const [recording, setRecording] = useState(false);
@@ -372,6 +391,7 @@ function MacroEditor({ initial, binario, falta, shortcut, fail, close }: { initi
           : p.tipo === 'abrir' ? <select aria-label="Programa" value={p.programa} onChange={e => set(i, { ...p, programa: e.target.value, nome: programas.find(x => x.id === e.target.value)?.name ?? e.target.value })}>
               <option value="">Escolha…</option>{programas.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
           : <span className="hand-step-text">{what}</span>}
+        {(() => { const a = atalhoDoPasso(p, atalhos); return a ? <small className="hand-step-hint">Já tem atalho: {comboLabel(a.combo).join('+')}{describe(a) ? ` (${describe(a)})` : ''}</small> : null; })()}
         <span className="row-actions">
           <button type="button" className="icon-button" aria-label="Subir passo" onClick={() => move(i, -1)} disabled={i === 0}>↑</button>
           <button type="button" className="icon-button" aria-label="Descer passo" onClick={() => move(i, 1)} disabled={i === passos.length - 1}>↓</button>

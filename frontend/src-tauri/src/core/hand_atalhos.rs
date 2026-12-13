@@ -233,7 +233,8 @@ pub fn ler_configuracao(hypr: &Path) -> Vec<Atalho> {
                         } else { ler(&target, hypr, ayla, out, vars, seen, depth + 1); }
                         continue;
                     }
-                    "submap" => { let v = sem_comentario(value).0.trim().to_string(); submapa = if v == "reset" { String::new() } else { v }; continue; }
+                    "submap" => { let v = sem_comentario(value).0.trim().to_string(); // `global` é o mapa principal quando a configuração usa um catchall (`submap = global`).
+                        submapa = if v == "reset" || v == "global" { String::new() } else { v }; continue; }
                     _ => {}
                 }
             }
@@ -407,6 +408,11 @@ mod tests {
         assert!(t.oculto);
         assert_eq!(t.estado, Estado::Desativado, "unbind no arquivo pessoal");
         assert_eq!(list.iter().find(|a| a.combo.tecla == "Escape").unwrap().submapa, "resize");
+        // Catchall dos dotfiles (relato de 12/12/2026): `submap = global` é o mapa principal.
+        let dir2 = temp("config-global");
+        fs::write(dir2.join("hyprland.conf"), "submap = global\nbind = SUPER SHIFT, 1, movetoworkspacesilent, 1\n").unwrap();
+        let g = ler_configuracao(&dir2);
+        assert_eq!((g.len(), g[0].submapa.as_str(), g[0].combo.tecla.as_str()), (1, "", "1"));
         assert_eq!(list.iter().find(|a| a.combo.tecla == "B").unwrap().fonte, Fonte::Pessoal);
         fs::remove_dir_all(&dir).unwrap();
     }
