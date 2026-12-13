@@ -997,6 +997,31 @@ async fn ciclo(state: &Core, id: &str, events: &Channel<Value>, token: &Cancella
     let dir = input_dir(state);
     fs::create_dir_all(&dir).map_err(|_| "Não foi possível preparar o Hand")?;
     let tela = dir.join("tela.jpg");
+    // Primeiro os passos que não precisam olhar a tela (abrir, digitar), em ordem, só no começo.
+    let (plano_inicial, ja_feitos) = with_tarefa(id, |t| (t.plano.clone(), t.passos))?;
+    if ja_feitos == 0 {
+        let mut todos = true;
+        for passo in &plano_inicial {
+            let Some(acoes) = hand_agent::passo_direto(passo) else { todos = false; break };
+            for acao in acoes {
+                if token.is_cancelled() { return Ok(json!({"estado":"parada","mensagem":"Parei."})); }
+                let texto = hand_agent::descrever(&acao);
+                let abrir = acao.acao == Ato::AbrirPrograma;
+                let feito = { let (dir, acao) = (dir.clone(), acao.clone()); tauri::async_runtime::spawn_blocking(move || {
+                    let monitor = hand_agent::monitor_em_foco()?;
+                    agir(&dir, &monitor, &acao)
+                }).await.map_err(|_| "O Hand parou")? };
+                let linha = match &feito { Ok(()) => texto.clone(), Err(e) => format!("{texto} (falhou: {e})") };
+                with_tarefa(id, |t| { t.feitos.push(linha.clone()); t.passos += 1; })?;
+                let _ = events.send(json!({"type":"passo","texto": linha}));
+                if feito.is_err() { todos = false; break; }
+                // O programa recém-aberto precisa de um instante para receber o teclado.
+                tokio::time::sleep(std::time::Duration::from_millis(if abrir { 1500 } else { 300 })).await;
+            }
+            if !todos { break; }
+        }
+        if todos && !plano_inicial.is_empty() { return Ok(json!({"estado":"concluida","mensagem":"Pronto."})); }
+    }
     loop {
         if token.is_cancelled() { return Ok(json!({"estado":"parada","mensagem":"Parei."})); }
         let (objetivo, plano, feitos, passos) = with_tarefa(id, |t| (t.objetivo.clone(), t.plano.clone(), t.feitos.clone(), t.passos))?;
@@ -1016,6 +1041,9 @@ async fn ciclo(state: &Core, id: &str, events: &Channel<Value>, token: &Cancella
         if token.is_cancelled() { return Ok(json!({"estado":"parada","mensagem":"Parei."})); }
         let acao = hand_agent::ler_acao(&raw).ok_or("O modelo não respondeu com uma ação válida")?;
         let texto = hand_agent::descrever(&acao);
+        if acao.acao != Ato::Concluido && hand_agent::repetindo(&feitos, &texto) {
+            return Ok(json!({"estado":"limite","mensagem":format!("A tela não respondeu como eu esperava: ia repetir “{texto}” pela terceira vez, então parei.")}));
+        }
         if acao.acao == Ato::Concluido {
             return Ok(json!({"estado":"concluida","mensagem": if acao.motivo.trim().is_empty() { "Pronto.".to_string() } else { acao.motivo.trim().to_string() }}));
         }

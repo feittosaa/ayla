@@ -203,11 +203,46 @@ A imagem é a tela agora ({largura}×{altura}). Escolha UMA próxima ação. Coo
 Ações: clicar, clique_duplo, clique_direito (com x,y); digitar (texto); teclas (texto = atalho, ex.: \"ctrl+l\", \"enter\"); \
 rolar (texto = \"cima\" ou \"baixo\"); abrir_programa (texto = nome); esperar (a tela ainda está carregando); \
 concluido (a tarefa terminou; motivo = resumo); perguntar (precisa da pessoa; motivo = a pergunta).\n\
+Para escrever números ou texto (contas, campos, buscas), use digitar com o texto inteiro de uma vez, nunca clicar tecla por tecla. \
+Se a última ação não mudou a tela, não a repita: tente outro caminho ou use perguntar. \
 Marque irreversivel=true antes de enviar, publicar, comprar, pagar, apagar, confirmar ou digitar senha. \
 Nunca digite senhas: use perguntar. motivo: frase curta em português do que a ação faz.",
         plano.iter().enumerate().map(|(i, p)| format!("{}. {p}", i + 1)).collect::<Vec<_>>().join("\n"),
         if feitos.is_empty() { "(nada ainda)".to_string() } else { feitos.iter().rev().take(12).rev().cloned().collect::<Vec<_>>().join("\n") },
     )
+}
+
+/// Passo do plano que não precisa olhar a tela (relato de 12/12/2026: a calculadora levou minutos
+/// clicando tecla por tecla e errou). "Abrir o X" abre pelo menu; "Digitar T [e apertar Enter]"
+/// digita direto. Outros passos ficam para o ciclo com visão.
+pub fn passo_direto(passo: &str) -> Option<Vec<Acao>> {
+    let p = passo.trim().trim_end_matches('.');
+    let baixo = p.to_lowercase();
+    let acao = |acao: Tipo, texto: &str, motivo: &str| Acao { acao, x: 0.0, y: 0.0, texto: texto.to_string(), motivo: motivo.to_string(), irreversivel: false };
+    for prefixo in ["abrir o ", "abrir a ", "abrir os ", "abrir as ", "abrir "] {
+        if let Some(resto) = baixo.strip_prefix(prefixo) {
+            let nome = p[p.len() - resto.len()..].trim().trim_matches(['"', '“', '”', '\'']);
+            if nome.is_empty() || nome.split_whitespace().count() > 4 { return None; }
+            return Some(vec![acao(Tipo::AbrirPrograma, nome, &format!("Abrir {nome}"))]);
+        }
+    }
+    let resto = baixo.strip_prefix("digitar ")?;
+    let mut texto = p[p.len() - resto.len()..].trim().to_string();
+    let mut enter = false;
+    for fim in [" e apertar enter", " e pressionar enter", " e teclar enter", " e dar enter", " e aperte enter"] {
+        if texto.to_lowercase().ends_with(fim) { texto.truncate(texto.len() - fim.len()); enter = true; break; }
+    }
+    let texto = texto.trim().trim_matches(['"', '“', '”', '\'']).to_string();
+    // Só texto concreto: "o nome do arquivo", "a senha" e afins precisam de quem olha.
+    if texto.is_empty() || texto.chars().count() > 200 || ["o ", "a ", "os ", "as ", "um ", "uma "].iter().any(|a| texto.to_lowercase().starts_with(a)) || super::hand::fold(&texto).contains("senha") { return None; }
+    let mut acoes = vec![acao(Tipo::Digitar, &texto, &format!("Digitar {texto}"))];
+    if enter { acoes.push(acao(Tipo::Teclas, "enter", "Apertar Enter")); }
+    Some(acoes)
+}
+
+/// A mesma ação três vezes seguidas: a tela não está respondendo como o modelo espera.
+pub fn repetindo(feitos: &[String], proxima: &str) -> bool {
+    feitos.len() >= 2 && feitos[feitos.len() - 2..].iter().all(|f| f == proxima)
 }
 
 pub fn acao_schema() -> Value {
@@ -247,6 +282,24 @@ pub fn descrever(acao: &Acao) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn passos_diretos_e_repeticao() {
+        let abrir = super::passo_direto("Abrir a Calculadora").unwrap();
+        assert_eq!((abrir[0].acao.clone(), abrir[0].texto.as_str()), (super::Tipo::AbrirPrograma, "Calculadora"));
+        let digitar = super::passo_direto("Digitar 12*7 e apertar Enter").unwrap();
+        assert_eq!(digitar.len(), 2);
+        assert_eq!((digitar[0].acao.clone(), digitar[0].texto.as_str()), (super::Tipo::Digitar, "12*7"));
+        assert_eq!((digitar[1].acao.clone(), digitar[1].texto.as_str()), (super::Tipo::Teclas, "enter"));
+        assert_eq!(super::passo_direto("Digitar \"olá mundo\"").unwrap()[0].texto, "olá mundo");
+        assert!(super::passo_direto("Digitar o nome do arquivo").is_none(), "texto vago precisa de quem olha");
+        assert!(super::passo_direto("Digitar a senha").is_none());
+        assert!(super::passo_direto("Clicar em Salvar").is_none());
+        assert!(super::passo_direto("Abrir o menu de configurações do programa e ir em contas").is_none());
+        let f = vec!["Clicar: igual".to_string(), "Clicar: igual".to_string()];
+        assert!(super::repetindo(&f, "Clicar: igual"));
+        assert!(!super::repetindo(&f[..1], "Clicar: igual") && !super::repetindo(&f, "Digitar: 7"));
+    }
+
     use super::*;
 
     #[test]
