@@ -1216,6 +1216,10 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .diff-titles span { padding: var(--space-6) var(--space-12); } .diff-titles span + span { border-left: 1px solid var(--ayla-border); }
 .diff-n { padding: 0 var(--space-8); text-align: right; color: var(--ayla-text-faint); user-select: none; }
 .diff-text { padding: 0 var(--space-10); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Coluna "Agora" editável direto na comparação. */
+.diff-editable { cursor: text; }
+.diff-editable:hover, .diff-editable:focus-visible { outline: 1px solid var(--ayla-border); outline-offset: -1px; }
+.app-shell textarea.diff-edit { width: 100%; min-height: 0; margin: 0; border-radius: 0; border: 1px solid var(--ayla-accent); background: var(--ayla-control); color: var(--ayla-text); font: inherit; line-height: inherit; resize: vertical; }
 .diff-row > .diff-n:nth-child(3) { border-left: 1px solid var(--ayla-border); }
 .diff-text.empty { background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--ayla-border) 45%, transparent) 6px 7px); }
 .diff-row.removed > :is(:nth-child(1), :nth-child(2)), .diff-row.changed > :is(:nth-child(1), :nth-child(2)) { background: color-mix(in srgb, var(--ayla-change-deleted) 16%, transparent); }
