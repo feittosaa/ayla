@@ -22,6 +22,13 @@ if [[ -x "$root/linux/ayla" ]]; then
   icon="$root/linux/icon.png"
 else
   cd "$root/frontend"
+  # O cache de compilação dos testes (target/debug) cresce a cada mudança; passou de 10 GB, sai
+  # inteiro (o próximo cargo test recompila). O release, usado aqui, fica.
+  debug="${CARGO_TARGET_DIR:-$root/frontend/src-tauri/target}/debug"
+  if [[ -d $debug ]] && (( $(du -sb "$debug" | cut -f1) > 10 * 1024 ** 3 )); then
+    echo "Cache de testes do Rust passou de 10 GB ($(du -sh --apparent-size "$debug" | cut -f1)); limpando $debug."
+    rm -rf -- "$debug"
+  fi
   [[ -x node_modules/.bin/vite ]] || npm ci
   npm run build
   cargo build --manifest-path src-tauri/Cargo.toml --locked --release --features tauri/custom-protocol
