@@ -160,7 +160,9 @@
 @media (max-width: 1000px) {
   .chat-layout { position: relative; }
   .chat-layout > .sidebar-backdrop { position: absolute; inset: 0; z-index: 9; background: var(--ayla-shade-60); }
-  .chat-layout:not(.athena):not(.iris) > .sidebar { position: absolute; inset: 0 auto 0 0; width: min(320px, 85%); z-index: 10; }
+  /* Só a conversa vira gaveta (com fundo e fechando ao clicar fora); nos órgãos a lateral fica no lugar, mais estreita. */
+  .chat-layout:not(.athena):not(.iris):not(.hand):not(.odin) > .sidebar { position: absolute; inset: 0 auto 0 0; width: min(320px, 85%); z-index: 10; }
+  .chat-layout > .organ-sidebar { flex-basis: 260px; }
 }
 @media (max-width: 760px) {
   .organ-sidebar { position: fixed; inset: 0 auto 0 64px; width: min(320px, 85vw); z-index: 10; box-shadow: 0 0 0 100vmax var(--ayla-shade-60); }
