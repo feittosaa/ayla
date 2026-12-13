@@ -230,7 +230,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
   const [clock, setClock] = useState(() => Date.now());
   const { library, load: loadLibrary, saveProgress, saveMode, markBooks } = useLibrary();
   /** Importar notas, imagens, PDFs e vídeos para uma pasta. */
-  const [importing, setImporting] = useState<{ root: string; folder: string } | null>(null);
+  const [importing, setImporting] = useState<{ root: string; folder: string; images?: boolean } | null>(null);
   const [git, setGit] = useState<GitInfo | null>(null); const [syncing, setSyncing] = useState(false);
   const flushers = useRef<((() => Promise<void>) | null)[]>([null, null]);
   const [drag, setDrag] = useState<{ item: DragItem; x: number; y: number; drop: Drop | null } | null>(null);
@@ -998,6 +998,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
   function tools(root: string, folder: string): ReactNode {
     return <span className="tree-tools">
       <button className="icon-button tiny" title="Nova nota aqui" aria-label="Nova nota aqui" onClick={e => { e.stopPropagation(); setFocus(root); setExpanded(prev => [...new Set([...prev, `${root}|${folder}`])]); void newNote(root, folder); }}><PlusIcon size={14} /></button>
+      <button className="icon-button tiny" title="Importar imagens aqui" aria-label="Importar imagens aqui" onClick={e => { e.stopPropagation(); setFocus(root); setImporting({ root, folder, images: true }); }}><ImageIcon size={14} /></button>
     </span>;
   }
   // Clique direito na árvore: as mesmas ações dos botões que aparecem ao passar o mouse.
@@ -1332,7 +1333,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
       {workspace.panel && gitPanel()}
       <AthenaGraph graph={focusedGraph} scope={rootOf(focus)?.name} activeNote={activeTab} onOpen={open} onRefresh={loadOverview} error={graphError} />
     </aside>}
-    {importing && <ImportDialog root={importing.root} folder={importing.folder}
+    {importing && <ImportDialog root={importing.root} folder={importing.folder} images={importing.images}
       place={importing.folder ? importing.folder.slice(importing.folder.lastIndexOf('/') + 1) : rootOf(importing.root)?.name ?? 'Athena'}
       onDone={() => { setExpanded(prev => [...new Set([...prev, `${importing.root}|`, `${importing.root}|${importing.folder}`])]); load(); loadOverview(); setRevision(r => r + 1); }}
       onClose={() => setImporting(null)} />}

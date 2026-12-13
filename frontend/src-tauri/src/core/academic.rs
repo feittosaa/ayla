@@ -258,12 +258,12 @@ mod tests {
  All You Need</title><summary>We propose &amp; test.</summary><author><name>Ashish Vaswani</name></author><link title="pdf" href="https://arxiv.org/pdf/1706.03762v7" rel="related"/></entry></feed>"#;
         let work = &parse_arxiv(xml)[0];
         assert_eq!((work.title.as_str(), work.year, work.pdf.as_deref(), work.summary.as_str()), ("Attention Is All You Need", Some(2017), Some("https://arxiv.org/pdf/1706.03762v7"), "We propose & test."));
-        let block = context_block(&[work.clone()], "atenção", true);
+        let block = context_block(std::slice::from_ref(work), "atenção", true);
         assert!(block.contains("[1] Ashish Vaswani. Attention Is All You Need (2017). arXiv.") && block.contains("scholar.google.com/scholar?q=aten%C3%A7%C3%A3o"));
         assert!(plain_reply(&[], "x", &["arXiv"], true).contains("arXiv não respondeu"));
         // Google Acadêmico tirado da barra: nenhum link para ele.
-        assert!(!plain_reply(&[work.clone()], "x", &[], false).contains("scholar.google"));
-        assert!(!context_block(&[work.clone()], "x", false).contains("scholar.google"));
+        assert!(!plain_reply(std::slice::from_ref(work), "x", &[], false).contains("scholar.google"));
+        assert!(!context_block(std::slice::from_ref(work), "x", false).contains("scholar.google"));
     }
 
     /// Real (rede): `cargo test --lib -- --ignored academico_real --nocapture`

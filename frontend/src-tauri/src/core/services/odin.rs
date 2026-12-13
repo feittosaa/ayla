@@ -88,6 +88,7 @@ pub fn odin_apagar(state: tauri::State<'_, Core>, id: String) -> Result<(), Stri
     if id.contains(['/', '\\', '.']) { return Err("Item inválido".into()); }
     banco(&state)?.execute("DELETE FROM itens WHERE id=?1", [&id]).map_err(|_| "Não foi possível apagar")?;
     let _ = fs::remove_file(state.root.join("odin").join("imagens").join(format!("{id}.jpg")));
+    let _ = fs::remove_file(state.root.join("odin").join("imagens").join(format!("{id}-lens.jpg")));
     Ok(())
 }
 
@@ -241,7 +242,7 @@ fn somar_motores(total: &mut Vec<Value>, rodada: Vec<Value>) {
             None => total.push(m),
             Some(t) => {
                 let ok = n(t, "ok") + n(&m, "ok");
-                let ms = if ok > 0 { (n(t, "ms_medio") * n(t, "ok") + n(&m, "ms_medio") * n(&m, "ok")) / ok } else { 0 };
+                let ms = (n(t, "ms_medio") * n(t, "ok") + n(&m, "ms_medio") * n(&m, "ok")).checked_div(ok).unwrap_or(0);
                 let erro = if ok > 0 { Value::Null } else if m["erro"].is_null() { t["erro"].clone() } else { m["erro"].clone() };
                 *t = json!({"motor":m["motor"],"ok":ok,"falhas":n(t, "falhas") + n(&m, "falhas"),"itens":n(t, "itens") + n(&m, "itens"),"ms_medio":ms,"erro":erro});
             }
@@ -572,8 +573,7 @@ pub async fn odin_imagem_recebida(state: tauri::State<'_, Core>, dados: Option<S
             if !crate::core::hand_abas::endereco_publico(u) { return Err("Use um endereço público (http ou https)".into()); }
             let r = o::cliente()?.get(u).send().await.map_err(|_| "O endereço não respondeu")?;
             if !r.status().is_success() { return Err(format!("O endereço respondeu {}", r.status().as_u16())); }
-            let b = r.bytes().await.map_err(|_| "O download parou")?;
-            b.to_vec()
+            crate::core::http_body::complete(r, 40 << 20, "Imagem grande demais (máximo 40 MB)", "O download parou").await?
         }
         _ => return Err("Nenhuma imagem recebida".into()),
     };
@@ -619,8 +619,45 @@ pub async fn odin_reversa_conferir(state: tauri::State<'_, Core>, caminho: Strin
 
 /// Envia a imagem aos sites marcados no cartão, todos ao mesmo tempo; cada resposta chega à tela
 /// quando fica pronta. Guarda a miniatura e os resultados no histórico.
+/// Prefixo do "abrir" do Lens: a interface chama `odin_abrir_lens` com o id da busca.
+const LENS: &str = "ayla-lens:";
+
+/// Abre o Google Lens no navegador: uma página local envia a imagem da busca pela sessão dele.
 #[tauri::command]
-pub async fn odin_reversa(state: tauri::State<'_, Core>, request_id: String, caminho: String, sites: Vec<String>, confirmado: bool, events: Channel<Value>) -> Result<Value, String> {
+pub fn odin_abrir_lens(state: tauri::State<'_, Core>, id: String) -> Result<(), String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return Err("Busca inválida".into()); }
+    let imagem = state.root.join("odin").join("imagens").join(format!("{id}-lens.jpg"));
+    let jpeg = fs::read(&imagem).map_err(|_| "A imagem desta busca não está mais guardada; faça a busca de novo")?;
+    let (_, largura, altura) = gdk_pixbuf::Pixbuf::file_info(&imagem).ok_or("A imagem desta busca não abriu")?;
+    let pagina = state.root.join("cache").join("odin-lens.html");
+    fs::create_dir_all(pagina.parent().unwrap_or(&state.root)).map_err(|_| "Não foi possível preparar o envio")?;
+    fs::write(&pagina, rev::pagina_lens(&jpeg, largura, altura)).map_err(|_| "Não foi possível preparar o envio")?;
+    crate::core::cloud::open_url(&format!("file://{}", pagina.display()))
+}
+
+/// O Google pediu verificação ao leitor oculto: abre o Lens com a imagem desta busca numa janela
+/// visível da Ayla, para a pessoa resolver. A verificação fica guardada nos cookies da Ayla e vale
+/// para as próximas leituras ocultas; nada é resolvido sozinho.
+#[tauri::command]
+pub fn odin_lens_verificar<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: tauri::State<'_, Core>, id: String) -> Result<(), String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return Err("Busca inválida".into()); }
+    let imagem = state.root.join("odin").join("imagens").join(format!("{id}-lens.jpg"));
+    let jpeg = fs::read(&imagem).map_err(|_| "A imagem desta busca não está mais guardada; faça a busca de novo")?;
+    let (_, largura, altura) = gdk_pixbuf::Pixbuf::file_info(&imagem).ok_or("A imagem desta busca não abriu")?;
+    let pagina = state.root.join("cache").join(format!("odin-lens-verificar-{id}.html"));
+    fs::create_dir_all(pagina.parent().unwrap_or(&state.root)).map_err(|_| "Não foi possível preparar o envio")?;
+    fs::write(&pagina, rev::pagina_lens(&jpeg, largura, altura)).map_err(|_| "Não foi possível preparar o envio")?;
+    let url = tauri::Url::from_file_path(&pagina).map_err(|_| "Endereço inválido")?;
+    tauri::WebviewWindowBuilder::new(&app, format!("{}verificar-{}", crate::core::leitor::PREFIXO, crate::core::store::id()), tauri::WebviewUrl::External(url))
+        .title("Verificação do Google · Odin")
+        .inner_size(1100.0, 850.0)
+        .build()
+        .map(|_| ())
+        .map_err(|_| "Não foi possível abrir a janela".into())
+}
+
+#[tauri::command]
+pub async fn odin_reversa<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: tauri::State<'_, Core>, request_id: String, caminho: String, sites: Vec<String>, confirmado: bool, events: Channel<Value>) -> Result<Value, String> {
     if !confirmado { return Err("Confirme o envio da imagem no cartão".into()); }
     let sites: Vec<Site> = sites.iter().filter_map(|s| Site::de(s)).collect();
     if sites.is_empty() { return Err("Marque pelo menos um site".into()); }
@@ -633,11 +670,32 @@ pub async fn odin_reversa(state: tauri::State<'_, Core>, request_id: String, cam
         let pronta = tauri::async_runtime::spawn_blocking(move || rev::preparar(&origem)).await.map_err(|_| "A conversão parou")??;
         let preparo_ms = relogio.ms();
         let client = o::cliente()?;
-        let (token, events) = (&token, &events);
+        let id = novo_id("reversa");
+        let dir = state.root.join("odin").join("imagens");
+        fs::create_dir_all(&dir).map_err(|_| "Não foi possível guardar a miniatura")?;
+        // O Lens abre no navegador, que envia esta cópia (a mesma preparada, sem metadados).
+        let lens = sites.contains(&Site::Lens) && fs::write(dir.join(format!("{id}-lens.jpg")), &pronta.jpeg).is_ok();
+        // Página local que envia a imagem ao Lens: aberta na janela oculta do leitor (e no navegador, em "Abrir").
+        let pagina_lens = state.root.join("cache").join(format!("odin-lens-{id}.html"));
+        let lens_lido = lens && fs::create_dir_all(pagina_lens.parent().unwrap_or(&state.root)).is_ok()
+            && fs::write(&pagina_lens, rev::pagina_lens(&pronta.jpeg, pronta.largura, pronta.altura)).is_ok();
+        let (token, events, id_lens, app, pagina_lens) = (&token, &events, &id, &app, &pagina_lens);
         let resultados: Vec<rev::Resultado> = futures_util::stream::iter(sites.clone()).map(|s| {
             let (client, pronta) = (&client, &pronta);
             async move {
-                let r = tokio::select! { _ = token.cancelled() => rev::Resultado { site: s.id().into(), nome: s.nome().into(), estado: "erro".into(), mensagem: "interrompida".into(), ..Default::default() }, r = rev::buscar(client, s, pronta) => r };
+                let mut r = tokio::select! { _ = token.cancelled() => rev::Resultado { site: s.id().into(), nome: s.nome().into(), estado: "erro".into(), mensagem: "interrompida".into(), ..Default::default() }, r = rev::buscar(client, s, pronta) => r };
+                // Lens e Bing mostram o resultado só numa página montada em JavaScript: lida na janela oculta.
+                let inicio = match s {
+                    Site::Lens if r.estado == "abrir" && lens_lido => tauri::Url::from_file_path(pagina_lens).ok(),
+                    Site::Bing if r.estado == "abrir" => r.abrir.as_deref().and_then(|u| tauri::Url::parse(u).ok()),
+                    _ => None,
+                };
+                if let Some(inicio) = inicio {
+                    let _ = events.send(json!({"type":"fase","texto":format!("Lendo o resultado do {}…", s.nome())}));
+                    let lido = crate::core::leitor::ler(app, inicio, token).await;
+                    rev::com_lidos(&mut r, lido);
+                }
+                if s == Site::Lens && matches!(r.estado.as_str(), "abrir" | "ok") { r.abrir = lens.then(|| format!("{LENS}{id_lens}")); }
                 let _ = events.send(json!({"type":"site","resultado":r}));
                 r
             }
@@ -646,9 +704,7 @@ pub async fn odin_reversa(state: tauri::State<'_, Core>, request_id: String, cam
         let _ = events.send(json!({"type":"fase","texto":"Lendo as páginas achadas…"}));
         let resumo = crate::core::odin_resumo::montar(&client, &resultados, token).await;
         let _ = events.send(json!({"type":"resumo","resumo":resumo}));
-        let id = novo_id("reversa");
-        let dir = state.root.join("odin").join("imagens");
-        fs::create_dir_all(&dir).map_err(|_| "Não foi possível guardar a miniatura")?;
+        let _ = fs::remove_file(pagina_lens);
         let _ = fs::write(dir.join(format!("{id}.jpg")), &pronta.miniatura);
         let nome = PathBuf::from(&caminho).file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.ends_with(".img")).unwrap_or_else(|| "Imagem colada".into());
         let ordem: Vec<rev::Resultado> = sites.iter().filter_map(|s| resultados.iter().find(|r| r.site == s.id()).cloned()).collect();

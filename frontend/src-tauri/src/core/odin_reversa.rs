@@ -39,11 +39,17 @@ pub struct Tamanho { pub url: String, pub largura: u32, pub altura: u32 }
 pub struct Resultado { pub site: String, pub nome: String, pub estado: String, pub mensagem: String, pub abrir: Option<String>, pub itens: Vec<Item>, pub ms: u64,
     /// O que o site diz que a imagem mostra (etiquetas do Yandex).
     #[serde(skip_serializing_if = "Vec::is_empty")] pub etiquetas: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")] pub tamanhos: Vec<Tamanho> }
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub tamanhos: Vec<Tamanho>,
+    /// Quem o site reconheceu na imagem (o Bing troca o resultado por uma busca com o nome).
+    #[serde(skip_serializing_if = "Option::is_none")] pub reconhecido: Option<String>,
+    /// O site pediu verificação na janela oculta: a pessoa pode resolvê-la numa janela da Ayla.
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub verificar: bool }
 
 /// Imagem pronta para enviar: JPEG sem metadados, no máximo 2000 px no lado maior (os sites
 /// recusam arquivos grandes), e uma miniatura para o histórico.
-pub struct Preparada { pub jpeg: Vec<u8>, pub largura: i32, pub altura: i32, pub miniatura: Vec<u8> }
+pub struct Preparada { pub jpeg: Vec<u8>, pub largura: i32, pub altura: i32, pub miniatura: Vec<u8>,
+    /// Cópia menor (1280 px) para quem recusa arquivos de 1 MB ou mais (Bing responde 400).
+    pub medio: Vec<u8> }
 
 pub fn preparar(caminho: &std::path::Path) -> Result<Preparada, String> {
     use gdk_pixbuf::Pixbuf;
@@ -64,7 +70,8 @@ pub fn preparar(caminho: &std::path::Path) -> Result<Preparada, String> {
     let grande = reduzir(&imagem, 2000)?;
     let jpeg = grande.save_to_bufferv("jpeg", &[("quality", "90")]).map_err(|_| "Não foi possível converter a imagem")?;
     let miniatura = reduzir(&imagem, 320)?.save_to_bufferv("jpeg", &[("quality", "80")]).map_err(|_| "Não foi possível converter a imagem")?;
-    Ok(Preparada { largura: grande.width(), altura: grande.height(), jpeg, miniatura })
+    let medio = reduzir(&imagem, 1280)?.save_to_bufferv("jpeg", &[("quality", "85")]).map_err(|_| "Não foi possível converter a imagem")?;
+    Ok(Preparada { largura: grande.width(), altura: grande.height(), jpeg, miniatura, medio })
 }
 
 fn parte(jpeg: &[u8]) -> reqwest::multipart::Part {
@@ -76,8 +83,8 @@ pub async fn buscar(client: &reqwest::Client, site: Site, img: &Preparada) -> Re
     let inicio = Instant::now();
     let mut r = match site {
         Site::Yandex => yandex(client, &img.jpeg).await,
-        Site::Lens => lens(client, &img.jpeg, img.largura, img.altura).await,
-        Site::Bing => bing(client, &img.jpeg).await,
+        Site::Lens => lens(),
+        Site::Bing => bing(client, &img.medio).await,
         Site::SauceNao => saucenao(client, &img.jpeg).await,
         Site::Iqdb => iqdb(client, &img.jpeg).await,
         Site::TraceMoe => tracemoe(client, &img.jpeg).await,
@@ -86,6 +93,8 @@ pub async fn buscar(client: &reqwest::Client, site: Site, img: &Preparada) -> Re
     r.nome = site.nome().into();
     r.ms = inicio.elapsed().as_millis() as u64;
     r.itens.retain(|i| endereco_publico(&i.url));
+    // Miniaturas também só da internet pública (a página as carrega direto).
+    for i in &mut r.itens { if i.miniatura.as_deref().is_some_and(|m| !endereco_publico(m)) { i.miniatura = None; } }
     for i in &mut r.itens { i.url = super::odin::sem_rastreio(&i.url); }
     // Sem resultados: Yandex, Lens e Bing ainda mostram o resultado no navegador; nos
     // especialistas (SauceNAO, IQDB, trace.moe), é porque não há nada parecido.
@@ -93,6 +102,31 @@ pub async fn buscar(client: &reqwest::Client, site: Site, img: &Preparada) -> Re
         if matches!(site, Site::Yandex | Site::Lens | Site::Bing) && r.abrir.is_some() { r.estado = "abrir".into(); } else { r.estado = "vazio".into(); r.abrir = None; }
     }
     r
+}
+
+/// Resultado do Lens ou do Bing lido na janela oculta: os links achados viram itens (só endereços
+/// públicos, sem rastreio); bloqueado, a pessoa continua podendo abrir no navegador.
+pub fn com_lidos(r: &mut Resultado, pacote: Result<super::leitor::Pacote, String>) {
+    match pacote {
+        Ok(p) if p.bloqueado => {
+            let onde = reqwest::Url::parse(&p.endereco).ok().map(|u| format!(" ({}{})", u.host_str().unwrap_or_default(), u.path())).unwrap_or_default();
+            r.mensagem = format!("{} pediu uma verificação{onde}. Resolva-a uma vez numa janela da Ayla e busque de novo, ou abra no navegador", r.nome);
+            r.verificar = true;
+        }
+        Ok(p) => {
+            r.itens = p.itens.into_iter().filter(|i| endereco_publico(&i.url)).map(|i| Item {
+                titulo: i.titulo, url: super::odin::sem_rastreio(&i.url), miniatura: i.miniatura.filter(|m| endereco_publico(m)), ..Default::default()
+            }).collect();
+            if !r.itens.is_empty() { r.estado = "ok".into(); r.mensagem = String::new(); }
+        }
+        Err(_) => {}
+    }
+}
+
+/// Corpo da resposta, até 8 MB (o resto é descartado sem ir para a memória).
+async fn texto(resposta: reqwest::Response) -> Result<String, String> {
+    let bytes = super::http_body::prefix(resposta, 8 << 20).await.map_err(falha)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn falha(e: reqwest::Error) -> String { if e.is_timeout() { "demorou demais".into() } else { "não respondeu".into() } }
@@ -103,17 +137,25 @@ fn bloqueado(codigo: u16, corpo: &str, url: &str) -> bool {
 }
 
 async fn yandex(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, String> {
+    // O Yandex às vezes recusa um envio e aceita o seguinte (413, resposta sem o resultado).
+    match yandex_uma_vez(client, jpeg).await {
+        Err(_) => { tokio::time::sleep(Duration::from_millis(1500)).await; yandex_uma_vez(client, jpeg).await }
+        ok => ok,
+    }
+}
+
+async fn yandex_uma_vez(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, String> {
     let pedido = r#"{"blocks":[{"block":"b-page_type_search-by-image__link"}]}"#;
     let envio = format!("https://yandex.com/images/search?rpt=imageview&format=json&request={}", super::odin::encode(pedido));
     let resposta = client.post(envio).multipart(reqwest::multipart::Form::new().part("upfile", parte(jpeg))).timeout(Duration::from_secs(25)).send().await.map_err(falha)?;
     let (codigo, url) = (resposta.status().as_u16(), resposta.url().to_string());
-    let corpo = resposta.text().await.map_err(falha)?;
+    let corpo = texto(resposta).await?;
     if bloqueado(codigo, &corpo, &url) { return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O Yandex pediu um teste de navegador".into(), ..Default::default() }); }
-    let json: Value = serde_json::from_str(&corpo).map_err(|_| "resposta inesperada".to_string())?;
-    let abrir = yandex_endereco(&json["blocks"][0]["params"]).ok_or("o Yandex não aceitou a imagem")?;
+    let json: Value = serde_json::from_str(&corpo).map_err(|_| format!("o Yandex respondeu de um jeito inesperado ({codigo})"))?;
+    let abrir = yandex_endereco(&json["blocks"][0]["params"]).ok_or(format!("o Yandex não aceitou a imagem ({codigo})"))?;
     let sites = client.get(format!("{abrir}&cbir_page=sites")).timeout(Duration::from_secs(20)).send().await.map_err(falha)?;
     let (codigo, url) = (sites.status().as_u16(), sites.url().to_string());
-    let html = sites.text().await.map_err(falha)?;
+    let html = texto(sites).await?;
     if bloqueado(codigo, &html, &url) { return Ok(Resultado { estado: "abrir".into(), mensagem: "O Yandex pediu um teste de navegador; o resultado abre no navegador".into(), abrir: Some(abrir), ..Default::default() }); }
     let (etiquetas, tamanhos) = yandex_extras(&html);
     Ok(Resultado { estado: "ok".into(), itens: yandex_itens(&html), abrir: Some(abrir), etiquetas, tamanhos, ..Default::default() })
@@ -199,20 +241,26 @@ fn coletar(v: &Value, itens: &mut Vec<Item>) {
     }
 }
 
-async fn lens(client: &reqwest::Client, jpeg: &[u8], w: i32, h: i32) -> Result<Resultado, String> {
-    let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let envio = format!("https://lens.google.com/v3/upload?hl=pt-BR&re=df&stcs={agora}&ep=subb");
-    let form = reqwest::multipart::Form::new().part("encoded_image", parte(jpeg)).text("processed_image_dimensions", format!("{w},{h}"));
-    let resposta = client.post(envio).multipart(form).timeout(Duration::from_secs(25)).send().await.map_err(falha)?;
-    let (codigo, url) = (resposta.status().as_u16(), resposta.url().to_string());
-    let corpo = resposta.text().await.map_err(falha)?;
-    if bloqueado(codigo, &corpo, &url) { return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O Google pediu um teste de navegador".into(), ..Default::default() }); }
-    // A página de resultados é montada em JavaScript: o endereço dela abre direto no navegador.
-    let abrir = if url.contains("/search") { Some(url) } else { corpo.find("https://lens.google.com/search").map(|i| corpo[i..].split(['"', '\'', '<', ' ']).next().unwrap_or_default().replace("&amp;", "&")) };
-    match abrir {
-        Some(abrir) => Ok(Resultado { estado: "abrir".into(), mensagem: "O Google Lens mostra o resultado só no navegador".into(), abrir: Some(abrir), ..Default::default() }),
-        None => Err(format!("o Google Lens não aceitou a imagem ({codigo})")),
-    }
+/// O Lens só mostra o resultado na sessão que enviou a imagem: o endereço que a Ayla recebia
+/// expirava no navegador ("pesquisa visual expirou"). Agora o próprio navegador envia a imagem
+/// (`pagina_lens`), quando a pessoa clica em abrir; a Ayla não a envia ao Google.
+fn lens() -> Result<Resultado, String> {
+    Ok(Resultado { estado: "abrir".into(), mensagem: "O Google Lens abre no navegador, que envia a imagem".into(), ..Default::default() })
+}
+
+/// Página local que envia a imagem ao Google Lens pelo navegador (com a sessão dele) e abre o resultado.
+pub fn pagina_lens(jpeg: &[u8], largura: i32, altura: i32) -> String {
+    use base64::Engine;
+    let dados = base64::engine::general_purpose::STANDARD.encode(jpeg);
+    format!(r#"<!DOCTYPE html><html lang="pt-BR"><meta charset="utf-8"><title>Enviando ao Google Lens…</title>
+<body style="font-family:sans-serif;padding:2em"><p>Enviando a imagem ao Google Lens…</p>
+<form id="f" method="POST" enctype="multipart/form-data" action="https://lens.google.com/v3/upload?hl=pt-BR&amp;re=df&amp;ep=subb">
+<input type="file" name="encoded_image" id="i" hidden><input type="hidden" name="processed_image_dimensions" value="{largura},{altura}"></form>
+<script>
+const b=atob("{dados}"),u=new Uint8Array(b.length);for(let k=0;k<b.length;k++)u[k]=b.charCodeAt(k);
+const d=new DataTransfer();d.items.add(new File([u],"imagem.jpg",{{type:"image/jpeg"}}));
+const f=document.getElementById("f");document.getElementById("i").files=d.files;f.action+="&stcs="+Date.now();f.submit();
+</script></body></html>"#)
 }
 
 async fn bing(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, String> {
@@ -221,8 +269,12 @@ async fn bing(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, String
     let resposta = client.post("https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIIDP&sbisrc=ImgDropper&idpbck=1")
         .multipart(form).timeout(Duration::from_secs(25)).send().await.map_err(falha)?;
     let (codigo, url) = (resposta.status().as_u16(), resposta.url().to_string());
-    let corpo = resposta.text().await.map_err(falha)?;
+    let corpo = texto(resposta).await?;
     if bloqueado(codigo, &corpo, &url) { return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O Bing pediu um teste de navegador".into(), ..Default::default() }); }
+    // Pessoa reconhecida: o Bing troca o resultado por uma busca na web com o nome dela.
+    if let Some(nome) = bing_reconhecido(&url) {
+        return Ok(Resultado { estado: "abrir".into(), mensagem: format!("O Bing reconheceu: {nome}"), abrir: Some(url), reconhecido: Some(nome), ..Default::default() });
+    }
     let limpar = |u: &str| u.replace("\\u0026", "&").replace("\\/", "/").replace("&amp;", "&");
     let abrir = if url.contains("insightsToken") { Some(url) } else {
         corpo.find("insightsToken=").and_then(|i| corpo[..i].rfind("/images/search").map(|a| format!("https://www.bing.com{}", limpar(corpo[a..].split(['"', '\'', '<', ' ']).next().unwrap_or_default()))))
@@ -233,12 +285,20 @@ async fn bing(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, String
     }
 }
 
+/// Nome que o Bing reconheceu: o envio termina em `bing.com/search?q=<nome>`.
+pub fn bing_reconhecido(url: &str) -> Option<String> {
+    let u = reqwest::Url::parse(url).ok()?;
+    if !u.host_str()?.ends_with("bing.com") || u.path() != "/search" { return None; }
+    let nome = u.query_pairs().find(|(k, _)| k == "q")?.1.trim().to_string();
+    (!nome.is_empty() && nome.chars().count() <= 80).then_some(nome)
+}
+
 async fn saucenao(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, String> {
     // A API pede conta; a página de busca do site (a mesma do navegador) não.
     let resposta = client.post("https://saucenao.com/search.php")
         .multipart(reqwest::multipart::Form::new().part("file", parte(jpeg))).timeout(Duration::from_secs(25)).send().await.map_err(falha)?;
     let (codigo, url) = (resposta.status().as_u16(), resposta.url().to_string());
-    let html = resposta.text().await.map_err(falha)?;
+    let html = texto(resposta).await?;
     if codigo == 429 || html.contains("Daily Search Limit Exceeded") || html.contains("Search Rate Too High") {
         return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O SauceNAO limita as buscas sem conta; tente mais tarde".into(), abrir: Some("https://saucenao.com/".into()), ..Default::default() });
     }
@@ -264,18 +324,11 @@ pub fn saucenao_html(html: &str) -> Vec<Item> {
     }).collect()
 }
 
-fn corte_html(m: &str) -> String {
-    let mut s = String::new();
-    let mut dentro = false;
-    for c in m.chars() { match c { '<' => dentro = true, '>' => dentro = false, c if !dentro => s.push(c), _ => {} } }
-    s.chars().take(160).collect()
-}
-
 async fn iqdb(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, String> {
     let form = reqwest::multipart::Form::new().text("MAX_FILE_SIZE", "8388608").part("file", parte(jpeg));
     let resposta = client.post("https://iqdb.org/").multipart(form).timeout(Duration::from_secs(20)).send().await.map_err(falha)?;
     let (codigo, url) = (resposta.status().as_u16(), resposta.url().to_string());
-    let html = resposta.text().await.map_err(falha)?;
+    let html = texto(resposta).await?;
     if bloqueado(codigo, &html, &url) { return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O IQDB recusou a busca".into(), abrir: Some("https://iqdb.org/".into()), ..Default::default() }); }
     if !(200..300).contains(&codigo) { return Err(format!("o IQDB respondeu {codigo}")); }
     Ok(Resultado { estado: "ok".into(), itens: iqdb_itens(&html), abrir: Some("https://iqdb.org/".into()), ..Default::default() })
@@ -304,7 +357,7 @@ async fn tracemoe(client: &reqwest::Client, jpeg: &[u8]) -> Result<Resultado, St
     let resposta = client.post("https://api.trace.moe/search?anilistInfo&cutBorders")
         .multipart(reqwest::multipart::Form::new().part("image", parte(jpeg))).timeout(Duration::from_secs(25)).send().await.map_err(falha)?;
     let codigo = resposta.status().as_u16();
-    let corpo = resposta.text().await.map_err(falha)?;
+    let corpo = texto(resposta).await?;
     if codigo == 429 || codigo == 402 { return Ok(Resultado { estado: "bloqueado".into(), mensagem: "O trace.moe limita as buscas sem conta; tente mais tarde".into(), abrir: Some("https://trace.moe/".into()), ..Default::default() }); }
     let json: Value = serde_json::from_str(&corpo).map_err(|_| format!("resposta inesperada ({codigo})"))?;
     if let Some(erro) = json["error"].as_str().filter(|e| !e.is_empty()) { return Err(erro.chars().take(160).collect()); }
@@ -387,6 +440,20 @@ mod tests {
         assert_eq!(i[0].titulo, "One Piece");
         assert_eq!(i[0].url, "https://anilist.co/anime/21");
         assert_eq!(i[0].detalhe, "episódio 5, 2:05");
+    }
+
+    #[test]
+    fn bing_le_o_nome_reconhecido() {
+        assert_eq!(super::bing_reconhecido("https://www.bing.com/search?q=Barack%20Obama&bcid=x&FORM=SBIIDP").as_deref(), Some("Barack Obama"));
+        assert_eq!(super::bing_reconhecido("https://www.bing.com/images/search?view=detailV2&insightsToken=bcid_x"), None);
+        assert_eq!(super::bing_reconhecido("https://example.com/search?q=Fulana"), None);
+    }
+
+    #[test]
+    fn pagina_do_lens_envia_a_imagem_pelo_navegador() {
+        let html = super::pagina_lens(&[0xff, 0xd8, 0xff, 0xd9], 640, 480);
+        assert!(html.contains(r#"action="https://lens.google.com/v3/upload?"#) && html.contains(r#"name="encoded_image""#));
+        assert!(html.contains(r#"value="640,480""#) && html.contains("atob(\"/9j/2Q==\")") && html.contains("f.submit()"));
     }
 
     #[test]

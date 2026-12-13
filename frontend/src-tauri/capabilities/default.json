@@ -7,6 +7,7 @@
     "athena"
   ],
   "permissions": [
-    "core:default"
+    "core:default",
+    "ayla-local-commands"
   ]
 }

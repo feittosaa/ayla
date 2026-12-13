@@ -414,21 +414,23 @@ pub fn genius_pagina(html: &str) -> String {
     texto.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-fn andar(el: scraper::ElementRef<'_>, texto: &mut String) {
+/// Texto da letra; para em 256 níveis (HTML muito aninhado estouraria a pilha).
+fn andar(el: scraper::ElementRef<'_>, texto: &mut String) { andar_ate(el, texto, 0) }
+
+fn andar_ate(el: scraper::ElementRef<'_>, texto: &mut String, nivel: usize) {
+    if nivel > 256 { return; }
     for filho in el.children() {
         if let Some(t) = filho.value().as_text() { texto.push_str(t); continue; }
         if let Some(e) = scraper::ElementRef::wrap(filho) {
             if e.value().attr("data-exclude-from-selection").is_some() { continue; }
             if e.value().name() == "br" { texto.push('\n'); continue; }
-            andar(e, texto);
+            andar_ate(e, texto, nivel + 1);
         }
     }
 }
 
-/// Letra do LRCLIB: a primeira versão com letra, preferindo título e artista iguais.
-pub fn lrclib_letra(corpo: &str, titulo: &str, artista: &str) -> Option<String> { lrclib_achada(corpo, titulo, artista).map(|(l, _, _)| l) }
-
-/// Letra do LRCLIB com o título e o artista como o LRCLIB escreve.
+/// Letra do LRCLIB com o título e o artista como o LRCLIB escreve: a primeira versão com letra,
+/// preferindo título e artista iguais.
 pub fn lrclib_achada(corpo: &str, titulo: &str, artista: &str) -> Option<(String, String, String)> {
     let v: Value = serde_json::from_str(corpo).ok()?;
     let (t, a) = (titulo_base(titulo), artista_base(artista));
@@ -818,7 +820,7 @@ mod tests {
     fn lrclib_prefere_titulo_e_artista_iguais() {
         let corpo = r#"[{"trackName":"Bohemian Rhapsody","artistName":"Panic! at the Disco","plainLyrics":"cover cover cover cover cover cover cover cover cover"},
             {"trackName":"Bohemian Rhapsody - Remastered 2011","artistName":"Queen","plainLyrics":"Is this the real life? Is this just fantasy? Caught in a landslide"}]"#;
-        assert!(lrclib_letra(corpo, "Bohemian Rhapsody", "Queen").unwrap().starts_with("Is this"));
+        assert!(lrclib_achada(corpo, "Bohemian Rhapsody", "Queen").unwrap().0.starts_with("Is this"));
     }
 
     #[test]

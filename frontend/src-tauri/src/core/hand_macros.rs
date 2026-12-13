@@ -283,7 +283,7 @@ pub fn comecar_gravacao() -> Result<(), String> {
             while !parar.load(Ordering::Relaxed) {
                 match file.read(&mut buf) {
                     Ok(n) if n >= 24 => {
-                        for chunk in buf[..n - n % 24].chunks_exact(24) {
+                        for chunk in buf[..n - n % 24].as_chunks::<24>().0 {
                             let kind = u16::from_ne_bytes([chunk[16], chunk[17]]);
                             let code = u16::from_ne_bytes([chunk[18], chunk[19]]);
                             let value = i32::from_ne_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);

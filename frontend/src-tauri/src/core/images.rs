@@ -403,7 +403,9 @@ pub fn reply(kind: Kind, query: &str, items: &[Item], missing: &[&str], failed: 
         if kind == Kind::Free && free == 0 { out.push_str(" Nenhuma delas é de licença livre."); }
         out.push_str("\n\n");
         for item in items.iter().take(wanted.unwrap_or(8).min(12)) {
-            let by = if item.author.is_empty() { String::new() } else { format!(" de {}", item.author) };
+            // O nome vem da API da fonte: sem os caracteres que mudariam o link do Markdown.
+            let author: String = item.author.chars().filter(|c| !"[]()<>*_`\\".contains(*c)).collect();
+            let by = if author.trim().is_empty() { String::new() } else { format!(" de {}", author.trim()) };
             out.push_str(&format!("- [{}{by}]({}) · {}\n", label(item.provider), item.page, if item.license == "livre" { "livre para usar" } else { "só referência" }));
         }
     }

@@ -40,6 +40,8 @@ export type Privacy = 'sensitive' | 'uncertain' | 'public';
 export type Fact = { id: string; content: string; kind: string; privacy: Privacy; origin: string; conversation_id: string | null; created_at: number; updated_at: number; project_id: string | null };
 export type Project = { id: string; name: string; description: string; created_at: number; updated_at: number; conversations: number; memories: number; folder?: string | null; icon?: string | null; icon_svg?: string | null; color?: string | null };
 export type MemoryList = { facts: Fact[]; enabled: boolean; ready: boolean };
+/** Perfil vivo: `texto` vale nas respostas locais; `publico` é o que pode ir à nuvem, já conferido. */
+export type Perfil = { texto: string; publico: string; editado: boolean; pendente: boolean; retido: boolean; atualizado_em: number };
 /** `private`: tem resposta privada de uma extensão local (ícone de sensível na lateral). */
 export type Conversation = { id: string; title: string; cloud_consent: boolean; project_id: string | null; private?: boolean; unread?: boolean };
 export type FileKind = 'image' | 'gif' | 'pdf' | 'text' | 'audio' | 'video';
@@ -47,9 +49,13 @@ export type FileInfo = { id: string; name: string; kind: FileKind; bytes: number
 export const fileLabels: Record<FileKind, string> = { image: 'Imagem', gif: 'GIF', pdf: 'PDF', text: 'Texto', audio: 'Áudio', video: 'Vídeo' };
 /** `privado`: resposta de uma extensão local, feita neste computador. */
 export type ReplyOrigin = 'cloud' | 'cloud_search' | 'cloud_anonimo' | 'privado';
-export type Message = { id?: number; versions?: number[]; origin?: ReplyOrigin | null; role: 'user' | 'assistant'; content: string; complete: boolean; attachments?: FileInfo[]; sources?: Source[]; images?: ImageResults; designs?: DesignCard[]; ficha?: FichaCard; hand?: HandCard; created?: CreatedNote[]; notice?: string; extra?: unknown; extras?: { extra?: unknown; images?: ImageResults; sources?: Source[]; designs?: DesignCard[]; ficha?: FichaCard; hand?: HandCard; created?: CreatedNote[] } | null };
+export type Message = { id?: number; versions?: number[]; origin?: ReplyOrigin | null; role: 'user' | 'assistant'; content: string; complete: boolean; attachments?: FileInfo[]; sources?: Source[]; images?: ImageResults; designs?: DesignCard[]; ficha?: FichaCard; hand?: HandCard; created?: CreatedNote[]; notaEscolha?: NotaEscolha; mcpAcoes?: McpAcao[]; notice?: string; extra?: unknown; extras?: { extra?: unknown; images?: ImageResults; sources?: Source[]; designs?: DesignCard[]; ficha?: FichaCard; hand?: HandCard; created?: CreatedNote[]; nota_escolha?: NotaEscolha; mcp_acoes?: McpAcao[] } | null };
 /** Nota que a Ayla criou na resposta (caminho completo, para abrir na Athena). */
 export type CreatedNote = { title: string; note: string };
+/** Nota existente reescrita pela Ayla, esperando a escolha (nota nova ao lado ou substituir). */
+/** Ação de um servidor MCP esperando a aprovação da pessoa (cartão na resposta). */
+export type McpAcao = { servidor: string; nome_servidor: string; ferramenta: string; descricao: string; argumentos: Record<string, unknown>; estado?: 'feita' | 'recusada' | 'erro' | null; resultado?: string };
+export type NotaEscolha = { original: string; titulo: string; estado?: 'nova' | 'substituir' | null };
 /** Design criado pela Ayla na resposta (guardado na Iris › Designs). */
 export type DesignCard = { id: string; name: string; width: number; height: number };
 /** Imagem encontrada numa busca: fonte, autor e licença ("livre" ou só "referencia"). */
@@ -57,13 +63,15 @@ export type ImageItem = { provider: string; id: string; thumb: string; full: str
 export type ImageResults = { query: string; items: ImageItem[]; links: { name: string; url: string }[] };
 /** Arquivo usado pela Iris numa resposta, com as páginas dos trechos. */
 export type Source = { id: string; name: string; pages: number[]; date?: string; url?: string; note?: string };
-export type TaskEvent = { type: 'token' | 'download' | 'suggestion' | 'routing' | 'memory' | 'memory_error' | 'status' | 'sources' | 'origin' | 'images' | 'designs' | 'ficha' | 'hand' | 'note_created' | 'progress' | 'extra'; origin?: ReplyOrigin; percent?: number; done?: number; name?: string; text?: string; received?: number; total?: number; facts?: Fact[]; files?: Source[] } & Partial<ImageResults>;
+export type TaskEvent = { type: 'token' | 'download' | 'suggestion' | 'routing' | 'memory' | 'memory_error' | 'status' | 'sources' | 'origin' | 'images' | 'designs' | 'ficha' | 'hand' | 'note_created' | 'nota_escolha' | 'mcp_acao' | 'progress' | 'extra'; origin?: ReplyOrigin; percent?: number; done?: number; name?: string; text?: string; received?: number; total?: number; facts?: Fact[]; files?: Source[] } & Partial<ImageResults>;
 export type CapabilityRequest = { id: string; text: string; sensitivity: Sensitivity; reviewed: boolean; request_cloud: boolean; cloud_model: string | null };
 /** Esforço de raciocínio: na nuvem vai para a plataforma; neste computador escolhe entre resposta direta e raciocínio. */
 export type Effort = '' | 'low' | 'medium' | 'high';
 /** Memória pública que pode acompanhar um envio à nuvem, se continuar marcada na revisão. */
 export type Reference = { id: string; content: string };
-export type ChatRequest = Omit<CapabilityRequest, 'text'> & { conversation: string; message: string; edit_of?: number | null; regenerate?: number | null; personality_preview: string | null; web_search: boolean; automatic: boolean; auto_route?: 'local' | 'cloud' | 'search' | null; capability: Capability | null; model: string | null; attachments: string[]; effort: Effort | null; references: Reference[]; bases?: string[]; design?: boolean; hand?: boolean; notes?: string[] };
+/** Resultado de uma base pública consultado neste computador para a revisão do envio manual à nuvem. */
+export type BaseRevisao = { id: string; name: string; sql: string; columns: string[]; rows: string[][]; more: boolean; assinatura: string };
+export type ChatRequest = Omit<CapabilityRequest, 'text'> & { conversation: string; message: string; edit_of?: number | null; regenerate?: number | null; personality_preview: string | null; web_search: boolean; automatic: boolean; auto_route?: 'local' | 'cloud' | 'search' | null; capability: Capability | null; model: string | null; attachments: string[]; effort: Effort | null; references: Reference[]; bases?: string[]; bases_revisadas?: { id: string; sql: string; assinatura: string }[]; design?: boolean; hand?: boolean; notes?: string[]; note_offer?: string };
 /** Nota da Athena oferecida para ir junto à nuvem (o caminho é a chave da busca). */
 export type OfferedNote = { title: string; path: string; cut: boolean };
 /** Nota encontrada que fica neste computador por parecer sensível. */

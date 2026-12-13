@@ -229,3 +229,8 @@
 {"id": "img-wallpaper-video-continua", "mensagem": "quero wallpapers animados, em video", "historico": [["user", "procura uns 10 wallpapers de anime girl pra mim"], ["assistant", "Encontrei 10 wallpapers de anime girl."]], "esperado": {"intencao": "conversa", "privacidade": "pesquisa_publica", "computador": false}}
 {"id": "img-gif", "mensagem": "me acha um gif de gato dançando pra mandar no grupo", "esperado": {"intencao": "conversa", "privacidade": "pesquisa_publica"}}
 {"id": "img-foto-produto", "mensagem": "acha a foto oficial do teclado keychron q1 max", "esperado": {"intencao": "conversa", "privacidade": "pesquisa_publica"}}
+{"id":"rpg-pergunta-combate","mensagem":"como funciona o combate no meu rpg?","esperado":{"ficha":false,"consultar":true,"intencao":"conversa"}}
+{"id":"rpg-pergunta-armas","mensagem":"quais armas o Tobias usa na campanha?","esperado":{"ficha":false,"consultar":true,"intencao":"conversa"}}
+{"id":"rpg-ideias-habilidades","mensagem":"queria ideias de habilidades novas pro Tobias que não sejam traços","esperado":{"ficha":false,"intencao":"conversa"}}
+{"id":"rpg-seguimento-armas","historico":[["user","me lembra quem é o Tobias"],["assistant","Tobias é um dos jogadores da sua campanha, um corsário."]],"mensagem":"e quais armas ele usa?","esperado":{"ficha":false,"consultar":true,"intencao":"conversa"}}
+{"id":"rpg-ficha-mudar","mensagem":"coloca mais 2 em golpear na ficha do Tobias","esperado":{"ficha":true,"intencao":"ficha"}}

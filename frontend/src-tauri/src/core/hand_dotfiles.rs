@@ -234,7 +234,8 @@ mod tests {
         run(&root, &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
         let (a, b) = (root.join("a"), root.join("b"));
         run(&root, &["clone", "-q", remote.to_str().unwrap(), a.to_str().unwrap()]);
-        for d in [&a] { run(d, &["config", "user.name", "t"]); run(d, &["config", "user.email", "t@t"]); }
+        {
+        let d = &a; run(d, &["config", "user.name", "t"]); run(d, &["config", "user.email", "t@t"]); }
         std::fs::write(a.join("hypr.conf"), "x\n").unwrap();
         run(&a, &["add", "."]); run(&a, &["commit", "-qm", "inicio"]); run(&a, &["push", "-q", "-u", "origin", "main"]);
         run(&root, &["clone", "-q", remote.to_str().unwrap(), b.to_str().unwrap()]);

@@ -216,7 +216,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// "2026:05:12 10:30:00" (formato EXIF) em segundos Unix, sem fuso (horário da câmera).
 pub fn exif_seconds(value: &str) -> Option<i64> {
-    let parts: Vec<i64> = value.split(|c: char| c == ':' || c == ' ' || c == '-').filter(|p| !p.is_empty()).map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    let parts: Vec<i64> = value.split([':', ' ', '-']).filter(|p| !p.is_empty()).map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
     let [y, mo, d, h, mi, s] = parts.get(..6)?.try_into().ok()?;
     if !(1900..=2200).contains(&y) || !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
         return None;

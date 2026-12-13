@@ -21,7 +21,7 @@
   enforce();
   addEventListener('message', event => {
     const data = event.data;
-    if (event.source !== parent || !hosts.includes(event.origin) || data?.type !== 'ayla-tema' || typeof data.vars !== 'object') return;
+    if (event.source !== parent || !hosts.includes(event.origin) || data?.type !== 'ayla-tema' || data.vars === null || typeof data.vars !== 'object' || Array.isArray(data.vars)) return;
     for (const [name, value] of Object.entries(data.vars)) {
       if (/^--ayla-[a-z-]+$/.test(name) && typeof value === 'string' && value.length <= 64) root.style.setProperty(name, value);
     }

@@ -7,7 +7,6 @@ use serde_json::Value;
 use std::{
     collections::HashSet,
     fs,
-    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
     time::UNIX_EPOCH,
@@ -98,22 +97,7 @@ pub fn write(path: &Path, text: &str, encoding: &str, eol: &str, expected: Optio
     }
     let eol = if eol == "\r\n" { "\r\n" } else { "\n" };
     let bytes = encode(&text.replace("\r\n", "\n").replace('\n', eol), encoding)?;
-    let dir = path.parent().ok_or("Caminho inválido")?;
-    let name = path.file_name().ok_or("Caminho inválido")?.to_string_lossy().into_owned();
-    let temp = dir.join(format!(".{name}.athena-{}", std::process::id()));
-    let result = (|| {
-        let mut file = fs::File::create(&temp).map_err(|_| "Sem permissão para salvar nesta pasta")?;
-        file.write_all(&bytes).map_err(|_| "Não foi possível salvar o arquivo")?;
-        file.sync_all().map_err(|_| "Não foi possível salvar o arquivo")?;
-        if let Ok(meta) = fs::metadata(path) {
-            let _ = fs::set_permissions(&temp, meta.permissions());
-        }
-        fs::rename(&temp, path).map_err(|_| "Não foi possível salvar o arquivo".to_string())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result?;
+    super::atomic_file::write(path, &bytes).map_err(|_| "Não foi possível salvar o arquivo")?;
     modified(path).ok_or_else(|| "Arquivo salvo, mas não foi possível conferir a data".into())
 }
 
@@ -133,18 +117,25 @@ impl Pad {
         allowed.contains(&path).then_some(path).ok_or_else(|| "Abra o arquivo pela Athena antes de editá-lo".into())
     }
     /// Arquivos citados numa sessão guardada pela própria Ayla voltam a ser editáveis.
-    pub fn allow_session(&self, session: &Value) {
-        for tab in session["tabs"].as_array().into_iter().flatten() {
-            if let Some(path) = tab["path"].as_str().filter(|p| Path::new(p).is_absolute()) {
-                self.allow(Path::new(path));
-            }
-        }
-        for path in session["recent"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
-            if Path::new(path).is_absolute() {
-                self.allow(Path::new(path));
-            }
+    fn allow_session(&self, session: &Value) {
+        if let Ok(mut allowed) = self.allowed.lock() {
+            allowed.extend(session_paths(session).filter(|p| p.is_absolute()).map(Path::to_path_buf));
         }
     }
+
+    fn validate_session(&self, session: &Value) -> Result<(), String> {
+        let allowed = self.allowed.lock().map_err(|_| "Editor ocupado")?;
+        if session_paths(session).any(|path| !path.is_absolute() || !allowed.contains(path)) {
+            return Err("A sessão contém um arquivo que ainda não foi aberto pela Athena".into());
+        }
+        Ok(())
+    }
+}
+
+fn session_paths(session: &Value) -> impl Iterator<Item = &Path> {
+    let tabs = session["tabs"].as_array().into_iter().flatten().filter_map(|tab| tab["path"].as_str());
+    let recent = session["recent"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    tabs.chain(recent).map(Path::new)
 }
 
 pub fn session_path(root: &Path) -> PathBuf {
@@ -186,6 +177,22 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_session_cannot_authorize_paths() {
+        let pad = Pad::default();
+        let chosen = "/tmp/nota.txt";
+        pad.allow(Path::new(chosen));
+        let session = serde_json::json!({"tabs":[{"path":chosen},{"path":null,"draft":"x"}],"recent":[chosen]});
+        assert!(pad.validate_session(&session).is_ok());
+        for altered in [
+            serde_json::json!({"tabs":[{"path":"/tmp/outro.txt"}]}),
+            serde_json::json!({"tabs":[],"recent":["/tmp/outro.txt"]}),
+        ] {
+            assert!(pad.validate_session(&altered).is_err());
+            assert!(pad.check("/tmp/outro.txt").is_err());
+        }
+    }
+
+    #[test]
     fn only_files_the_person_chose_are_editable() {
         let pad = Pad::default();
         assert!(pad.check("/etc/passwd").is_err());
@@ -200,9 +207,7 @@ mod tests {
 // Comandos da janela da Athena.
 use super::services::Core;
 
-fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> impl std::future::Future<Output = Result<T, String>> {
-    async move { tauri::async_runtime::spawn_blocking(work).await.map_err(|_| "Falha no editor".to_string()) }
-}
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> { tauri::async_runtime::spawn_blocking(work).await.map_err(|_| "Falha no editor".to_string()) }
 
 /// Seletor de arquivos: qualquer texto. Os escolhidos ficam liberados para leitura e gravação.
 /// Extensões oferecidas pelo seletor "Abrir".
@@ -266,14 +271,14 @@ pub async fn pad_session_load(core: tauri::State<'_, Core>, pad: tauri::State<'_
 
 /// Guarda abas, rascunhos não salvos, recentes e preferências do editor (como o Text Editor).
 #[tauri::command]
-pub async fn pad_session_save(core: tauri::State<'_, Core>, session: Value) -> Result<(), String> {
+pub async fn pad_session_save(core: tauri::State<'_, Core>, pad: tauri::State<'_, Pad>, session: Value) -> Result<(), String> {
+    pad.validate_session(&session)?;
     let bytes = serde_json::to_vec(&session).map_err(|_| "Sessão inválida")?;
     if bytes.len() > MAX_SESSION { return Err("Rascunhos grandes demais para guardar".into()); }
     let path = session_path(&core.root);
     blocking(move || {
         let dir = path.parent().ok_or("Caminho inválido")?;
         fs::create_dir_all(dir).map_err(|_| "Não foi possível guardar a sessão")?;
-        let temp = dir.join("sessao.json.part");
-        fs::write(&temp, bytes).and_then(|_| fs::rename(&temp, &path)).map_err(|_| "Não foi possível guardar a sessão".to_string())
+        super::atomic_file::write(&path, &bytes).map_err(|_| "Não foi possível guardar a sessão".to_string())
     }).await?
 }

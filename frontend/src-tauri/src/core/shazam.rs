@@ -187,7 +187,7 @@ impl Gerador {
 /// Assinatura de um trecho (mono, 16 kHz). O Shazam reconhece bem com 8 a 12 segundos.
 pub fn assinatura(amostras: &[i16]) -> Assinatura {
     let mut g = Gerador::novo();
-    for bloco in amostras.chunks_exact(128) { g.processar(bloco); }
+    for bloco in amostras.as_chunks::<128>().0 { g.processar(bloco); }
     Assinatura { amostras: amostras.len() / 128 * 128, bandas: g.bandas }
 }
 
