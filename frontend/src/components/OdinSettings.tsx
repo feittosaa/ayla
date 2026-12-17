@@ -1,11 +1,30 @@
 import { useState } from 'react';
-import type { Preferences } from '../services/Desktop';
+import { errorText, native, type Preferences } from '../services/Desktop';
 
 export default function OdinSettings({ fontes, saving, save }: {
   fontes: string[]; saving: boolean; save: (values: Partial<Preferences>) => Promise<void>;
 }) {
   const [entrada, setEntrada] = useState('');
   const [erro, setErro] = useState('');
+  const [aviso, setAviso] = useState('');
+
+  /** Importa um JSON de fontes (soma às atuais) ou exporta as atuais para um arquivo. */
+  async function importar() {
+    setErro(''); setAviso('');
+    try {
+      const r = await native<{ cancelled?: boolean; novas: number; ignoradas: number; fontes: string[] }>('odin_fontes_importar');
+      if (r.cancelled) return;
+      await save({ odin_sources: r.fontes });
+      setAviso(`${r.novas} ${r.novas === 1 ? 'fonte importada' : 'fontes importadas'}${r.ignoradas ? `; ${r.ignoradas} ignorada${r.ignoradas === 1 ? '' : 's'} (repetida ou inválida)` : ''}.`);
+    } catch (e) { setErro(errorText(e)); }
+  }
+  async function exportar() {
+    setErro(''); setAviso('');
+    try {
+      const r = await native<{ cancelled?: boolean; total: number }>('odin_fontes_exportar');
+      if (!r.cancelled) setAviso(`${r.total} ${r.total === 1 ? 'fonte exportada' : 'fontes exportadas'}.`);
+    } catch (e) { setErro(errorText(e)); }
+  }
 
   async function adicionar(texto: string) {
     const dominio = texto.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
@@ -41,7 +60,12 @@ export default function OdinSettings({ fontes, saving, save }: {
         </label>
         <button type="submit" disabled={saving || !entrada.trim()}>Adicionar</button>
       </form>
+      <div className="group-row"><div className="row-actions">
+        <button type="button" disabled={saving} onClick={() => void importar()}>Importar JSON</button>
+        <button type="button" disabled={saving || !fontes.length} onClick={() => void exportar()}>Exportar JSON</button>
+      </div></div>
       {erro && <p className="group-note" role="alert">{erro}</p>}
+      {aviso && <p className="group-note" role="status">{aviso}</p>}
     </div>
   </section>;
 }

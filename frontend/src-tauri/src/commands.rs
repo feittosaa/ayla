@@ -134,6 +134,8 @@ macro_rules! ayla_commands {
             core::services::musica::odin_musica,
             core::services::musica::odin_escolher_audio,
             core::services::odin::odin_lista,
+            core::services::odin::odin_fontes_exportar,
+            core::services::odin::odin_fontes_importar,
             core::services::odin::odin_abrir,
             core::services::odin::odin_apagar,
             core::services::odin::odin_pesquisar,

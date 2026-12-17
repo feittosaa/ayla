@@ -202,19 +202,55 @@ pub fn font(pack: &Path, file: &str) -> Result<Vec<u8>, String> {
     fs::read(pack.join("fonts").join(file)).map_err(|_| "Fonte não encontrada".into())
 }
 
-/// Ícones do pacote pelo nome ou pelas palavras-chave do Lucide (em inglês), até `limit`.
+/// Dicionário português → palavras do Lucide (em inglês), para buscar ícones em português.
+static PT: std::sync::LazyLock<std::collections::HashMap<String, Vec<String>>> =
+    std::sync::LazyLock::new(|| serde_json::from_str(include_str!("icones_pt.json")).unwrap_or_default());
+
+fn sem_acento(texto: &str) -> String {
+    texto.chars().map(|c| match c {
+        'á' | 'à' | 'â' | 'ã' | 'ä' => 'a', 'é' | 'è' | 'ê' | 'ë' => 'e', 'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o', 'ú' | 'ù' | 'û' | 'ü' => 'u', 'ç' => 'c', outro => outro,
+    }).collect()
+}
+
+/// Palavras do Lucide para uma busca em português: com ou sem acento, no singular ou no plural,
+/// a expressão inteira ("guarda-chuva", "arco iris") ou cada palavra dela. Vazio se nada bate.
+pub fn traducao(busca: &str) -> Vec<String> {
+    let busca = sem_acento(&busca.trim().to_lowercase());
+    let achar = |termo: &str| -> Option<&Vec<String>> {
+        PT.get(termo).or_else(|| [("oes", "ao"), ("aes", "ao"), ("ns", "m"), ("is", "l"), ("es", ""), ("s", "")].iter()
+            .find_map(|(fim, troca)| termo.strip_suffix(fim).and_then(|r| PT.get(&format!("{r}{troca}")))))
+    };
+    let inteira = busca.split_whitespace().collect::<Vec<_>>().join("-");
+    let mut out: Vec<String> = Vec::new();
+    let listas: Vec<&Vec<String>> = match achar(&inteira) {
+        Some(lista) => vec![lista],
+        None => busca.split(|c: char| c.is_whitespace() || c == '-').filter(|p| p.len() > 1).filter_map(achar).collect(),
+    };
+    for palavra in listas.into_iter().flatten() {
+        if !out.contains(palavra) { out.push(palavra.clone()); }
+    }
+    out
+}
+
 /// Ícones do pacote: todos (sem busca) ou os que casam com a busca, em páginas (`offset`/`limit`).
-/// `more` diz se há mais para carregar.
+/// A busca vale pelo nome e pelas palavras-chave do Lucide (em inglês) e também em português, pelo
+/// dicionário: primeiro o nome exato, depois o que a tradução acha e por fim o que só contém o texto
+/// ("barco" traz o barco antes de "barcode"). `more` diz se há mais para carregar.
 pub fn icons(pack: &Path, query: &str, offset: usize, limit: usize) -> Value {
     let tags: serde_json::Map<String, Value> = fs::read(pack.join("icons/tags.json")).ok()
         .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let query = query.trim().to_lowercase();
+    let alvos = traducao(&query);
     let mut names: Vec<(u8, &String)> = tags.iter().filter_map(|(name, words)| {
         if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return None; }
         if query.is_empty() { return Some((1, name)); }
         if name == &query { return Some((0, name)); }
-        if name.contains(&query) { return Some((1, name)); }
-        words.as_array()?.iter().filter_map(Value::as_str).any(|w| w.to_lowercase().contains(&query)).then_some((2, name))
+        let palavras: Vec<String> = words.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_lowercase).collect();
+        if alvos.iter().any(|a| name == a || name.split('-').any(|p| p == a)) { return Some((1, name)); }
+        if alvos.iter().any(|a| palavras.iter().any(|w| w == a)) { return Some((2, name)); }
+        if name.contains(&query) { return Some((3, name)); }
+        palavras.iter().any(|w| w.contains(&query)).then_some((4, name))
     }).collect();
     names.sort();
     let total = names.len();
@@ -235,6 +271,25 @@ mod tests {
         dir
     }
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    #[test]
+    fn icones_em_portugues_vem_antes_do_que_so_contem_o_texto() {
+        assert!(traducao("barco").contains(&"sailboat".to_string()));
+        assert_eq!(traducao("AVIÕES"), traducao("aviao"), "acento, maiúscula e plural");
+        assert_eq!(traducao("flores"), traducao("flor"));
+        assert!(traducao("guarda chuva").contains(&"umbrella".to_string()), "expressão inteira");
+        assert!(traducao("casa azul").contains(&"house".to_string()), "palavra a palavra");
+        assert!(traducao("xyzzy").is_empty());
+        let pack = temp();
+        fs::create_dir_all(pack.join("icons")).unwrap();
+        fs::write(pack.join("icons/tags.json"), r#"{"barcode":["scan"],"sailboat":["boat","sea"],"anchor":["ship"],"house":["home"]}"#).unwrap();
+        for n in ["barcode", "sailboat", "anchor", "house"] { fs::write(pack.join(format!("icons/{n}.svg")), "<svg/>").unwrap(); }
+        let nomes = |q: &str| icons(&pack, q, 0, 10)["items"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(nomes("barco"), ["sailboat", "anchor", "barcode"], "nome traduzido, depois palavra-chave, depois o trecho");
+        assert_eq!(nomes("barcode"), ["barcode"], "em inglês continua igual");
+        assert_eq!(nomes("casa"), ["house"]);
+        fs::remove_dir_all(pack).unwrap();
+    }
 
     #[test]
     fn saves_lists_reads_and_updates() {

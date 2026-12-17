@@ -862,3 +862,28 @@ mod tests {
         }
     }
 }
+
+/// Exporta as fontes de consulta do Odin para um JSON escolhido pela pessoa.
+#[tauri::command]
+pub async fn odin_fontes_exportar(app: tauri::AppHandle, state: tauri::State<'_, Core>) -> Result<Value, String> {
+    let fontes = state.prefs()?.odin_sources;
+    let pedido = crate::seletor::Pedido::salvar("fontes-odin.json").titulo("Exportar as fontes do Odin").filtro("JSON", &["json"]);
+    let Some(destino) = crate::seletor::um(&app, pedido).await? else { return Ok(json!({"cancelled": true})) };
+    fs::write(&destino, crate::core::odin_catalogos::exportar(&fontes)).map_err(|_| "Não foi possível salvar o arquivo")?;
+    Ok(json!({"total": fontes.len()}))
+}
+
+/// Importa fontes de um JSON (o exportado ou só a lista): soma às atuais, sem apagar nenhuma.
+#[tauri::command]
+pub async fn odin_fontes_importar(app: tauri::AppHandle, state: tauri::State<'_, Core>) -> Result<Value, String> {
+    let pedido = crate::seletor::Pedido::arquivo().titulo("Importar fontes do Odin").filtro("JSON", &["json"]);
+    let Some(origem) = crate::seletor::um(&app, pedido).await? else { return Ok(json!({"cancelled": true})) };
+    if fs::metadata(&origem).map(|m| m.len()).unwrap_or(0) > 1024 * 1024 { return Err("Arquivo grande demais para uma lista de fontes".into()); }
+    let texto = fs::read_to_string(&origem).map_err(|_| "Não foi possível ler o arquivo")?;
+    let store = state.preferences.lock().map_err(|_| "Configuração ocupada")?;
+    let mut prefs = store.load().map_err(|_| "Não foi possível ler a configuração")?;
+    let (novas, ignoradas) = crate::core::odin_catalogos::importar(&texto, &prefs.odin_sources)?;
+    prefs.odin_sources.extend(novas.iter().cloned());
+    store.save(&prefs).map_err(|_| "Não foi possível salvar as fontes")?;
+    Ok(json!({"novas": novas.len(), "ignoradas": ignoradas, "fontes": prefs.odin_sources}))
+}

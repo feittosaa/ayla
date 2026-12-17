@@ -97,6 +97,27 @@ pub async fn buscar_configuradas(
     itens
 }
 
+/// Lista de fontes para exportar: `{"versao": 1, "fontes": [...]}`.
+pub fn exportar(dominios: &[String]) -> String {
+    serde_json::to_string_pretty(&serde_json::json!({"versao": 1, "fontes": dominios})).unwrap_or_default()
+}
+
+/// Fontes de um JSON importado (o formato exportado ou só a lista), já validadas, sem repetir as
+/// que existem. Devolve as novas e quantas foram ignoradas (inválidas ou repetidas).
+pub fn importar(json: &str, existentes: &[String]) -> Result<(Vec<String>, usize), String> {
+    let valor: serde_json::Value = serde_json::from_str(json).map_err(|_| "O arquivo não é um JSON de fontes do Odin".to_string())?;
+    let lista = valor.as_array().or_else(|| valor["fontes"].as_array()).ok_or("O arquivo não tem uma lista de fontes")?;
+    let mut vistos: HashSet<String> = existentes.iter().map(|d| d.trim().to_ascii_lowercase()).collect();
+    let (mut novas, mut ignoradas) = (Vec::new(), 0);
+    for item in lista.iter().take(1000) {
+        match item.as_str().map(|d| d.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/')).and_then(|d| Catalogo::novo(d).ok()) {
+            Some(c) if vistos.insert(c.dominio.clone()) => novas.push(c.dominio),
+            _ => ignoradas += 1,
+        }
+    }
+    Ok((novas, ignoradas))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +127,16 @@ mod tests {
         let dominios = ["outro.net", "EXEMPLO.ORG", "exemplo.org", "terceiro.com.br"].map(str::to_string);
         let ativos: Vec<_> = catalogos(&dominios).into_iter().map(|c| c.dominio).collect();
         assert_eq!(ativos, ["outro.net", "exemplo.org", "terceiro.com.br"]);
+    }
+
+    #[test]
+    fn importa_e_exporta_a_lista_de_fontes() {
+        let atuais = vec!["exemplo.org".to_string()];
+        let json = exportar(&atuais);
+        assert_eq!(importar(&json, &[]).unwrap(), (atuais.clone(), 0), "o exportado volta igual");
+        let (novas, ignoradas) = importar(r#"["https://Outro.net/", "exemplo.org", "localhost", 5, "outro.net"]"#, &atuais).unwrap();
+        assert_eq!((novas, ignoradas), (vec!["outro.net".to_string()], 4), "só lista também vale; repetidas e inválidas ficam de fora");
+        assert!(importar("{}", &[]).is_err() && importar("não é json", &[]).is_err());
     }
 
     #[test]
