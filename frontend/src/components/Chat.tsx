@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react';
 import Confirm from './Confirm';
+import { branchReview } from '../services/BranchReview';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { native, nativeTask, taskId, errorText, formatBytes, supports, savePreferences, fileLabels, type Capability, type Conversation, type Fact, type FileInfo, type Message, type Project, type Sensitivity, type Snapshot, type ChatRequest, type BaseRevisao, type DesignCard, type Effort, type Reference, type OfferedNote, type KeptNote, type CreatedNote, type NotaEscolha, type McpAcao } from '../services/Desktop';
@@ -53,7 +54,7 @@ const fitHeight = (el: HTMLTextAreaElement) => { el.style.height = 'auto'; el.st
 
 /** Editar uma pergunta (nova versão dela) ou gerar outra resposta: `id` da pergunta; `cut`, a
  * posição a partir da qual a tela troca; `files`, os anexos da pergunta original. */
-type Branch = { kind: 'edit' | 'regenerate'; id: number; text: string; cut: number; files: FileInfo[] };
+type Branch = { kind: 'edit' | 'regenerate'; id: number; text: string; cut: number; files: FileInfo[]; confirmed?: boolean };
 const withExtras = (m: Message): Message => m.extras ? { ...m, extra: m.extras.extra ?? m.extra, images: m.extras.images ?? m.images, sources: m.extras.sources ?? m.sources, designs: m.extras.designs ?? m.designs, ficha: m.extras.ficha ?? m.ficha, hand: m.extras.hand ?? m.hand, created: m.extras.created ?? m.created, notaEscolha: m.extras.nota_escolha ?? m.notaEscolha, mcpAcoes: m.extras.mcp_acoes ?? m.mcpAcoes } : m;
 
 /** Setas para alternar entre as versões de uma mensagem (‹ 2/3 ›). */
@@ -108,6 +109,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
   }
   const [sensitivity, setSensitivity] = useState<Sensitivity>('uncertain');
   const [reviewed, setReviewed] = useState(false); const [error, setError] = useState('');
+  const [confirmBranch, setConfirmBranch] = useState<Branch | null>(null); const [branchOk, setBranchOk] = useState(false);
   const [routing, setRouting] = useState('');
   const [learned, setLearned] = useState<Fact[]>([]);
   const [busy, setBusy] = useState(false); const active = useRef<string | null>(null);
@@ -218,7 +220,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
   // Abre a conversa escolhida na barra do espaço (ou limpa a tela para uma nova).
   useEffect(() => {
     if (created.current === conversationId) { created.current = null; return; }
-    setError(''); setReviewed(false); setRouting(''); follow.current = true;
+    setError(''); setReviewed(false); setConfirmBranch(null); setRouting(''); follow.current = true;
     // Cartões de escolha (notas para a nuvem, local × nuvem) e avisos são do pedido da conversa
     // anterior: não seguem para a próxima (relato de 10/12/2026).
     setAsk(null); setSkipNotes([]); setRouteNotice(''); setRetryLocal(null); askBranch.current = null;
@@ -366,6 +368,10 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     const typed = about ? about.text.trim() : branch ? branch.text.trim() : (spokenText ?? input).trim();
     const text = typed || (!branch && attachments.length ? (attachments.length === 1 ? 'Veja o arquivo anexado.' : 'Veja os arquivos anexados.') : '');
     if (!text || active.current || adding) return;
+    // Nuvem manual: a versão nova (gerar de novo, editar) pede a própria confirmação.
+    const review = branchReview(cloud && !about, branch, sensitivity, reviewed);
+    if (review.confirm && branch) { setConfirmBranch(branch); setBranchOk(false); return; }
+    setConfirmBranch(null);
     // "O que é isso na tela?": a Ayla pede a região da tela antes de responder.
     let shot: FileInfo | null = null;
     if (!branch && !about && spokenText === undefined && asksAboutScreen(text) && !attachments.some(file => file.kind === 'image')) {
@@ -418,7 +424,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     }
     // A imagem anexada fica neste computador: o pedido sobre ela é respondido aqui.
     const toCloud = cloud && !about;
-    const request: ChatRequest = { id, conversation: current.id, message, personality_preview: toCloud ? snapshot.system_prompt : null, capability: kind === 'auto' ? null : kind, model: destination === 'auto' ? null : model || null, attachments: branch ? [] : sent.map(file => file.id), edit_of: branch?.kind === 'edit' ? branch.id : null, regenerate: branch?.kind === 'regenerate' ? branch.id : null, sensitivity, reviewed, request_cloud: toCloud, automatic: destination === 'auto', auto_route: autoRoute, web_search: Boolean(research && toCloud), cloud_model: toCloud ? cloudModel || null : null, effort: destination === 'local' ? null : effort || null, references: toCloud ? kept : [], bases: bases.map(b => b.id), bases_revisadas: basesRevisadas, design: designing && !about, hand: handing && !about, notes: offered.map(note => note.path), note_offer: offered.length ? ask?.note_offer : undefined };
+    const request: ChatRequest = { id, conversation: current.id, message, personality_preview: toCloud ? snapshot.system_prompt : null, capability: kind === 'auto' ? null : kind, model: destination === 'auto' ? null : model || null, attachments: branch ? [] : sent.map(file => file.id), edit_of: branch?.kind === 'edit' ? branch.id : null, regenerate: branch?.kind === 'regenerate' ? branch.id : null, sensitivity: review.sensitivity, reviewed: review.reviewed, request_cloud: toCloud, automatic: destination === 'auto', auto_route: autoRoute, web_search: Boolean(research && toCloud), cloud_model: toCloud ? cloudModel || null : null, effort: destination === 'local' ? null : effort || null, references: toCloud ? kept : [], bases: bases.map(b => b.id), bases_revisadas: basesRevisadas, design: designing && !about, hand: handing && !about, notes: offered.map(note => note.path), note_offer: offered.length ? ask?.note_offer : undefined };
     if (designing) setDesigning(false);
     if (handing) setHanding(false);
     if (bases.length) onBasesUsed?.();
@@ -636,6 +642,12 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
 
       <div className="composer-area">
         {error && <p className="chat-error" role="alert">{error}</p>}
+        {confirmBranch && !busy && <div className="route-ask" role="group" aria-label="Confirmar envio à nuvem">
+          <p>{confirmBranch.kind === 'edit' ? 'Enviar a mensagem editada para a nuvem?' : 'Gerar de novo na nuvem?'}</p>
+          <label className="check"><input type="checkbox" checked={branchOk} onChange={e => setBranchOk(e.target.checked)} />Confirmo que este pedido não tem dados pessoais e pode ir para a nuvem.</label>
+          <div className="button-row"><button type="button" className="ghost-button" onClick={() => setConfirmBranch(null)}>Cancelar</button>
+            <button type="button" className="primary-action" disabled={!branchOk} onClick={() => void send(undefined, undefined, { ...confirmBranch, confirmed: true })}>Enviar</button></div>
+        </div>}
         {retryLocal !== null && !busy && <div className="route-ask" role="group" aria-label="Responder neste computador">
           <p>Posso responder neste computador, com o modelo local e as suas notas.</p>
           <div className="button-row"><button type="button" onClick={() => void send(undefined, 'local')}>Responder neste computador</button></div>
