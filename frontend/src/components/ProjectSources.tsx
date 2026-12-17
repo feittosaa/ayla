@@ -41,7 +41,7 @@ export default function ProjectSources({ project, use, open, removed }: {
   /** No topo (e na lista filtrada), o tipo e de onde vem; dentro da árvore, só o nome. */
   const detail = (item: ProjectSource, depth: number) => depth > 0 ? null : <small>{item.origin ? `${labels[item.kind]} · ${item.origin}` : labels[item.kind]}</small>;
   /** Linha sem filhos (ou da lista filtrada, com o caminho completo). */
-  const row = (item: ProjectSource, label: string, depth: number) => <div className="group-row" key={JSON.stringify([item.kind,item.root,item.path])} style={{ paddingLeft: `calc(var(--space-20) + ${depth * 18}px)` }}>
+  const row = (item: ProjectSource, label: string, depth: number) => <div className="group-row" key={JSON.stringify([item.kind,item.root,item.path])} style={query ? undefined : { paddingLeft: `${33 + depth * 14}px` }}>
     <span className="row-text"><span>{label}</span>{detail(item, depth)}</span>{connect(item)}</div>;
   /** Nó da árvore: pastas começam fechadas; clicar abre e mostra o que há dentro. */
   const branch = (n: SourceNode<ProjectSource>, depth: number): React.ReactNode => {
@@ -49,12 +49,12 @@ export default function ProjectSources({ project, use, open, removed }: {
     const open = expanded.has(n.key);
     const toggle = () => setExpanded(prev => { const next = new Set(prev); if (open) next.delete(n.key); else next.add(n.key); return next; });
     return <div role="treeitem" aria-expanded={open} key={n.key}>
-      <div className="group-row source-folder" style={{ paddingLeft: `calc(var(--space-12) + ${depth * 18}px)` }}>
-        <button type="button" className="source-toggle" onClick={toggle} aria-label={open ? `Fechar ${n.label}` : `Abrir ${n.label}`}>
+      <div className="group-row source-folder" style={{ paddingLeft: `${12 + depth * 14}px` }} onClick={toggle}>
+        <button type="button" className="source-toggle" onClick={e => { e.stopPropagation(); toggle(); }} aria-label={open ? `Fechar ${n.label}` : `Abrir ${n.label}`}>
           <span className={open ? 'tree-caret open' : 'tree-caret'}><ChevronRightIcon size={13} /></span>
           <span className="row-text"><span>{n.label}</span>{n.item && detail(n.item, depth)}</span>
         </button>
-        {n.item && connect(n.item)}
+        {n.item && <span onClick={e => e.stopPropagation()}>{connect(n.item)}</span>}
       </div>
       {open && <div role="group">{n.children.map(c => branch(c, depth + 1))}</div>}
     </div>;
@@ -68,7 +68,7 @@ export default function ProjectSources({ project, use, open, removed }: {
     {group && <div className="group-card"><div className="group-row stacked">
       <input type="search" aria-label="Filtrar fontes" placeholder="Filtrar fontes" value={query} onChange={e => setQuery(e.target.value)} />
       {group === 'catalog' && <button onClick={() => setCatalog(true)}>Instalar base do catálogo ou GitHub…</button>}
-      {!options ? 'Carregando…' : !matching?.length ? 'Nenhuma fonte disponível.' : <div className="project-source-options" role={query ? undefined : 'tree'} aria-label="Fontes disponíveis">
+      {!options ? 'Carregando…' : !matching?.length ? 'Nenhuma fonte disponível.' : <div className={query ? 'project-source-options' : 'project-source-options source-tree'} role={query ? undefined : 'tree'} aria-label="Fontes disponíveis">
         {query ? matching.map(item => row(item, item.name, 0)) : sourceTree(matching).map(n => branch(n, 0))}</div>}
     </div></div>}
     {catalog && <BasesDialog onClose={() => setCatalog(false)} />}

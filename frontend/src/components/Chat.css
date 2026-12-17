@@ -297,3 +297,8 @@
 .app-shell .project-source-options .source-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-8); padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; min-height: 0; }
 .project-source-options .source-toggle .row-text { min-width: 0; }
 .project-source-options .source-toggle:hover .row-text > span { text-decoration: underline; text-underline-offset: 3px; }
+.project-source-options.source-tree { padding: var(--space-4) 0; }
+.project-source-options.source-tree .group-row { border-bottom: 0; padding-block: var(--space-4); padding-right: var(--space-8); margin-inline: var(--space-4); border-radius: calc(6px * var(--ayla-round, 1)); min-height: 40px; }
+.project-source-options.source-tree .group-row:hover { background: var(--ayla-hover); }
+.project-source-options.source-tree .source-folder { cursor: pointer; }
+.project-source-options.source-tree .source-toggle:hover .row-text > span { text-decoration: none; }
