@@ -315,8 +315,14 @@ pub fn juntar(base: &mut Vec<Trecho>, novos: Vec<Trecho>, limite: usize) -> usiz
 /// "Iniciativa +7", "Defesa 45", "Fort +28", "ND 12", "Pontos de Vida 300".
 pub fn ficha_de_criatura(texto: &str) -> bool {
     let t = texto.to_lowercase();
-    let marcas = ["iniciativa +", "percepção +", "defesa ", "fort +", "ref +", "von +", "nd ", "pontos de vida ", "deslocamento ", "pontos de mana ", "tesouro "];
-    marcas.iter().filter(|m| t.contains(*m)).count() >= 3
+    let marcas = ["iniciativa +", "percepção +", "defesa ", "fort +", "ref +", "von +", "nd ", "pontos de vida ", "deslocamento ", "pontos de mana ", "tesouro ", "perícias ", "equipamento "];
+    let mut n = marcas.iter().filter(|m| t.contains(*m)).count();
+    // Linha de atributos ("For –, Des 4, Con 0, Int 3…").
+    if ["for ", "des ", "con ", "int ", "sab ", "car "].iter().all(|a| t.contains(*a)) { n += 1; }
+    // Habilidades de NPC: "Toque Vampírico (Padrão, 3 PM) Ravarimm faz…" (o texto de jogador diz "ação padrão").
+    let acoes = ["(padrão", "(movimento", "(reação", "(livre", "(completa"].iter().map(|a| t.matches(a).count()).sum::<usize>();
+    if acoes >= 2 { n += 3; }
+    n >= 3
 }
 
 /// Fichas de criaturas e NPCs vão para depois das opções de jogador (classes, poderes, magias,
@@ -509,6 +515,13 @@ mod tests {
         let ficha = "Vampiro Morto-vivo Médio Iniciativa +12, Percepção +14 Defesa 38, Fort +20, Ref +15, Von +12 Pontos de Vida 300";
         let poder = "Toque Vampírico. Você recupera pontos de vida iguais à metade do dano causado. Pré-requisito: Defesa contra trevas.";
         assert!(ficha_de_criatura(ficha) && !ficha_de_criatura(poder));
+        // Recorte só com as habilidades do NPC (sem Iniciativa nem Defesa), como no livro de aventura.
+        let habilidades = "• Sussurros Insanos (Padrão, 3 PM) Um humanoide em alcance curto fica confuso (Von anula). • Toque Vampírico (Padrão, 4 PM) Ravarimm faz um ataque corpo a corpo. Se acertar, causa 2d6 de trevas e recupera PV.";
+        assert!(ficha_de_criatura(habilidades));
+        let atributos = "Gritos da Banshee (Padrão) Uma vez por cena… For –, Des 4, Con 0, Int 3, Sab 1, Car 5 Perícias Furtividade +10. Equipamento Manto.";
+        assert!(ficha_de_criatura(atributos));
+        let magia = "Toque Vampírico Necromancia 2 (Trevas) Execução: padrão; Alcance: toque; Alvo: 1 criatura. Sua mão causa 6d6 pontos de dano de trevas e você recupera pontos de vida iguais à metade do dano. Você pode gastar uma ação padrão para…";
+        assert!(!ficha_de_criatura(magia), "magia de jogador não é ficha");
         let t = |n: u32, texto: &str| Trecho { arquivo: "L.pdf".into(), pagina: n, texto: texto.into(), impressa: None };
         let mut c = vec![t(1, ficha), t(2, ficha), t(3, poder), t(4, ficha), t(5, poder)];
         fichas_por_ultimo(&mut c, 1);
