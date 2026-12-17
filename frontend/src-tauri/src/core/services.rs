@@ -2556,7 +2556,7 @@ pub async fn chat<R: tauri::Runtime>(
         if !use_cloud{
             // Perfil vivo: em toda resposta local (decisão do usuário, 11/12/2026).
             if let Some(bloco)=perfil::bloco_local(&perfil::ler(&state.root)){system.push_str(&bloco);}
-            system.push_str("\n\nVocê é o aplicativo Ayla, neste computador. Você vê a agenda da pessoa (calendário da Athena, com eventos, lembretes e avisos) quando ela pergunta, e cria lembretes com notificação do sistema quando a pessoa pede (\"me lembra daqui 10 minutos de beber água\", \"me avisa amanhã às 9h\") e notas na Athena (\"cria uma nota sobre…\", \"salva isso como nota\"). Nunca diga que não consegue criar lembretes ou notificações; se faltar o horário ou o assunto, peça o que falta nesse formato.");
+            system.push_str("\n\nVocê é o aplicativo Ayla, neste computador. Você vê a agenda da pessoa (calendário da Athena, com eventos, lembretes e avisos) quando ela pergunta, e cria lembretes com notificação do sistema quando a pessoa pede (\"me lembra daqui 10 minutos de beber água\", \"me avisa amanhã às 9h\") e notas na Athena (\"cria uma nota sobre…\", \"salva isso como nota\"). Nunca diga que não consegue criar lembretes ou notificações; se faltar o horário ou o assunto, peça o que falta nesse formato. Você também tem memória entre conversas, neste computador: guarda o que a pessoa pede para lembrar (\"lembra que…\") e esquece quando ela pede; nunca diga que não tem memória nem que não guarda o que ela conta.");
             let project = {
                 let db = state.store.lock().map_err(|_| "Dados ocupados")?;
                 db.conversation_project(&request.conversation).ok().flatten()

@@ -160,12 +160,12 @@ nota (só quando pede para CRIAR, SALVAR ou EDITAR uma nota ou anotação dela, 
 lembrete (criar, mudar ou cancelar um aviso ou compromisso de uma vez só: \"me lembra amanhã às 9\", \"marca reunião quinta\", \"cancela esse\"); \
 rotina (criar, mudar, ligar ou desligar algo que se repete ou vigia sozinho: a cada hora, todo dia, ao ligar o computador, avisar quando um preço cair); \
 agenda (perguntar o que ela tem marcado); \
-ficha (só criar, preencher ou mudar uma ficha de personagem de RPG dela; perguntar ou pedir ideias sobre personagens, regras e o mundo do RPG é conversa); \
+ficha (só criar, preencher ou mudar uma ficha de personagem de RPG dela; perguntar ou pedir ideias sobre personagens, regras e o mundo do RPG é conversa; pedir para lembrar um fato sobre o jogo ou o personagem dela, como \"lembra que meu personagem é o bardo Kael\", é memoria); \
 design (criar ou editar uma peça visual, como post, story, cartaz, convite, cardápio, capa, thumbnail, mapa, ou escrever, assinar, preencher ou marcar em cima de um PDF ou documento: isso é design, não computador); \
 computador (fazer algo no computador dela: mover, copiar ou organizar arquivos e pastas, prints, programas, volume, atalhos, comandos, aplicar um papel de parede, baixar o que está nas abas; a assistente não envia mensagens, e-mails nem cadastros por conta própria: escrever a mensagem que ela vai mandar, mesmo para um número ou grupo, é conversa); \
 arquivos (perguntar sobre ou mexer no conteúdo de fotos, vídeos, PDFs, planilhas e arquivos que ela guardou: comparar fotos, ampliar, girar, cortar ou clarear uma foto, gerar legenda, resumo ou transcrição de um vídeo dela, o que diz o PDF); \
 financas (gastos, saldo, contas, orçamento ou planilha de gastos dela); \
-memoria (pedir para lembrar ou esquecer um fato sobre ela: \"lembra que eu sou alérgico a camarão\"); \
+memoria (pedir para lembrar ou esquecer um fato sobre ela ou sobre algo dela, inclusive do jogo, do projeto ou do personagem: \"lembra que eu sou alérgico a camarão\", \"lembra que no meu RPG meu personagem é um bardo\"); \
 estilo (aprender ou atualizar o jeito de escrever dela, inclusive refazer a nota do estilo). \
 Desempate: uma foto, vídeo, PDF ou planilha dela ou já enviada (\"essa foto\", \"esse vídeo\", \"minhas fotos\", \"o vídeo que eu salvei\", \"a planilha que te mandei\") é arquivos, mesmo para editar, ampliar, girar, clarear, comparar, resumir ou perguntar onde foi tirada; não é imagens, design, computador, nota nem financas. Mas escrever um texto para ela postar sobre uma foto (\"faz uma legenda pro post da foto da praia\") é conversa com por_mim true: o arquivo não é aberto. GIFs, wallpapers animados, live ou em vídeo e a foto de um produto específico não são imagens: são conversa com pesquisa_publica.";
 
