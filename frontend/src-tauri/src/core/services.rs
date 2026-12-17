@@ -691,6 +691,10 @@ pub fn desktop_snapshot(state: tauri::State<'_, Core>) -> Result<Value, String> 
 }
 /// Instrução padrão da Ayla (não faz parte da personalidade editável).
 pub const OPTIONS_GUIDE: &str = "\n\nQuando o pedido aceitar mais de uma boa resposta (receitas, recomendações, ideias, soluções, caminhos, produtos), ofereça de 3 a 4 opções distintas, ordenadas da melhor para a pior segundo o seu próprio julgamento, e diga em uma frase por que cada uma funciona melhor ou pior. Se a pessoa pedir uma quantidade, respeite-a. Para perguntas com uma única resposta correta, responda direto.";
+/// Guia de formato: nota, resposta com trechos dos livros da pasta ou opções ordenadas.
+pub fn guia_da_resposta(writing_note: bool, com_trechos: bool) -> &'static str {
+    if writing_note { NOTE_WRITING } else if com_trechos { super::trechos::FORMATO } else { OPTIONS_GUIDE }
+}
 #[tauri::command]
 pub fn save_preferences(
     state: tauri::State<'_, Core>,
@@ -2543,11 +2547,11 @@ pub async fn chat<R: tauri::Runtime>(
         let content=with_images(&text,&images)?;
         // Memórias e o contexto do projeto só entram em respostas locais; à nuvem vai só a parte pública do perfil.
         let mut system=prefs.system_prompt().to_string();
+        let com_trechos=doc_sources.iter().any(|s|s.kind=="folder")&&!texts.is_empty();
         // A nota é uma entrega só: sem o formato de opções ordenadas das respostas comuns.
-        system.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
+        system.push_str(guia_da_resposta(writing_note,com_trechos));
         // Só o Hand age no computador (com cartão para aprovar); a conversa nunca diz que agiu.
         system.push_str(NO_ACTIONS);
-        let com_trechos=doc_sources.iter().any(|s|s.kind=="folder")&&!texts.is_empty();
         if com_trechos&&!use_cloud{system.push_str(super::trechos::USAR);system.push_str(super::trechos::SEM_WEB);}
         if !use_cloud{
             // Perfil vivo: em toda resposta local (decisão do usuário, 11/12/2026).
@@ -2733,7 +2737,7 @@ pub async fn chat<R: tauri::Runtime>(
             metric_model = cloud_model.clone();
             // Referências: só memórias públicas, iguais ao revisado e do escopo desta conversa.
             let mut instructions=if request.automatic { include_str!("persona.txt").trim() } else { prefs.system_prompt() }.to_owned();
-            instructions.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
+            instructions.push_str(guia_da_resposta(writing_note,com_trechos));
             for bloco in &bases_na_nuvem{instructions.push_str(bloco);}
             // Nome e "sobre" do projeto, conferidos neste computador (pedido do usuário, 16/12/2026).
             if let Some(bloco)=project_sources::projeto_para_nuvem(&state,&prefs,&request.conversation,&token).await{instructions.push_str(&bloco);}
