@@ -297,14 +297,17 @@ pub(super) async fn context(state: &Core, prefs: &Preferences, sources: &[Projec
                     texts.push((s.name.clone(), Kind::Text, "Nenhum trecho dos documentos da pasta tratou deste pedido. Diga isso à pessoa em vez de inventar regras.".into()));
                     continue;
                 }
-                let mut livros: Vec<(String, Vec<u32>)> = Vec::new();
+                let mut livros: Vec<(String, Vec<(u32, String)>)> = Vec::new();
                 for t in &achados {
                     let titulo = trechos::titulo(&t.arquivo);
-                    texts.push((format!("{titulo}, página {}", t.pagina), Kind::Text, t.texto.clone()));
-                    match livros.iter_mut().find(|(l, _)| *l == titulo) { Some((_, p)) => p.push(t.pagina), None => livros.push((titulo, vec![t.pagina])) }
+                    texts.push((format!("{titulo}, {}", t.citada()), Kind::Text, t.texto.clone()));
+                    // Fontes: "p. 44" (impressa); sem ela, "p. 12 do PDF".
+                    let pagina = (t.impressa.unwrap_or(t.pagina), t.citada());
+                    match livros.iter_mut().find(|(l, _)| *l == titulo) { Some((_, p)) => p.push(pagina), None => livros.push((titulo, vec![pagina])) }
                 }
                 for (titulo, mut paginas) in livros {
-                    paginas.sort_unstable();
+                    paginas.sort_unstable(); paginas.dedup();
+                    let paginas: Vec<String> = paginas.into_iter().map(|(_, rotulo)| rotulo).collect();
                     let nome = if nuvem { format!("{titulo} (enviado à nuvem)") } else { titulo.clone() };
                     fontes.push(json!({"id":format!("project-source:{}:{titulo}",s.id),"name":nome,"pages":paginas}));
                 }
@@ -469,10 +472,10 @@ mod tests {
         let (mut texts, mut images) = (Vec::new(), Vec::new());
         let fontes = context(&state,&prefs,std::slice::from_ref(rpg),"recupera vida com dano","",false,true,&Channel::new(|_| Ok(())),&CancellationToken::new(),&mut texts,&mut images).await.unwrap();
         assert!(images.is_empty(), "com documentos, as imagens da pasta não entram");
-        assert_eq!(texts[0].0, "Basico, página 1");
+        assert_eq!(texts[0].0, "Basico, parte 1", "texto não tem página impressa");
         assert!(texts[0].2.contains("Toque Vampírico"));
         assert_eq!(fontes[0]["name"], "Basico");
-        assert_eq!(fontes[0]["pages"], json!([1]));
+        assert_eq!(fontes[0]["pages"], json!(["parte 1"]));
 
         // Sem modelo local para conferir, nenhum trecho vai à nuvem.
         let mut texts = Vec::new();
