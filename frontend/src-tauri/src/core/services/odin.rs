@@ -887,3 +887,127 @@ pub async fn odin_fontes_importar(app: tauri::AppHandle, state: tauri::State<'_,
     store.save(&prefs).map_err(|_| "Não foi possível salvar as fontes")?;
     Ok(json!({"novas": novas.len(), "ignoradas": ignoradas, "fontes": prefs.odin_sources}))
 }
+
+// ---------------------------------------------------------------------------------------------
+// Trecho em PDF (pedido do usuário, 17/12/2026)
+
+/// Procura na web os PDFs em que o trecho aparece e diz a página (a impressa, quando dá).
+#[tauri::command]
+pub async fn odin_trecho_pdf(state: tauri::State<'_, Core>, request_id: String, trecho: String, events: Channel<Value>) -> Result<Value, String> {
+    use crate::core::odin_pdf as p;
+    let trecho = trecho.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trecho.chars().count() > p::MAX_TRECHO { return Err("Escreva até 2.000 caracteres".into()); }
+    if p::normalizar(&trecho).split(' ').filter(|w| w.chars().count() >= 3).count() < 3 { return Err("Escreva um trecho com pelo menos três palavras".into()); }
+    let token = state.job(&request_id)?;
+    let r = trecho_pdf(&state, &trecho, &events, &token).await;
+    state.finish(&request_id);
+    r
+}
+
+/// Baixa um PDF público (até 20 MB) e confere pelo conteúdo que é mesmo PDF.
+async fn baixar_pdf(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let mut r = client.get(url).timeout(Duration::from_secs(25)).send().await.map_err(|_| "não respondeu".to_string())?;
+    if !r.status().is_success() { return Err(format!("respondeu {}", r.status().as_u16())); }
+    let mut bytes = Vec::new();
+    while let Some(parte) = r.chunk().await.map_err(|_| "parou de responder".to_string())? {
+        bytes.extend_from_slice(&parte);
+        if bytes.len() > 20 * 1024 * 1024 { return Err("PDF grande demais".into()); }
+    }
+    if !bytes.iter().take(1024).collect::<Vec<_>>().windows(4).any(|w| w == [&b'%', &b'P', &b'D', &b'F']) { return Err("não é um PDF".into()); }
+    Ok(bytes)
+}
+
+async fn trecho_pdf(state: &Core, trecho: &str, events: &Channel<Value>, token: &CancellationToken) -> Result<Value, String> {
+    use crate::core::odin_pdf as p;
+    let inicio = Instant::now();
+    let client = o::cliente()?;
+    let chave = state.vault_get(Motor::CHAVE_BRAVE).filter(|_| std::env::var("AYLA_SEM_BRAVE").is_err());
+    let consultas = p::consultas(trecho);
+    let _ = events.send(json!({"type":"consultas","lista":consultas}));
+    let _ = events.send(json!({"type":"fase","texto":"Procurando PDFs com o trecho…"}));
+    let motores: Vec<Motor> = Motor::WEB.into_iter().chain(chave.as_ref().map(|_| Motor::BraveApi)).collect();
+    let tarefas: Vec<(Motor, String)> = consultas.iter().flat_map(|c| motores.iter().map(move |m| (*m, c.clone()))).collect();
+    let respostas: Vec<Vec<Achado>> = futures_util::stream::iter(tarefas).map(|(m, c)| {
+        let (client, chave) = (&client, chave.as_deref());
+        async move { o::buscar(client, m, &c, chave).await.map(|(itens, _)| itens).unwrap_or_default() }
+    }).buffer_unordered(8).take_until(token.cancelled()).collect().await;
+    // Candidatos: PDFs, sem repetir, primeiro os mais bem colocados nos buscadores.
+    let mut vistos = HashSet::new();
+    let mut candidatos: Vec<Achado> = respostas.into_iter().flatten().filter(|a| p::parece_pdf(&a.url)).collect();
+    candidatos.sort_by_key(|a| a.posicao);
+    candidatos.retain(|a| vistos.insert(o::sem_rastreio(&a.url)));
+    candidatos.truncate(p::MAX_PDFS);
+    let total = candidatos.len();
+    let _ = events.send(json!({"type":"fase","texto":if total == 0 { "Nenhum PDF encontrado".to_string() } else { format!("Lendo {total} PDFs…") }}));
+    let lidos = AtomicUsize::new(0);
+    let feitos: Vec<(Achado, Result<Option<(p::Encontro, Option<i64>)>, String>)> = futures_util::stream::iter(candidatos).map(|achado| {
+        let (client, lidos) = (&client, &lidos);
+        async move {
+            let r = async {
+                let bytes = baixar_pdf(client, &achado.url).await?;
+                let paginas = tokio::task::spawn_blocking(move || std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(&bytes)))
+                    .await.ok().and_then(|r| r.ok()).and_then(|r| r.ok()).ok_or("não deu para ler o PDF")?;
+                if paginas.iter().all(|t| t.trim().is_empty()) { return Err("PDF sem texto (só imagem)".to_string()); }
+                let impressa = crate::core::trechos::deslocamento(&paginas);
+                Ok(p::localizar(&paginas, trecho).map(|e| { let i = impressa.map(|d| e.pagina as i64 + d).filter(|n| *n > 0); (e, i) }))
+            }.await;
+            let n = lidos.fetch_add(1, Ordering::Relaxed) + 1;
+            let _ = events.send(json!({"type":"lido","n":n,"total":total}));
+            (achado, r)
+        }
+    }).buffer_unordered(p::PARALELO).take_until(token.cancelled()).collect().await;
+    let mut resultados: Vec<Value> = Vec::new();
+    let mut falhas: Vec<Value> = Vec::new();
+    for (achado, r) in feitos {
+        match r {
+            Ok(Some((e, impressa))) => resultados.push(json!({"url":achado.url,"titulo":achado.titulo,"pagina":e.pagina,"impressa":impressa,"exato":e.exato,"cobertura":e.cobertura,"contexto":e.contexto})),
+            Ok(None) => falhas.push(json!({"url":achado.url,"motivo":"o trecho não aparece"})),
+            Err(motivo) => falhas.push(json!({"url":achado.url,"motivo":motivo})),
+        }
+    }
+    resultados.sort_by(|a, b| b["exato"].as_bool().cmp(&a["exato"].as_bool()).then(b["cobertura"].as_f64().unwrap_or(0.0).total_cmp(&a["cobertura"].as_f64().unwrap_or(0.0))));
+    let interrompida = token.is_cancelled();
+    let item = json!({"id":novo_id("pdf"),"tipo":"pdf","titulo":titulo_de(trecho),"criada":store::now(),
+        "estado":if interrompida { "interrompida" } else if resultados.is_empty() { "sem_relatorio" } else { "pronta" },
+        "pergunta":trecho,"consultas":consultas,"resultados":resultados,"falhas":falhas,"lidos":total,"medidas":{"total_ms":inicio.elapsed().as_millis() as u64}});
+    guardar(state, &item)?;
+    let _ = events.send(json!({"type":"fase","texto":"Pronto"}));
+    Ok(item)
+}
+
+#[cfg(test)]
+mod trecho_pdf_real {
+    use super::*;
+    /// Fluxo inteiro com a web (fora da bateria): `AYLA_SEM_BRAVE=1 AYLA_TRECHO="…" cargo test --lib trecho_em_pdf_na_web -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "usa a web"]
+    async fn trecho_em_pdf_na_web() {
+        let root = std::env::temp_dir().join(format!("ayla-trecho-pdf-{}", store::id()));
+        let core = Core::open(root.clone()).unwrap();
+        let trecho = std::env::var("AYLA_TRECHO").unwrap();
+        let client = o::cliente().unwrap();
+        // Um PDF conhecido: baixar, ler por páginas e localizar, sem depender dos buscadores.
+        if let Ok(url) = std::env::var("AYLA_PDF_URL") {
+            let t = Instant::now();
+            let bytes = baixar_pdf(&client, &url).await.unwrap();
+            let paginas = pdf_extract::extract_text_from_mem_by_pages(&bytes).unwrap();
+            let e = crate::core::odin_pdf::localizar(&paginas, &trecho);
+            eprintln!("PDF {} KB, {} páginas, deslocamento {:?}, {:?} ms → {:?}", bytes.len() / 1024, paginas.len(), crate::core::trechos::deslocamento(&paginas), t.elapsed().as_millis(), e.map(|e| (e.pagina, e.exato, e.cobertura, e.contexto.chars().take(160).collect::<String>())));
+            return;
+        }
+        for c in crate::core::odin_pdf::consultas(&trecho) {
+            for m in Motor::WEB {
+                match o::buscar(&client, m, &c, None).await {
+                    Ok((itens, _)) => eprintln!("{m:?} [{c}] → {} itens: {:?}", itens.len(), itens.iter().take(4).map(|a| a.url.clone()).collect::<Vec<_>>()),
+                    Err(e) => eprintln!("{m:?} [{c}] → erro {e}"),
+                }
+            }
+        }
+        let item = trecho_pdf(&core, &trecho, &Channel::new(|_| Ok(())), &CancellationToken::new()).await.unwrap();
+        eprintln!("{} PDFs lidos em {} ms", item["lidos"], item["medidas"]["total_ms"]);
+        for r in item["resultados"].as_array().unwrap() { eprintln!("ACHOU {} p.{} (impressa {}) exato={} cob={:.2}\n   {}", r["url"], r["pagina"], r["impressa"], r["exato"], r["cobertura"].as_f64().unwrap(), r["contexto"].as_str().unwrap().chars().take(200).collect::<String>()); }
+        for f in item["falhas"].as_array().unwrap() { eprintln!("falha {} — {}", f["url"], f["motivo"]); }
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+}

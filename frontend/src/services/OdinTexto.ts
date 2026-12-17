@@ -26,7 +26,7 @@ export type ResumoReverso = {
 };
 export type Resultado = { site: string; nome: string; estado: 'ok' | 'vazio' | 'abrir' | 'bloqueado' | 'erro'; mensagem: string; abrir?: string | null; itens: ItemReverso[]; ms: number; etiquetas?: string[]; verificar?: boolean };
 export type Reversa = { id: string; tipo: 'reversa'; titulo: string; criada: number; estado: string; nome: string; miniatura: string; resultados: Resultado[]; resumo?: ResumoReverso; medidas: Record<string, number> };
-export type Resumo = { id: string; tipo: 'pesquisa' | 'reversa' | 'musica' | 'catalogos'; titulo: string; criada: number; estado: string; pergunta?: string | null };
+export type Resumo = { id: string; tipo: 'pesquisa' | 'reversa' | 'musica' | 'catalogos' | 'pdf'; titulo: string; criada: number; estado: string; pergunta?: string | null };
 export type ResultadoCatalogo = {
   dominio: string; direta: string | null; busca_dominio: string | null;
   abrir_direta: string | null; abrir_dominio: string; ms: number;
@@ -65,3 +65,13 @@ export function comoNota(p: Pesquisa) {
   const citadas = p.fontes.filter(f => f.n).map(f => `${f.n}. [${f.titulo || f.dominio}](${f.url})`);
   return `${(p.relatorio || p.extrato || '').trim()}\n\n## Fontes\n\n${citadas.join('\n')}\n\n---\nPesquisa do Odin (${NIVEIS.find(n => n.id === p.nivel)?.nome ?? p.nivel}) em ${new Date(p.criada * 1000).toLocaleString('pt-BR')}: “${p.pergunta}”\n`;
 }
+
+/** Trecho em PDF: um PDF da web em que o trecho aparece, com a página (a impressa, quando reconhecida). */
+export type AchadoPdf = { url: string; titulo: string; pagina: number; impressa: number | null; exato: boolean; cobertura: number; contexto: string };
+export type TrechoPdf = { id: string; tipo: 'pdf'; titulo: string; criada: number; estado: string; pergunta: string; consultas: string[];
+  resultados: AchadoPdf[]; falhas: { url: string; motivo: string }[]; lidos: number; medidas: { total_ms: number } };
+export type EventoPdf =
+  | { type: 'fase'; texto: string }
+  | { type: 'consultas'; lista: string[] }
+  | { type: 'lido'; n: number; total: number };
+

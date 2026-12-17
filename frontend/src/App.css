@@ -785,6 +785,7 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 
 /* Configurações › Aparência */
 .segmented.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.segmented.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .swatches { display: flex; flex-wrap: wrap; gap: var(--space-8); }
 .app-shell .swatch { position: relative; display: inline-flex; align-items: center; gap: var(--space-8); min-height: 36px; padding: var(--space-4); border: 2px solid transparent; border-radius: calc(12px * var(--ayla-round, 1)); background: transparent; color: var(--ayla-text-soft); font-size: 13px; cursor: pointer; }
 .app-shell .swatch.labeled { padding-right: var(--space-12); background: var(--ayla-control); }

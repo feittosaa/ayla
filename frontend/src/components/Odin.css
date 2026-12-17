@@ -130,3 +130,9 @@
 .odin-catalogo-itens { display: grid; gap: var(--space-10); list-style: none; padding: 0; }
 .odin-catalogo-itens li { display: grid; justify-items: start; gap: var(--space-4); overflow-wrap: anywhere; }
 .odin-catalogo-itens .link-button { text-align: left; }
+/* Trecho em PDF */
+.odin-pdf-progress { margin-top: var(--space-12); }
+.odin-pdf-progress p { margin: 0 0 var(--space-4); }
+.odin-pdf-list { padding-left: var(--space-20); display: grid; gap: var(--space-14); }
+.odin-pdf-list blockquote { margin: var(--space-6) 0 0; padding-left: var(--space-12); border-left: 2px solid var(--ayla-border); color: var(--ayla-text-soft); font-size: 13px; }
+

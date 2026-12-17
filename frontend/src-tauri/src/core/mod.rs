@@ -47,6 +47,7 @@ pub mod policy;
 pub mod odin;
 mod odin_catalogos;
 mod odin_video;
+pub mod odin_pdf;
 pub mod shazam;
 pub mod musica;
 pub mod odin_resumo;

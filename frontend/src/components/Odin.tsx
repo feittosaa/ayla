@@ -2,19 +2,21 @@ import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type Dra
 import BrandMark from './BrandMark';
 import Confirm from './Confirm';
 import Markdown from './Markdown';
-import { CopyIcon, ImageIcon, MusicIcon, PlusIcon, SearchIcon, SettingsIcon, SidebarIcon, TrashIcon } from './Icons';
+import { CopyIcon, FileIcon, ImageIcon, MusicIcon, PlusIcon, SearchIcon, SettingsIcon, SidebarIcon, TrashIcon } from './Icons';
 import { ResultadosCatalogos } from './OdinCatalogos';
 import { BuscaMusica, ResultadoMusica } from './OdinMusica';
+import { BuscaPdf, ResultadoPdf } from './OdinPdf';
 import { errorText, native } from '../services/Desktop';
 import * as O from '../services/Odin';
 import './Odin.css';
 
-type Modo = 'nova' | 'reversa' | 'musica';
+type Modo = 'nova' | 'reversa' | 'musica' | 'pdf';
 type View = { kind: Modo } | { kind: 'item'; id: string };
 const MODOS: { id: Modo; nome: string; icone: ReactNode }[] = [
   { id: 'nova', nome: 'Pesquisa', icone: <SearchIcon size={15} /> },
   { id: 'reversa', nome: 'Imagem', icone: <ImageIcon size={15} /> },
   { id: 'musica', nome: 'Música', icone: <MusicIcon size={15} /> },
+  { id: 'pdf', nome: 'Trecho em PDF', icone: <FileIcon size={15} /> },
 ];
 type Ao = { pergunta: string; nivel: O.Nivel; fase: string; consultas: string[]; fontes: O.Fonte[]; motores: O.Motor[]; feitas: number; total: number; relatorio: string; extrato: string; citadas: O.Fonte[]; avisos: string[]; medidas?: O.Medidas };
 
@@ -76,7 +78,7 @@ export default function Odin({ active, reverso, onOpenSettings }: { active: bool
         {itens.length === 0 && !Object.keys(andamento).length && <p className="panel-muted odin-empty">{historico.length ? 'Nada com esse nome.' : 'As pesquisas e buscas reversas ficam aqui.'}</p>}
         {itens.map(i => <div key={i.id} className="odin-history-row">
           <button className="conversation-item" aria-current={view.kind === 'item' && view.id === i.id ? 'page' : undefined} onClick={() => setView({ kind: 'item', id: i.id })} title={i.titulo}>
-            {i.tipo === 'reversa' ? <ImageIcon size={14} /> : i.tipo === 'musica' ? <MusicIcon size={14} /> : <span className="odin-dot" data-estado={i.estado} aria-hidden="true" />}
+            {i.tipo === 'reversa' ? <ImageIcon size={14} /> : i.tipo === 'musica' ? <MusicIcon size={14} /> : i.tipo === 'pdf' ? <FileIcon size={14} /> : <span className="odin-dot" data-estado={i.estado} aria-hidden="true" />}
             <span className="odin-history-title">{i.titulo}</span><small>{quando(i.criada)}</small>
           </button>
           <Confirm className="icon-button odin-delete" ariaLabel={`Apagar ${i.titulo}`} title="Apagar do histórico" question="Apagar do histórico?" confirm="Apagar"
@@ -95,13 +97,14 @@ export default function Odin({ active, reverso, onOpenSettings }: { active: bool
       </header>
       {error && <p role="alert" className="app-error">{error} <button className="link-button" onClick={() => setError('')}>Fechar</button></p>}
       <main className="odin-content">
-        {view.kind !== 'item' && <div className="segmented three odin-modes" role="radiogroup" aria-label="Tipo de busca">
+        {view.kind !== 'item' && <div className="segmented four odin-modes" role="radiogroup" aria-label="Tipo de busca">
           {MODOS.map(m => <label key={m.id}><input type="radio" name="odin-modo" checked={view.kind === m.id} onChange={() => { if (m.id === 'reversa') setImagemInicial(undefined); setView({ kind: m.id }); }} /><span>{m.icone}{m.nome}</span></label>)}
         </div>}
         {/* As telas ficam montadas: uma pesquisa em andamento continua ao trocar de tela. */}
         <div hidden={view.kind !== 'nova'}><NovaPesquisa repetir={repetir} fail={setError} onInicio={t => comecou('nova', t)} onPronta={id => acabou('nova', id)} /></div>
         <div hidden={view.kind !== 'reversa'}><BuscaReversa inicial={imagemInicial} recomeco={recomeco} fail={setError} onInicio={t => comecou('reversa', t)} onPronta={id => acabou('reversa', id)} /></div>
         <div hidden={view.kind !== 'musica'}><BuscaMusica fail={setError} onInicio={t => comecou('musica', t)} onPronta={id => acabou('musica', id)} /></div>
+        <div hidden={view.kind !== 'pdf'}><BuscaPdf fail={setError} onInicio={t => comecou('pdf', t)} onPronta={id => acabou('pdf', id)} /></div>
         {view.kind === 'item' && <Item key={view.id} id={view.id} fail={setError} onNova={tipo => setView({ kind: tipo ?? 'nova' })}
           onRepetir={(pergunta, nivel) => { setRepetir({ pergunta, nivel, n: Date.now() }); setView({ kind: 'nova' }); }} />}
       </main>
@@ -218,7 +221,7 @@ function duracaoVideo(segundos: number) {
 }
 
 function Item({ id, fail, onNova, onRepetir }: { id: string; fail: (m: string) => void; onNova: (tipo?: Modo) => void; onRepetir: (pergunta: string, nivel: O.Nivel) => void }) {
-  const [item, setItem] = useState<O.Pesquisa | O.Reversa | O.Musica | O.Catalogos>();
+  const [item, setItem] = useState<O.Pesquisa | O.Reversa | O.Musica | O.Catalogos | O.TrechoPdf>();
   const [aviso, setAviso] = useState('');
   const [semIa, setSemIa] = useState(false);
   useEffect(() => { O.abrir(id).then(setItem).catch(e => fail(errorText(e))); }, [id, fail]);
@@ -230,6 +233,7 @@ function Item({ id, fail, onNova, onRepetir }: { id: string; fail: (m: string) =
     <Medicoes medidas={{ total_ms: item.ms }} />
   </div>;
   if (item.tipo === 'musica') return <ResultadoMusica item={item} fail={fail} onNova={() => onNova('musica')} />;
+  if (item.tipo === 'pdf') return <ResultadoPdf item={item} fail={fail} onNova={() => onNova('pdf')} />;
   if (item.tipo === 'reversa') return <div className="odin-panel"><ResultadosReversa miniatura={item.miniatura} nome={item.nome} resultados={item.resultados} resumo={item.resumo} esperando={[]} fail={fail} /><Medicoes medidas={item.medidas} /></div>;
   const p = item;
   async function paraAthena() {

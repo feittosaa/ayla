@@ -1,6 +1,6 @@
 import { Channel } from '@tauri-apps/api/core';
 import { native } from './Desktop';
-import type { Catalogos, Conferida, EventoMusica, Fonte, Medidas, Motor, EstadoFonte, Musica, Nivel, Pesquisa, Resultado, Resumo, ResumoReverso, Reversa } from './OdinTexto';
+import type { Catalogos, Conferida, EventoMusica, EventoPdf, TrechoPdf, Fonte, Medidas, Motor, EstadoFonte, Musica, Nivel, Pesquisa, Resultado, Resumo, ResumoReverso, Reversa } from './OdinTexto';
 
 export * from './OdinTexto';
 
@@ -18,7 +18,7 @@ export type EventoPesquisa =
   | { type: 'extrato'; texto: string; fontes: Fonte[] };
 
 export const lista = () => native<Resumo[]>('odin_lista');
-export const abrir = (id: string) => native<Pesquisa | Reversa | Musica | Catalogos>('odin_abrir', { id });
+export const abrir = (id: string) => native<Pesquisa | Reversa | Musica | Catalogos | TrechoPdf>('odin_abrir', { id });
 export const apagar = (id: string) => native<void>('odin_apagar', { id });
 export const cancelar = (requestId: string) => native<void>('cancel_job', { requestId });
 
@@ -48,3 +48,10 @@ export function musica(requestId: string, arg: { texto?: string; audio?: string;
   return native<Musica>('odin_musica', { requestId, texto: arg.texto ?? null, audio: arg.audio ?? null, arquivo: arg.arquivo ?? null, events });
 }
 export const escolherAudio = () => native<string | null>('odin_escolher_audio');
+
+/** Procura na web os PDFs em que o trecho aparece. */
+export function trechoPdf(requestId: string, trecho: string, onEvent: (e: EventoPdf) => void) {
+  const events = new Channel<EventoPdf>(); events.onmessage = onEvent;
+  return native<TrechoPdf>('odin_trecho_pdf', { requestId, trecho, events });
+}
+
