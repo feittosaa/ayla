@@ -232,17 +232,43 @@ async fn trechos_da_pasta(state: &Core, prefs: &Preferences, dir: PathBuf, messa
     let consultas = trechos::consultas(buscas.as_deref(), message);
     let (indice, avisos) = (state.root.join(trechos::ARQUIVO), events.clone());
     let termos = consultas.clone();
+    let dir_busca = dir.clone();
     let candidatos = tauri::async_runtime::spawn_blocking(move || {
         let mut conn = trechos::abrir(&indice)?;
         trechos::atualizar(&mut conn, &dir, &mut |nome| { let _ = avisos.send(json!({"type":"status","text":format!("Lendo {nome}… (só na primeira vez)")})); })?;
         trechos::buscar(&conn, &dir, &termos, 40)
     }).await.map_err(|_| "Falha ao ler os documentos da pasta".to_string())??;
-    if nuvem { return Ok(candidatos.into_iter().take(20).collect()); }
+    let mut candidatos = candidatos;
+    let mut feitas = consultas.clone();
+    let mut extras = 0;
+    // Rodadas: o modelo local vê o que já foi achado e pede o que falta (quem tem acesso, combos, itens).
+    if let Some(m) = modelo.as_ref().filter(|_| !consultas.is_empty()) {
+        for rodada in 0..trechos::RODADAS {
+            let _ = events.send(json!({"type":"status","text":"Conferindo se falta algo nos livros…"}));
+            let mensagens = vec![json!({"role":"system","content":trechos::COMPLETAR}), json!({"role":"user","content":trechos::completar_mensagem(&com_conversa, &feitas, &candidatos)})];
+            let raw = state.runtime.complete_json(m, prefs, mensagens, trechos::completar_esquema(), token).await.ok();
+            if token.is_cancelled() { return Err("Resposta interrompida".into()); }
+            let Some(novas) = trechos::proximas(raw.as_deref(), &feitas) else { break };
+            let _ = events.send(json!({"type":"status","text":format!("Buscando mais nos livros ({}ª rodada)…", rodada + 2)}));
+            let (indice, dir, termos) = (state.root.join(trechos::ARQUIVO), dir_busca.clone(), novas.clone());
+            let achados = tauri::async_runtime::spawn_blocking(move || trechos::buscar(&trechos::abrir(&indice)?, &dir, &termos, 40))
+                .await.map_err(|_| "Falha ao ler os documentos da pasta".to_string())??;
+            feitas.extend(novas);
+            let n = trechos::juntar(&mut candidatos, achados, trechos::NOVOS_POR_RODADA);
+            extras += n;
+            if n == 0 { break; }
+        }
+    }
+    // Na nuvem vão os melhores da primeira busca e os que as rodadas trouxeram.
+    // Fichas de criaturas e NPCs depois das opções de jogador (as 3 primeiras da busca ficam).
+    trechos::fichas_por_ultimo(&mut candidatos, 3);
+    // Na nuvem, sem a escolha local: os primeiros, já com os das rodadas intercalados.
+    if nuvem { return Ok(candidatos.into_iter().take(20 + extras.min(8)).collect()); }
     // O modelo local lê o começo dos candidatos e fica com os que tratam do pedido.
     let escolha = match (&modelo, candidatos.len() > 1) {
         (Some(m), true) => {
             let _ = events.send(json!({"type":"status","text":"Escolhendo os trechos que respondem…"}));
-            let mensagens = vec![json!({"role":"system","content":trechos::ESCOLHER}), json!({"role":"user","content":trechos::escolher_mensagem(&com_conversa, &candidatos, &consultas, state.runtime.context_for(m, prefs))})];
+            let mensagens = vec![json!({"role":"system","content":trechos::ESCOLHER}), json!({"role":"user","content":trechos::escolher_mensagem(&com_conversa, &candidatos, &feitas, state.runtime.context_for(m, prefs))})];
             state.runtime.complete_json(m, prefs, mensagens, trechos::escolher_esquema(), token).await.ok()
         }
         _ => None,

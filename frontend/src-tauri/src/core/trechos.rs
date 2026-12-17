@@ -260,6 +260,74 @@ pub fn consultas(raw: Option<&str>, pedido: &str) -> Vec<Vec<String>> {
     out
 }
 
+/// Rodadas extras de busca (proposta A, 17/12/2026): o modelo local vê o que a busca já achou e
+/// pede só o que falta para uma boa resposta, ou diz que basta.
+pub const RODADAS: usize = 2;
+/// Candidatos que o planejador vê de cada vez, e novos que cada rodada acrescenta.
+pub const VISTOS: usize = 20;
+pub const NOVOS_POR_RODADA: usize = 15;
+
+pub const COMPLETAR: &str = "Você confere se os trechos já achados nos livros de uma pasta bastam para responder bem ao pedido (lido junto da conversa recente, quando ela vier). Não responda ao pedido. Uma boa resposta de regras costuma precisar, além do efeito pedido, de: quem tem acesso a ele (classe, raça, origem, divindade), pré-requisitos, poderes ou magias que combinam, itens ou encantos relacionados e os números (dano, custo, duração). Se algo assim está faltando nos trechos, escreva até 4 buscas novas, curtas, com as palavras que o próprio livro usaria (nomes que aparecem nos trechos ajudam: busque o nome de um poder citado para achar a página dele). Não repita buscas que já trariam os mesmos trechos. Pergunta sobre uma regra, magia, poder ou item específico cuja descrição já aparece nos trechos está pronta: não busque variações do mesmo nome. Se os trechos bastam, devolva \"pronto\": true e a lista vazia. Responda só JSON.";
+
+pub fn completar_esquema() -> serde_json::Value {
+    serde_json::json!({"type":"object","properties":{"pronto":{"type":"boolean"},"buscas":{"type":"array","maxItems":4,"items":{"type":"string"}}},"required":["pronto","buscas"],"additionalProperties":false})
+}
+
+/// Mensagem do planejador: o pedido, as buscas já feitas e o começo dos melhores trechos.
+pub fn completar_mensagem(pedido: &str, feitas: &[Vec<String>], achados: &[Trecho]) -> String {
+    let buscas = feitas.iter().map(|c| c.join(" ")).collect::<Vec<_>>().join("; ");
+    let lista = achados.iter().take(VISTOS).map(|t| format!("- [{}, {}] {}", titulo(&t.arquivo), t.citada(), janela(&t.texto, feitas, 200))).collect::<Vec<_>>().join("\n");
+    format!("Pedido: {pedido}\n\nBuscas já feitas: {buscas}\n\nTrechos achados:\n{}", if lista.is_empty() { "(nenhum)".into() } else { lista })
+}
+
+/// Buscas da próxima rodada; `None` quando o modelo diz que basta, não pede nada novo ou responde mal.
+pub fn proximas(raw: Option<&str>, feitas: &[Vec<String>]) -> Option<Vec<Vec<String>>> {
+    let v: serde_json::Value = serde_json::from_str(raw?).ok()?;
+    if v["pronto"] == true { return None; }
+    let novas: Vec<Vec<String>> = v["buscas"].as_array()?.iter().filter_map(|b| b.as_str().map(consulta))
+        .filter(|c| !c.is_empty() && !feitas.contains(c)).take(4).collect();
+    (!novas.is_empty()).then_some(novas)
+}
+
+/// Põe os trechos novos (página ainda não vista), até `limite`, intercalados depois dos `VISTOS / 2`
+/// primeiros: as rodadas buscam o que faltava, e a escolha tende a ficar com o começo da lista.
+pub fn juntar(base: &mut Vec<Trecho>, novos: Vec<Trecho>, limite: usize) -> usize {
+    let mut entram: Vec<Trecho> = Vec::new();
+    for t in novos {
+        if entram.len() >= limite { break; }
+        if base.iter().chain(&entram).any(|b| b.arquivo == t.arquivo && b.pagina == t.pagina) { continue; }
+        entram.push(t);
+    }
+    let n = entram.len();
+    // Intercalados com o resto da lista: nem enterrados no fim, nem empurrando a busca anterior.
+    let resto: Vec<Trecho> = base.split_off(base.len().min(VISTOS / 2));
+    let (mut a, mut b) = (resto.into_iter(), entram.into_iter());
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => break,
+            (x, y) => { base.extend(x); base.extend(y); }
+        }
+    }
+    n
+}
+
+/// Trecho com cara de ficha de criatura ou NPC (bloco de estatísticas): várias marcas como
+/// "Iniciativa +7", "Defesa 45", "Fort +28", "ND 12", "Pontos de Vida 300".
+pub fn ficha_de_criatura(texto: &str) -> bool {
+    let t = texto.to_lowercase();
+    let marcas = ["iniciativa +", "percepção +", "defesa ", "fort +", "ref +", "von +", "nd ", "pontos de vida ", "deslocamento ", "pontos de mana ", "tesouro "];
+    marcas.iter().filter(|m| t.contains(*m)).count() >= 3
+}
+
+/// Fichas de criaturas e NPCs vão para depois das opções de jogador (classes, poderes, magias,
+/// itens), menos as `manter` primeiras da busca: para montar personagem elas enchiam a escolha.
+pub fn fichas_por_ultimo(candidatos: &mut Vec<Trecho>, manter: usize) {
+    let resto = candidatos.split_off(candidatos.len().min(manter));
+    let (fichas, outros): (Vec<Trecho>, Vec<Trecho>) = resto.into_iter().partition(|t| ficha_de_criatura(&t.texto));
+    candidatos.extend(outros);
+    candidatos.extend(fichas);
+}
+
 /// Pedido ao modelo local para escolher, entre os candidatos da busca, os que tratam do pedido.
 pub const ESCOLHER: &str = "Você escolhe, entre trechos encontrados nos livros e documentos de uma pasta, os que ajudam a responder o pedido (lido junto da conversa recente, quando ela vier). Não responda ao pedido. Para montar personagem, prefira o que um jogador pode escolher (classes, poderes, raças, origens, magias, itens) a fichas de criaturas. Escolha até 8 trechos, do mais útil para o menos útil: os que trazem a regra, a definição, o poder, a habilidade ou o item que o pedido procura; deixe de fora os que só citam as mesmas palavras sem tratar do assunto (índices, sumários, histórias, estatísticas de criaturas que não vêm ao caso). Se nenhum ajudar, devolva a lista vazia. Responda só JSON com a lista \"trechos\" com os números escolhidos.";
 
@@ -411,6 +479,43 @@ mod tests {
     }
 
     #[test]
+    fn rodadas_pedem_so_o_que_falta_e_juntam_paginas_novas() {
+        let feitas = vec![consulta("toque vampírico")];
+        assert_eq!(proximas(Some(r#"{"pronto":true,"buscas":["bardo"]}"#), &feitas), None, "pronto encerra");
+        assert_eq!(proximas(Some(r#"{"pronto":false,"buscas":[]}"#), &feitas), None, "nada novo encerra");
+        assert_eq!(proximas(Some(r#"{"pronto":false,"buscas":["Toque Vampírico"]}"#), &feitas), None, "repetida não conta");
+        assert_eq!(proximas(Some("quebrado"), &feitas), None);
+        assert_eq!(proximas(None, &feitas), None);
+        assert_eq!(proximas(Some(r#"{"pronto":false,"buscas":["arma vampírica","Profanar","de","a","b","c"]}"#), &feitas).unwrap(),
+            vec![consulta("arma vampírica"), consulta("Profanar")], "palavras vazias caem fora");
+        let t = |a: &str, p: u32| Trecho { arquivo: a.into(), pagina: p, texto: format!("{a} {p}"), impressa: None };
+        let mut base = vec![t("A.pdf", 1), t("A.pdf", 2)];
+        assert_eq!(juntar(&mut base, vec![t("A.pdf", 2), t("B.pdf", 2), t("A.pdf", 3), t("A.pdf", 4)], 2), 2);
+        assert_eq!(base, vec![t("A.pdf", 1), t("A.pdf", 2), t("B.pdf", 2), t("A.pdf", 3)], "sem repetir página, até o limite");
+        let mut longa: Vec<Trecho> = (1..=30).map(|p| t("L.pdf", p)).collect();
+        juntar(&mut longa, vec![t("N.pdf", 1), t("N.pdf", 1), t("N.pdf", 2)], 5);
+        let m = VISTOS / 2;
+        assert_eq!((&longa[m - 1], &longa[m], &longa[m + 1], &longa[m + 2], &longa[m + 3]), (&t("L.pdf", m as u32), &t("L.pdf", m as u32 + 1), &t("N.pdf", 1), &t("L.pdf", m as u32 + 2), &t("N.pdf", 2)), "intercalados depois dos primeiros");
+        assert_eq!(longa.len(), 32, "repetido dentro dos novos também cai");
+        let msg = completar_mensagem("build vampiro", &feitas, &base);
+        assert!(msg.contains("Buscas já feitas: toqu vampír") && msg.contains("- [A, p. 1 do PDF] A.pdf 1"));
+        assert!(completar_mensagem("x", &[], &[]).contains("(nenhum)"));
+        let muitos: Vec<Trecho> = (1..=30).map(|p| t("C.pdf", p)).collect();
+        assert_eq!(completar_mensagem("x", &[], &muitos).matches("\n- [").count(), VISTOS, "só os primeiros");
+    }
+
+    #[test]
+    fn fichas_de_criatura_vao_para_o_fim_sem_sumir() {
+        let ficha = "Vampiro Morto-vivo Médio Iniciativa +12, Percepção +14 Defesa 38, Fort +20, Ref +15, Von +12 Pontos de Vida 300";
+        let poder = "Toque Vampírico. Você recupera pontos de vida iguais à metade do dano causado. Pré-requisito: Defesa contra trevas.";
+        assert!(ficha_de_criatura(ficha) && !ficha_de_criatura(poder));
+        let t = |n: u32, texto: &str| Trecho { arquivo: "L.pdf".into(), pagina: n, texto: texto.into(), impressa: None };
+        let mut c = vec![t(1, ficha), t(2, ficha), t(3, poder), t(4, ficha), t(5, poder)];
+        fichas_por_ultimo(&mut c, 1);
+        assert_eq!(c.iter().map(|t| t.pagina).collect::<Vec<_>>(), [1, 3, 5, 2, 4], "a primeira fica; fichas depois, na ordem");
+    }
+
+    #[test]
     fn com_livros_o_formato_troca_as_opcoes() {
         use crate::core::services::{guia_da_resposta, OPTIONS_GUIDE};
         assert_eq!(guia_da_resposta(false, true), FORMATO);
@@ -473,5 +578,52 @@ mod pasta_real {
             std::fs::write(saida, super::escolher_mensagem(&pedido, &achados, &consultas, std::env::var("AYLA_TRECHOS_CONTEXTO").ok().and_then(|c| c.parse().ok()).unwrap_or(8192))).unwrap();
         }
         for t in achados { println!("== {} {}\n{}\n", t.arquivo, t.citada(), t.texto.chars().take(350).collect::<String>()); }
+    }
+
+    /// Fluxo inteiro com um modelo local num llama-server (fora da bateria):
+    /// `AYLA_TRECHOS_DIR=… AYLA_TRECHOS_DB=… AYLA_TRECHOS_PEDIDO=… AYLA_TRECHOS_LLM=http://127.0.0.1:PORTA cargo test --lib rodadas_com_modelo -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn rodadas_com_modelo() {
+        use super::*;
+        let env = |k: &str| std::env::var(k).unwrap();
+        let (dir, llm, pedido) = (std::path::PathBuf::from(env("AYLA_TRECHOS_DIR")), env("AYLA_TRECHOS_LLM"), env("AYLA_TRECHOS_PEDIDO"));
+        let db = std::path::PathBuf::from(env("AYLA_TRECHOS_DB"));
+        let cliente = reqwest::Client::new();
+        let pedir = |sistema: &'static str, usuario: String, esquema: serde_json::Value| {
+            let (cliente, llm) = (cliente.clone(), llm.clone());
+            async move {
+                let inicio = std::time::Instant::now();
+                let corpo = serde_json::json!({"messages":[{"role":"system","content":sistema},{"role":"user","content":usuario}],"temperature":0.2,"response_format":{"type":"json_object","schema":esquema}});
+                let v: serde_json::Value = cliente.post(format!("{llm}/v1/chat/completions")).json(&corpo).send().await.unwrap().json().await.unwrap();
+                let raw = v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string();
+                println!("  ({:?}) {raw}", inicio.elapsed());
+                raw
+            }
+        };
+        let buscar_em = |termos: Vec<Vec<String>>| { let (db, dir) = (db.clone(), dir.clone()); move || { let mut c = abrir(&db).unwrap(); atualizar(&mut c, &dir, &mut |_| {}).unwrap(); buscar(&c, &dir, &termos, 40).unwrap() } };
+        println!("buscas:");
+        let raw = pedir(BUSCAS, pedido.clone(), buscas_esquema()).await;
+        let mut feitas = consultas(Some(&raw), &pedido);
+        let mut candidatos = tokio::task::spawn_blocking(buscar_em(feitas.clone())).await.unwrap();
+        println!("primeira busca: {} candidatos", candidatos.len());
+        let rodadas = std::env::var("AYLA_TRECHOS_RODADAS").ok().and_then(|r| r.parse().ok()).unwrap_or(RODADAS);
+        for rodada in 0..rodadas {
+            println!("rodada {}:", rodada + 2);
+            let raw = pedir(COMPLETAR, completar_mensagem(&pedido, &feitas, &candidatos), completar_esquema()).await;
+            let Some(novas) = proximas(Some(&raw), &feitas) else { println!("  basta"); break };
+            let achados = tokio::task::spawn_blocking(buscar_em(novas.clone())).await.unwrap();
+            feitas.extend(novas);
+            let n = juntar(&mut candidatos, achados, NOVOS_POR_RODADA);
+            println!("  +{n} trechos novos");
+            let _ = n;
+            if n == 0 { break; }
+        }
+        if std::env::var("AYLA_TRECHOS_FICHAS").is_err() { fichas_por_ultimo(&mut candidatos, 3); }
+        let extras: usize = candidatos.len().saturating_sub(40);
+        for t in candidatos.iter().take(20 + extras.min(8)) { println!("nuvem: {} {}", titulo(&t.arquivo), t.citada()); }
+        println!("escolha:");
+        let raw = pedir(ESCOLHER, escolher_mensagem(&pedido, &candidatos, &feitas, 16384), escolher_esquema()).await;
+        for t in escolhidos(Some(&raw), candidatos, 8) { println!("== {} {}\n{}\n", titulo(&t.arquivo), t.citada(), t.texto.chars().take(200).collect::<String>().replace('\n', " ")); }
     }
 }
