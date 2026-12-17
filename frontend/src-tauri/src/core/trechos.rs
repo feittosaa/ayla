@@ -19,7 +19,7 @@ const POR_DOCUMENTO: usize = 8;
 /// Tamanho de cada trecho do índice: pequeno o bastante para a regra procurada pesar na busca.
 const PEDACO: usize = 1200;
 /// Versão do formato do índice; outra versão é refeita do zero.
-const VERSAO: i64 = 3;
+const VERSAO: i64 = 4;
 /// Palavras do pedido que não ajudam a achar o assunto num livro.
 const VAZIAS: &[&str] = &[
     "possivel", "possível", "melhor", "melhores", "forma", "jeito", "criar", "crie", "montar", "monte", "fazer", "faça",
@@ -45,6 +45,31 @@ impl Trecho {
         let pdf = self.arquivo.to_lowercase().ends_with(".pdf");
         match self.impressa { Some(n) => format!("p. {n}"), None if pdf => format!("p. {} do PDF", self.pagina), None => format!("parte {}", self.pagina) }
     }
+}
+
+/// Tira a marca d'água da compra (nome, número do pedido e e-mail de quem comprou, repetidos em
+/// toda página): dado pessoal de terceiros que não deve ficar no índice e que, pela barreira de
+/// e-mail, prendia o livro inteiro neste computador. Vale para linha com "@" que se repete em 3 ou
+/// mais páginas e em pelo menos 10% delas; um e-mail que aparece uma vez (créditos) fica.
+pub fn sem_marca_dagua(paginas: Vec<String>) -> Vec<String> {
+    // O número da página costuma vir grudado na frente ("34 FULANO 123456 e-mail"): fica de fora da comparação.
+    let normal = |l: &str| { let l = l.trim_start(); l.trim_start_matches(|c: char| c.is_ascii_digit()).split_whitespace().collect::<Vec<_>>().join(" ") };
+    let mut vezes: HashMap<String, usize> = HashMap::new();
+    for p in &paginas {
+        let linhas: HashSet<String> = p.lines().filter(|l| l.contains('@')).map(normal).collect();
+        for l in linhas { *vezes.entry(l).or_default() += 1; }
+    }
+    let minimo = 3.max(paginas.len().div_ceil(10));
+    let marcas: HashSet<String> = vezes.into_iter().filter(|(_, n)| *n >= minimo).map(|(l, _)| l).collect();
+    if marcas.is_empty() { return paginas; }
+    // Sai de onde estiver na linha (às vezes grudada no título: "Jogando 223FULANO…"); o que sobra fica.
+    paginas.into_iter().map(|p| p.lines().filter_map(|l| {
+        if !l.contains('@') { return Some(l.to_string()); }
+        let mut linha = l.split_whitespace().collect::<Vec<_>>().join(" ");
+        for m in &marcas { linha = linha.replace(m.as_str(), ""); }
+        let linha = linha.trim().to_string();
+        (!linha.is_empty()).then_some(linha)
+    }).collect::<Vec<_>>().join("\n")).collect()
 }
 
 /// Diferença entre o número impresso e a posição da página no PDF, quando a maioria das páginas
@@ -168,7 +193,7 @@ pub fn atualizar(conn: &mut Connection, dir: &Path, lendo: &mut dyn FnMut(&str))
         let chave = caminho.to_string_lossy().into_owned();
         if guardados.get(&chave) == Some(&sig) { continue; }
         lendo(&caminho.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-        let paginas = paginas(caminho);
+        let paginas = sem_marca_dagua(paginas(caminho));
         let pdf = caminho.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
         let desloc = if pdf { deslocamento(&paginas) } else { None };
         let tx = conn.transaction().map_err(erro)?;
@@ -466,6 +491,21 @@ mod tests {
         let ultima_do_primeiro = partes[0].lines().last().unwrap();
         assert!(partes[1].starts_with(ultima_do_primeiro), "o seguinte repete a última linha");
         assert!(pedacos("capa").is_empty(), "quase vazio fica fora");
+    }
+
+    #[test]
+    fn marca_dagua_da_compra_sai_e_o_email_dos_creditos_fica() {
+        let mut paginas: Vec<String> = vec!["Créditos\nFale com a editora: contato@editora.com.br".into()];
+        for n in 1..=20 { paginas.push(if n % 2 == 0 { format!("Regra {n}\ntexto da regra\n{n}\nFULANO  DE TAL 123456 fulano@exemplo.com") } else { format!("Regra {n}\ntexto da regra\n{n}FULANO DE TAL 123456 fulano@exemplo.com") }); }
+        let limpas = sem_marca_dagua(paginas);
+        assert!(limpas.iter().skip(1).all(|p| !p.contains('@') && p.contains("texto da regra")), "marca d'água sai, o resto fica");
+        assert!(limpas[0].contains("contato@editora.com.br"), "e-mail único fica (e a barreira continua valendo para ele)");
+        assert_eq!(deslocamento(&limpas), Some(-1), "o número da página volta a ser a última linha");
+        let mut grudada: Vec<String> = (1..=10).map(|n| format!("{n} FULANO 1 f@x.com")).collect();
+        grudada.push("Jogando 223FULANO 1 f@x.com".into());
+        assert_eq!(sem_marca_dagua(grudada).last().unwrap(), "Jogando 223", "grudada no título também sai");
+        let poucas = vec!["a@b.com".to_string(), "a@b.com".into(), "outra".into()];
+        assert_eq!(sem_marca_dagua(poucas.clone()), poucas, "repetida em menos de 3 páginas não conta");
     }
 
     #[test]
