@@ -408,7 +408,7 @@ function ProjectOverview({ project, conversations, refresh, onOpen, onDeleted, o
           <span>Apagar <b>{project.name}</b> com {project.conversations} {project.conversations === 1 ? 'conversa' : 'conversas'} e {project.memories} {project.memories === 1 ? 'memória' : 'memórias'}? Isso não pode ser desfeito; o backup em Configurações guarda uma cópia antes. As notas do projeto vão para a lixeira da Athena (Athena › .trash).</span>
           <div className="row-actions"><button className="danger-action" disabled={saving} onClick={() => void remove()}>Apagar de vez</button><button className="ghost-button" onClick={() => setConfirmDelete(false)}>Cancelar</button></div>
         </div> : <div className="group-row">
-          <span className="row-text"><span className="row-hint">Remove o projeto, as conversas, as memórias e os arquivos dele; as notas vão para a lixeira da Athena. As memórias gerais não são afetadas.</span></span>
+          <span className="row-text"><span className="row-hint">Remove o projeto, as conversas, as memórias e os arquivos dele. As pastas da Athena ligadas a ele continuam onde estão, e as memórias gerais não são afetadas.</span></span>
           <button onClick={() => setConfirmDelete(true)}>Apagar…</button>
         </div>}
       </div>

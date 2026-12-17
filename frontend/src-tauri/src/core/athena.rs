@@ -28,27 +28,13 @@ pub struct Note {
     pub bytes: u64,
 }
 
-/// Pasta dos projetos dentro da Athena (`athena/Projetos/<projeto>`): fica no mesmo repositório
-/// Git, mas cada projeto aparece como raiz própria, então as notas gerais não a percorrem (as de
-/// um projeto não se misturam com as gerais nem com as de outro).
+/// Pasta onde ficavam os projetos dentro da Athena (`athena/Projetos/<projeto>`), até 17/12/2026:
+/// a abertura tira as vazias; o que sobrar é uma pasta comum.
 pub const PROJECTS_DIR: &str = "Projetos";
-static PROJECT_HOMES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// Marca `root` como a raiz da Athena que guarda os projetos em `Projetos/`.
-pub fn register_projects_home(root: &Path) {
-    if let Ok(mut homes) = PROJECT_HOMES.lock() {
-        for path in [Some(root.to_path_buf()), root.canonicalize().ok()].into_iter().flatten() {
-            if !homes.contains(&path) { homes.push(path); }
-        }
-    }
-}
-
-/// Entrada que as varreduras pulam: ocultas e, na raiz da Athena, a pasta dos projetos.
-/// `dir`: a pasta da entrada, relativa à raiz.
-pub fn skipped(root: &Path, dir: &Path, name: &str) -> bool {
-    name.starts_with('.') || (dir.as_os_str().is_empty() && name == PROJECTS_DIR && PROJECT_HOMES.lock().is_ok_and(|homes| {
-        homes.iter().any(|h| h == root) || root.canonicalize().is_ok_and(|c| homes.contains(&c))
-    }))
+/// Entrada que as varreduras pulam: as ocultas. `root` e `dir` ficam pela compatibilidade das chamadas.
+pub fn skipped(_root: &Path, _dir: &Path, name: &str) -> bool {
+    name.starts_with('.')
 }
 
 /// Caminho relativo seguro de uma nota: só `.md`, sem `..`, sem absolutos e fora de pastas ocultas.

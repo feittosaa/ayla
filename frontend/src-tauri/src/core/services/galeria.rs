@@ -269,6 +269,8 @@ pub(super) async fn iris_library_for(state: &Core) -> Result<Value, String> {
     let projects_with_media: std::collections::HashSet<String> = items.iter()
         .filter_map(|(_, item)| item["root"].as_str().map(str::to_owned))
         .collect();
+    // Projetos aparecem na Iris pelos arquivos enviados neles (não têm pasta na Athena).
+    roots.extend(state.project_media_roots().into_iter().filter(|r| projects_with_media.contains(&r.id)));
     let (scanned, folders, athena_roots) = tauri::async_runtime::spawn_blocking(move || {
         let mut folders = Vec::new();
         let mut athena_roots = Vec::new();

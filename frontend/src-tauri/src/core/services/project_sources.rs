@@ -39,8 +39,20 @@ async fn options(state: &Core, project: &str, group: &str) -> Result<Vec<Project
                     let mut vault = source("vault", &root.id, "", &root.name);
                     vault.origin = origin(&root.id, &root.path.to_string_lossy());
                     out.push(vault);
-                    for note in athena::list(&root.path).into_iter().chain(athena::texts(&root.path)) {
-                        if athena_lock::protected_file_of(&root.path,&note.path).is_some() { continue; }
+                    let notas: Vec<_> = athena::list(&root.path).into_iter().chain(athena::texts(&root.path))
+                        .filter(|n| athena_lock::protected_file_of(&root.path, &n.path).is_none()).collect();
+                    // Pastas com notas também se ligam ao projeto ("vault" com o caminho da pasta).
+                    let mut pastas: Vec<String> = notas.iter().flat_map(|n| {
+                        let partes: Vec<&str> = n.path.split('/').collect();
+                        (1..partes.len()).map(move |i| partes[..i].join("/")).collect::<Vec<_>>()
+                    }).collect();
+                    pastas.sort();
+                    pastas.dedup();
+                    for pasta in pastas {
+                        if athena_lock::protected_folder_of(&root.path, &pasta).is_some() { continue; }
+                        out.push(source("vault", &root.id, &pasta, &format!("{} / {pasta}", root.name)));
+                    }
+                    for note in notas {
                         out.push(source("note", &root.id, &note.path, &format!("{} / {}", root.name, note.path)));
                     }
                 }
@@ -346,6 +358,8 @@ pub(super) async fn context(state: &Core, prefs: &Preferences, sources: &[Projec
                 notes.extend(athena::texts(&dir));
                 notes.retain(|n| athena_lock::protected_file_of(&dir,&n.path).is_none());
                 if s.kind == "note" { notes.retain(|n| n.path == s.path); }
+                // Pasta da Athena ligada ao projeto: só as notas dela (e das subpastas).
+                if s.kind == "vault" && !s.path.is_empty() { let prefixo = format!("{}/", s.path); notes.retain(|n| n.path.starts_with(&prefixo)); }
                 if notes.is_empty() { return Err(format!("Nenhuma nota disponível em {}", s.name)); }
                 notes.sort_by_key(|n| std::cmp::Reverse(message.split_whitespace().filter(|w| w.len()>2 && n.path.to_lowercase().contains(&w.to_lowercase())).count()));
                 for n in notes.iter().take(8) {
@@ -529,4 +543,15 @@ mod tests {
         assert_eq!(bases::query(&copy,"SELECT COR, QUANTIDADE FROM AMOSTRAS").unwrap().rows[0], ["azul","3"]);
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// Onde fica uma nota criada pela conversa de um projeto: a primeira pasta (ou cofre) da Athena
+/// ligada a ele; uma nota ligada vale pela pasta dela. Sem nenhuma, `None` (notas gerais).
+pub(super) fn pasta_das_notas(state: &Core, prefs: &Preferences, project: &str) -> Option<(String, PathBuf, String)> {
+    let fontes = state.store.lock().ok()?.project_sources(project).ok()?;
+    fontes.iter().filter(|s| s.kind == "vault").chain(fontes.iter().filter(|s| s.kind == "note")).find_map(|s| {
+        let dir = state.athena_path(prefs, &s.root).ok()?;
+        let pasta = if s.kind == "note" { s.path.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default() } else { s.path.clone() };
+        (pasta.is_empty() || dir.join(&pasta).is_dir()).then(|| (s.root.clone(), dir, pasta))
+    })
 }

@@ -90,9 +90,8 @@ impl Core {
         let store = Store::open(&root.join("ayla.db"))
             .map_err(|_| "Não foi possível abrir o banco da Ayla")?;
         clean_files(&root, &store);
-        // Projetos ficam em `athena/Projetos/<projeto>`, no repositório da Athena.
-        athena::register_projects_home(&root.join("athena"));
-        place_projects(&root, &store);
+        // Projetos sem pasta automática na Athena: as antigas vazias saem.
+        release_project_folders(&root, &store);
         // Conversas vazias (ex.: envio que falhou antes de salvar) não ficam na lista.
         let _ = store.delete_empty_conversations(None);
         Ok(Self {
@@ -257,8 +256,9 @@ impl Core {
         }.await;
         result.unwrap_or_default()
     }
-    /// Raízes da Athena: as notas da própria Athena, os cofres (ex.: do Obsidian) e os projetos da Ayla,
-    /// cada projeto com a própria pasta de notas.
+    /// Raízes da Athena: as notas da própria Athena e os cofres (ex.: do Obsidian). Projetos não têm
+    /// mais pasta própria (pedido do usuário, 17/12/2026): uma pasta da Athena entra num projeto
+    /// pela página dele, em Arquivos e fontes.
     pub(super) fn athena_roots(&self, prefs: &Preferences) -> Vec<AthenaRoot> {
         let mut out = vec![AthenaRoot { id: "ayla".into(), kind: "ayla", name: "Athena".into(), path: self.root.join("athena"), available: true }];
         for vault in prefs.vaults() {
@@ -266,13 +266,13 @@ impl Core {
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| vault.clone());
             out.push(AthenaRoot { id: format!("vault:{vault}"), kind: "vault", available: path.is_dir(), name, path });
         }
-        if let Ok(projects) = self.store.lock().map(|db| db.projects().unwrap_or_default()) {
-            for project in projects {
-                let path = project_dir(&self.root, &project);
-                out.push(AthenaRoot { id: project_root_id(&project.id), kind: "project", name: project.name, path, available: true });
-            }
-        }
         out
+    }
+    /// Projetos como grupos da Iris (arquivos enviados num projeto), sem pasta na Athena.
+    pub(super) fn project_media_roots(&self) -> Vec<AthenaRoot> {
+        self.store.lock().map(|db| db.projects().unwrap_or_default()).unwrap_or_default().into_iter()
+            .map(|project| AthenaRoot { id: project_root_id(&project.id), kind: "project", path: project_dir(&self.root, &project), name: project.name, available: true })
+            .collect()
     }
     /// Iris: imagens, vídeos e PDFs guardados na Ayla, com a origem (anexo enviado no chat,
     /// imagem gerada pelo chat ou adicionado direto em Arquivos) e a data em que entraram.
@@ -1165,8 +1165,7 @@ pub fn create_project(state: tauri::State<'_, Core>, name: String, description: 
     project_fields(&name, &description)?;
     let db = state.store.lock().map_err(|_| "Dados ocupados")?;
     let project = db.create_project(&name, &description).map_err(|_| "Não foi possível criar o projeto")?;
-    place_projects(&state.root, &db);
-    Ok(json!(db.project(&project.id).ok().flatten().unwrap_or(project)))
+    Ok(json!(project))
 }
 #[tauri::command]
 pub fn update_project(state: tauri::State<'_, Core>, id: String, name: String, description: String) -> Result<(), String> {
@@ -1369,11 +1368,11 @@ fn save_written_note<R: tauri::Runtime>(state: &Core, app: &tauri::AppHandle<R>,
     }
     let (root_id, dir, folder) = match based_on.and_then(|path| super::note_offer::place(state, &prefs, path, project.as_deref())) {
         Some((id, dir, relative)) => (id, dir, relative.rsplit_once('/').map(|(folder, _)| folder.to_string()).unwrap_or_default()),
-        None => {
-            let id = project.as_ref().map_or_else(|| "ayla".to_string(), |p| project_root_id(p));
-            let dir = state.athena_path(&prefs, &id)?;
-            (id, dir, String::new())
-        }
+        // Conversa de projeto: na pasta da Athena ligada a ele; senão, nas notas gerais.
+        None => match project.as_deref().and_then(|p| project_sources::pasta_das_notas(state, &prefs, p)) {
+            Some(lugar) => lugar,
+            None => ("ayla".to_string(), state.athena_path(&prefs, "ayla")?, String::new()),
+        },
     };
     let title = athena::heading_of(text).unwrap_or_else(|| quick_title(&request.message));
     let path = athena::create_in(&dir, &folder, &title, &content)?;
@@ -1535,16 +1534,33 @@ fn project_folder_name(base: &std::path::Path, name: &str, current: Option<&str>
 
 /// Projetos sem pasta na Athena (antigos, em `projetos-notas/<id>`, ou novos) passam a ter a sua
 /// em `athena/Projetos/`. A pasta antiga é movida inteira (notas, anexos e protegidos).
-fn place_projects(root: &std::path::Path, store: &Store) {
+/// Projetos não têm mais pasta automática na Athena (pedido do usuário, 17/12/2026). As antigas
+/// (`athena/Projetos/<projeto>`, ou `projetos-notas/<id>` de antes) saem se estiverem vazias; uma
+/// com conteúdo fica como pasta comum da Athena e passa a ser fonte do projeto (nada se perde).
+fn release_project_folders(root: &std::path::Path, store: &Store) {
     let base = root.join("athena").join(athena::PROJECTS_DIR);
-    for project in store.projects().unwrap_or_default().into_iter().filter(|p| p.folder.is_none()) {
-        if fs::create_dir_all(&base).is_err() { return; }
-        let folder = project_folder_name(&base, &project.name, None);
-        let (old, target) = (root.join("projetos-notas").join(&project.id), base.join(&folder));
-        let placed = if old.is_dir() { fs::rename(&old, &target).is_ok() } else { fs::create_dir_all(&target).is_ok() };
-        if placed { let _ = store.set_project_folder(&project.id, &folder); }
+    for project in store.projects().unwrap_or_default() {
+        let antiga = root.join("projetos-notas").join(&project.id);
+        let folder = match project.folder.clone() {
+            Some(folder) => folder,
+            // Formato bem antigo com notas: entra na Athena (vira pasta comum, ligada ao projeto).
+            None if antiga.is_dir() && fs::remove_dir(&antiga).is_err() => {
+                let nome = project_folder_name(&base, &project.name, None);
+                if fs::create_dir_all(&base).is_err() || fs::rename(&antiga, base.join(&nome)).is_err() { continue; }
+                nome
+            }
+            None => continue,
+        };
+        let dir = base.join(&folder);
+        if dir.is_dir() && fs::remove_dir(&dir).is_err() {
+            let path = format!("{}/{folder}", athena::PROJECTS_DIR);
+            let fonte = store::ProjectSource { id: store::id(), kind: "vault".into(), root: "ayla".into(), path: path.clone(), name: format!("Athena / {path}"), origin: String::new() };
+            if store.link_source(&project.id, &fonte).is_err() { continue; }
+        }
+        let _ = store.clear_project_folder(&project.id);
     }
-    // A pasta antiga sai só se ficou vazia.
+    // Só saem se ficaram vazias.
+    let _ = fs::remove_dir(&base);
     let _ = fs::remove_dir(root.join("projetos-notas"));
 }
 
@@ -3840,7 +3856,7 @@ mod tests {
         use super::super::note_offer::{confirmed, fingerprint, read, MAX_CHARS};
         let root = std::env::temp_dir().join(format!("ayla-notas-nuvem-{}", store::id()));
         let core = Core::open(root.clone()).unwrap();
-        let project = core.store.lock().unwrap().create_project("Mesa", "").unwrap();
+        core.store.lock().unwrap().create_project("Mesa", "").unwrap();
         let vault = root.join("rpg");
         let prefs = Preferences { athena_vaults: vec![vault.to_string_lossy().into_owned()], ..Preferences::default() };
         let write = |file: std::path::PathBuf, content: &str| { fs::create_dir_all(file.parent().unwrap()).unwrap(); fs::write(&file, content).unwrap(); file.to_string_lossy().into_owned() };
@@ -3848,16 +3864,12 @@ mod tests {
         let longa = write(vault.join("Longa.md"), &"á".repeat(MAX_CHARS + 50));
         let sensivel = write(vault.join("Contatos.md"), "Telefone do mestre: 11 98765-4321");
         let fora = write(root.join("solta/Gancho.md"), "fora da Athena");
-        let dir = project_dir(&root, &core.store.lock().unwrap().project(&project.id).unwrap().unwrap());
-        let do_projeto = write(dir.join("Plano.md"), "nota do projeto");
 
         let note = read(&core, &prefs, &gancho, None).unwrap();
         assert_eq!((note.title.as_str(), note.cut), ("Gancho 3", false));
         let note = read(&core, &prefs, &longa, None).unwrap();
         assert!(note.cut && note.text.chars().filter(|c| *c == 'á').count() == MAX_CHARS && note.text.contains("o meio da nota"));
         assert!(read(&core, &prefs, &fora, None).is_err(), "fora das raízes da Athena");
-        assert!(read(&core, &prefs, &do_projeto, None).is_err(), "nota de projeto fora da conversa dele");
-        assert!(read(&core, &prefs, &do_projeto, Some(&project.id)).is_ok());
         assert!(read(&core, &prefs, &vault.join("../solta/Gancho.md").to_string_lossy(), None).is_err());
 
         let cancel = CancellationToken::new();
@@ -4399,11 +4411,8 @@ mod tests {
         let first_root = project_root_id(&first.id);
         let second_root = project_root_id(&second.id);
         let empty_root = project_root_id(&empty.id);
-        let prefs = core.prefs().unwrap();
-        let project_dir = core.athena_path(&prefs, &first_root).unwrap();
-        let folder = athena::mkdir(&project_dir, "", "Mapas").unwrap();
+        // Projetos não têm pasta na Athena: entram na Iris só pelos arquivos enviados neles.
         let png = b"\x89PNG\r\n\x1a\n0000000000";
-        fs::write(project_dir.join(&folder).join("mapa.png"), png).unwrap();
         let add = |name: &str, project, kept| { let mut data = png.to_vec(); data.extend_from_slice(name.as_bytes());
             core.store_file(name, |dest| fs::write(dest, &data).map(|_| data.len() as u64).map_err(|e| e.to_string()), project, kept).unwrap() };
         // A conversa define o projeto mesmo quando o anexo foi preparado sem essa associação.
@@ -4414,14 +4423,13 @@ mod tests {
         let library = tauri::async_runtime::block_on(iris_library_for(&core)).unwrap();
         let roots = library["athenaRoots"].as_array().unwrap();
         let get_root = |id: &str| roots.iter().find(|root| root["id"] == id);
-        assert_eq!(get_root(&first_root).unwrap()["folders"], json!(["Mapas"]));
+        assert_eq!(get_root(&first_root).unwrap()["folders"], json!([]));
         assert_eq!(get_root(&second_root).unwrap()["folders"], json!([]));
         assert!(get_root(&empty_root).is_none());
         let items = library["items"].as_array().unwrap();
         let in_project: Vec<_> = items.iter().filter(|item| item["root"] == first_root).collect();
-        assert_eq!(in_project.len(), 2);
+        assert_eq!(in_project.len(), 1);
         assert!(in_project.iter().any(|item| item["source"] == "chat" && item["name"] == "chat.png"));
-        assert!(in_project.iter().any(|item| item["source"] == "athena" && item["path"] == "Mapas/mapa.png"));
         assert!(items.iter().any(|item| item["file"] == second_file.id && item["root"] == second_root));
         drop(core);
         fs::remove_dir_all(&root).unwrap();
@@ -5360,48 +5368,46 @@ mod tests {
     }
 
     #[test]
-    fn projetos_ficam_como_pastas_no_repositorio_da_athena() {
+    fn projetos_nao_tem_pasta_automatica_e_as_antigas_vazias_saem() {
         let root = std::env::temp_dir().join(format!("ayla-projetos-athena-{}", store::id()));
-        // Projeto antigo, com notas em `projetos-notas/<id>`.
-        let old = {
-            let db = Store::open(&{ fs::create_dir_all(&root).unwrap(); root.join("ayla.db") }).unwrap();
-            db.create_project("Wilderfeast: Mesa", "").unwrap()
-        };
-        fs::create_dir_all(root.join("projetos-notas").join(&old.id).join("NPCs")).unwrap();
-        fs::write(root.join("projetos-notas").join(&old.id).join("NPCs/Lua.md"), "Cozinheira.").unwrap();
         fs::create_dir_all(root.join("athena")).unwrap();
         fs::write(root.join("athena/Geral.md"), "Nota geral.").unwrap();
-        let core = Core::open(root.clone()).unwrap();
-        // Ao abrir, a pasta vai para `athena/Projetos/<nome>` (sem os caracteres proibidos).
-        let moved = core.store.lock().unwrap().project(&old.id).unwrap().unwrap();
-        assert_eq!(moved.folder.as_deref(), Some("Wilderfeast Mesa"));
-        assert_eq!(fs::read_to_string(root.join("athena/Projetos/Wilderfeast Mesa/NPCs/Lua.md")).unwrap(), "Cozinheira.");
-        assert!(!root.join("projetos-notas").exists());
-        let prefs = core.prefs().unwrap();
-        let roots = core.athena_roots(&prefs);
-        let project_root = roots.iter().find(|r| r.id == project_root_id(&old.id)).unwrap();
-        assert_eq!(project_root.path, root.join("athena/Projetos/Wilderfeast Mesa"));
-        // As notas gerais da Athena não incluem as dos projetos; o projeto vê as dele.
-        assert_eq!(athena::list(&root.join("athena")).iter().map(|n| n.path.clone()).collect::<Vec<_>>(), ["Geral.md"]);
-        assert!(athena::folders(&root.join("athena")).is_empty());
-        assert_eq!(athena::list(&project_root.path).iter().map(|n| n.path.clone()).collect::<Vec<_>>(), ["NPCs/Lua.md"]);
-        // Projeto novo ganha pasta; nome repetido vira "Nome 2".
-        let (novo, repetido) = {
-            let db = core.store.lock().unwrap();
-            let novo = db.create_project("Wilderfeast Mesa", "").unwrap();
-            place_projects(&root, &db);
-            (db.project(&novo.id).unwrap().unwrap(), db.create_project("TCC", "").unwrap())
+        // Três projetos antigos: pasta vazia, pasta com notas e o formato bem antigo com notas.
+        let (vazio, cheio, antigo) = {
+            let db = Store::open(&root.join("ayla.db")).unwrap();
+            let (a, b, c) = (db.create_project("Vazio", "").unwrap(), db.create_project("Mesa", "").unwrap(), db.create_project("Velho: TCC", "").unwrap());
+            db.set_project_folder(&a.id, "Vazio").unwrap();
+            db.set_project_folder(&b.id, "Mesa").unwrap();
+            (a, b, c)
         };
-        assert_eq!(novo.folder.as_deref(), Some("Wilderfeast Mesa 2"));
-        assert!(root.join("athena/Projetos/Wilderfeast Mesa 2").is_dir());
-        // Renomear leva a pasta junto (as notas continuam dentro).
-        place_projects(&root, &core.store.lock().unwrap());
-        fs::write(root.join("athena/Projetos/TCC/capitulo.md"), "Um.").unwrap();
-        project_update(&core, &repetido.id, "Monografia", "").unwrap();
-        let renamed = core.store.lock().unwrap().project(&repetido.id).unwrap().unwrap();
-        assert_eq!((renamed.name.as_str(), renamed.folder.as_deref()), ("Monografia", Some("Monografia")));
-        assert_eq!(fs::read_to_string(root.join("athena/Projetos/Monografia/capitulo.md")).unwrap(), "Um.");
-        assert!(!root.join("athena/Projetos/TCC").exists());
+        fs::create_dir_all(root.join("athena/Projetos/Vazio")).unwrap();
+        fs::create_dir_all(root.join("athena/Projetos/Mesa/NPCs")).unwrap();
+        fs::write(root.join("athena/Projetos/Mesa/NPCs/Lua.md"), "Cozinheira.").unwrap();
+        fs::create_dir_all(root.join("projetos-notas").join(&antigo.id)).unwrap();
+        fs::write(root.join("projetos-notas").join(&antigo.id).join("cap.md"), "Um.").unwrap();
+        let core = Core::open(root.clone()).unwrap();
+        assert!(!root.join("athena/Projetos/Vazio").exists(), "pasta vazia sai");
+        assert_eq!(fs::read_to_string(root.join("athena/Projetos/Mesa/NPCs/Lua.md")).unwrap(), "Cozinheira.", "com notas fica");
+        assert_eq!(fs::read_to_string(root.join("athena/Projetos/Velho TCC/cap.md")).unwrap(), "Um.", "formato antigo entra na Athena");
+        assert!(!root.join("projetos-notas").exists());
+        let db = core.store.lock().unwrap();
+        for p in [&vazio, &cheio, &antigo] { assert_eq!(db.project(&p.id).unwrap().unwrap().folder, None); }
+        let fontes = |id: &str| db.project_sources(id).unwrap().into_iter().map(|s| (s.kind, s.root, s.path)).collect::<Vec<_>>();
+        assert!(fontes(&vazio.id).is_empty());
+        assert_eq!(fontes(&cheio.id), [("vault".to_string(), "ayla".to_string(), "Projetos/Mesa".to_string())], "a pasta com notas vira fonte do projeto");
+        assert_eq!(fontes(&antigo.id), [("vault".to_string(), "ayla".to_string(), "Projetos/Velho TCC".to_string())]);
+        // Projeto novo não ganha pasta; a Athena não tem raiz de projeto e mostra a pasta como comum.
+        let novo = db.create_project("Novo", "").unwrap();
+        drop(db);
+        assert!(!root.join("athena/Projetos/Novo").exists());
+        let prefs = core.prefs().unwrap();
+        assert!(core.athena_roots(&prefs).iter().all(|r| r.kind != "project"));
+        let mut notas: Vec<String> = athena::list(&root.join("athena")).into_iter().map(|n| n.path).collect();
+        notas.sort();
+        assert_eq!(notas, ["Geral.md", "Projetos/Mesa/NPCs/Lua.md", "Projetos/Velho TCC/cap.md"]);
+        // Nota criada na conversa do projeto: na pasta ligada; sem pasta, nas notas gerais.
+        assert_eq!(project_sources::pasta_das_notas(&core, &prefs, &cheio.id).map(|(r, _, p)| (r, p)), Some(("ayla".into(), "Projetos/Mesa".into())));
+        assert_eq!(project_sources::pasta_das_notas(&core, &prefs, &novo.id), None);
         drop(core);
         let _ = fs::remove_dir_all(root);
     }

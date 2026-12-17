@@ -563,6 +563,10 @@ impl Store {
         )?;
         if changed == 0 { Err(rusqlite::Error::QueryReturnedNoRows) } else { Ok(()) }
     }
+    pub fn clear_project_folder(&self, id: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE projects SET folder=NULL WHERE id=?1", params![id])?;
+        Ok(())
+    }
     pub fn set_project_folder(&self, id: &str, folder: &str) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE projects SET folder=?2 WHERE id=?1", params![id, folder])?;
         Ok(())
