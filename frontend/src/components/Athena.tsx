@@ -1201,7 +1201,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
         : tab && lockedTab
         ? <LockedView key={`${tab.root}|${lockedTab.path}`} folder={lockedTab.path} file={lockedTab.file} recovery={lockedTab.recovery} onUnlock={password => unlockItem(tab.root, lockedTab.path, password)} onForgot={() => setLockDialog({ mode: 'recover', root: tab.root, path: lockedTab.path, file: lockedTab.file })} />
         : tab && diffOf(tab.path) !== null
-        ? <AthenaDiff key={`${tab.root}|${tab.path}`} root={tab.root} path={diffOf(tab.path)!} revision={revision} />
+        ? <AthenaDiff key={`${tab.root}|${tab.path}`} root={tab.root} path={diffOf(tab.path)!} revision={revision} onSaved={onSaved} />
         : tab && /\.txt$/i.test(tab.path)
         ? <AthenaText key={`${tab.root}|${tab.path}`} tab={tab} revision={revision} onSaved={onSaved}
             onStatus={text => setStatuses(prev => prev[index] === text ? prev : prev.map((s, k) => k === index ? text : s))}

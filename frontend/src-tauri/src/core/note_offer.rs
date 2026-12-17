@@ -216,7 +216,7 @@ pub fn place(state: &Core, prefs: &Preferences, path: &str, project: Option<&str
         .map(|(root, relative)| (root.id, root.path, relative))
 }
 
-const SOBRE: &str = "Você decide se um pedido é sobre o que está nas notas pessoais de quem pede (o mundo, os personagens, as regras e os textos que ela mesma escreveu) ou sobre conhecimento geral de fora delas (história real, mitologia, religião, ciência, outros jogos e obras, tradução, receitas). Um nome igual ao de uma nota não basta: \"quem foi o pirata Bartholomew Roberts na história real\" e \"o leviatã na mitologia bíblica\" são de fora; \"ideias de habilidades pro Barth\", \"o que tem na Catedral das Mariposas\" e \"como funciona o barco no meu rpg\" são das notas. Conselhos gerais e fatos do mundo real são de fora, mesmo quando falam de um tema que ela também tem nas notas (\"dicas gerais para mestrar rpg\", \"como era o combate na idade média\"): o pedido precisa falar do mundo, dos personagens ou dos textos DELA (\"meu\", um nome que só existe nas notas, a conversa sobre eles). Se o pedido não diz que é de fora (real, histórico, folclore de um país, mitologia de uma religião) e as notas dela têm uma pasta inteira desse tema (a pasta e as vizinhas vêm abaixo), é das notas: \"quais lendas existem no mundo?\" com a pasta Lendas dela é das notas. Mas \"o mito da fênix\", \"a hidra na mitologia grega\" e qualquer pedido que diga mito, mitologia, lenda real ou folclore de um povo são de fora. Responda notas=true se for das notas.";
+const SOBRE: &str = "Você decide se um pedido é sobre o que está nas notas pessoais de quem pede (o mundo, os personagens, as regras e os textos que ela mesma escreveu) ou sobre conhecimento geral de fora delas (história real, mitologia, religião, ciência, outros jogos e obras, tradução, receitas). Um nome igual ao de uma nota não basta: \"quem foi o pirata Bartholomew Roberts na história real\" e \"o leviatã na mitologia bíblica\" são de fora; \"ideias de habilidades pro Barth\", \"o que tem na Catedral das Mariposas\" e \"como funciona o barco no meu rpg\" são das notas. Conselhos gerais e fatos do mundo real são de fora, mesmo quando falam de um tema que ela também tem nas notas (\"dicas gerais para mestrar rpg\", \"como era o combate na idade média\"): o pedido precisa falar do mundo, dos personagens ou dos textos DELA (\"meu\", um nome que só existe nas notas, a conversa sobre eles). Se o pedido não diz que é de fora (real, histórico, folclore de um país, mitologia de uma religião) e as notas dela têm uma pasta inteira desse tema (a pasta e as vizinhas vêm abaixo), é das notas: \"quais lendas existem no mundo?\" com a pasta Lendas dela é das notas. Mas \"o mito da fênix\", \"a hidra na mitologia grega\" e qualquer pedido que diga mito, mitologia, lenda real ou folclore de um povo são de fora. Uma palavra comum do pedido que só coincide com o título não basta: \"a ideia era um guerreiro\" não é sobre a nota \"Ideias\", e \"o combate foi difícil\" não é sobre uma nota \"Combate\"; o pedido precisa falar do que a nota trata. Se a conversa recente ou o projeto da conversa é de outro jogo, sistema ou livro que a nota não cita (por exemplo, a conversa é sobre Tormenta 20 e a nota é de outra campanha), é de fora. Responda notas=true se for das notas.";
 
 /// O pedido cita algo das notas (ficha do personagem ou nota de título, apelido ou nome raro) e é
 /// mesmo sobre elas? O computador acha a citação; o modelo local, lendo o começo da nota, desfaz a
@@ -232,10 +232,20 @@ pub async fn cita_e_confirma(state: &Core, prefs: &Preferences, message: &str, r
     };
     if std::env::var("AYLA_AVAL_DEPURAR").is_ok() { eprintln!("  citada: {:?}", achada.as_ref().map(|(t, _, o)| (t, o))); }
     let Some((titulo, inicio, onde)) = achada else { return false };
+    confirma(state, prefs, message, recente, &titulo, &inicio, &onde, project, cancel).await
+}
+
+/// O modelo local lê o pedido (com a conversa recente) e o começo da nota citada e diz se o pedido
+/// é mesmo sobre ela. Sem modelo, a citação basta.
+#[allow(clippy::too_many_arguments)]
+async fn confirma(state: &Core, prefs: &Preferences, message: &str, recente: &str, titulo: &str, inicio: &str, onde: &str, project: Option<&str>, cancel: &CancellationToken) -> bool {
     let Ok(models) = state.models() else { return true };
     let Ok(model) = super::models::choose(&models, super::models::Capability::Text, state.budget(prefs), prefs.context_tokens, None) else { return true };
     let schema = json!({"type":"object","properties":{"notas":{"type":"boolean"}},"required":["notas"],"additionalProperties":false});
-    let conversa = if recente.trim().is_empty() { String::new() } else { format!("Conversa recente:\n{recente}\n\n") };
+    let mut conversa = if recente.trim().is_empty() { String::new() } else { format!("Conversa recente:\n{recente}\n\n") };
+    if let Some(p) = project.and_then(|id| state.store.lock().ok()?.project(id).ok().flatten()) {
+        conversa = format!("Projeto da conversa: {}{}\n\n{conversa}", p.name, if p.description.trim().is_empty() { String::new() } else { format!(" ({})", p.description.trim()) });
+    }
     let content = format!("{conversa}Pedido: {message}\n\nNota dela com o mesmo nome, \"{titulo}\". {onde}\nComeça assim:\n{inicio}");
     let messages = vec![json!({"role":"system","content":SOBRE}), json!({"role":"user","content":content})];
     match state.runtime.complete_json(&model, prefs, messages, schema, cancel).await {
@@ -326,8 +336,18 @@ pub async fn offer(state: &Core, prefs: &Preferences, message: &str, recente: &s
     // Usa as notas: o entendimento marcou; "o último gancho"; ou o pedido cita com clareza algo
     // que está nelas (o entendimento não sabe o que há nas notas da pessoa; o computador sabe).
     let conversa = agenda || matches!(plan.intencao.as_str(), "" | "conversa" | "nota");
-    let consultar = plan.consult || athena::asks_sequence(message)
-        || (conversa && cita_e_confirma(state, prefs, message, recente, ficha.as_deref(), project, cancel).await);
+    let consultar = if plan.consult && ficha.is_none() && !athena::asks_sequence(message) {
+        // O entendimento marcou consultar sem saber o que há nas notas. Se o que puxaria uma nota é
+        // uma citação forte mas não certa ("a ideia era um vampiro…" → a nota "Ideias"), o modelo
+        // confere com a conversa (relato do usuário, 16/12/2026). Sem citação, segue como antes.
+        match state.nota_citada(prefs, message, recente, project).await {
+            Some(n) if !n.certa => confirma(state, prefs, message, recente, &n.titulo, &n.inicio, &n.contexto, project, cancel).await,
+            _ => true,
+        }
+    } else {
+        plan.consult || athena::asks_sequence(message)
+            || (conversa && cita_e_confirma(state, prefs, message, recente, ficha.as_deref(), project, cancel).await)
+    };
     if !consultar {
         return Offer::None;
     }

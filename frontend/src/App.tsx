@@ -171,8 +171,11 @@ export default function App() {
     const stop = listen('open-files', take);
     return () => { void stop.then(unlisten => unlisten()); };
   }, []);
+  // Cada entrada num projeto pelo menu abre uma conversa nova nele (pedido do usuário, 16/12/2026).
+  const [projectEntry, setProjectEntry] = useState<{ id: string; n: number } | null>(null);
   function showProject(id: string | null) {
     setSpace('ayla'); setOpenProject(id);
+    if (id) setProjectEntry(prev => ({ id, n: (prev?.n ?? 0) + 1 }));
     if (id) setVisited(prev => prev.includes(id) ? prev : [...prev, id]);
   }
   // Seção de Configurações em que a pessoa está (marcada na lateral). Ao clicar num tópico, ele fica
@@ -256,7 +259,7 @@ export default function App() {
         const project = snapshot.projects.find(item => item.id === id);
         if (!project) return null;
         const shown = space === 'ayla' && openProject === id;
-        return <div key={id} className="page" hidden={!shown}><Space compact={view.quick} quickOpening={view.pending} snapshot={snapshot} refresh={refresh} project={project} onOpenSource={openProjectSource} active={shown} onOpenSettings={section => go('settings', section)} onOpenNote={path => openFiles.current({ target: 'athena', paths: [path] })}
+        return <div key={id} className="page" hidden={!shown}><Space compact={view.quick} quickOpening={view.pending} snapshot={snapshot} refresh={refresh} project={project} entering={projectEntry?.id === id ? projectEntry.n : null} onOpenSource={openProjectSource} active={shown} onOpenSettings={section => go('settings', section)} onOpenNote={path => openFiles.current({ target: 'athena', paths: [path] })}
           onBack={() => showProject(null)} onDeleted={() => { setVisited(prev => prev.filter(item => item !== id)); showProject(null); }} /></div>;
       })}
 

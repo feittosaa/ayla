@@ -40,7 +40,7 @@ type Props = {
   /** Arquivos do "Abrir com Ayla", anexados uma vez (pelo `id`). */
   attach?: { id: number; paths: string[] };
   /** Bases escolhidas na barra lateral para a próxima mensagem. */
-  bases?: { id: string; name: string }[];
+  bases?: { id: string; name: string; local?: boolean }[];
   onBasesUsed?: () => void;
   onRemoveBase?: (id: string) => void;
   /** A conversa ficou vazia e foi apagada ao sair dela. */
@@ -124,7 +124,10 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
   // Pedidos sobre finanças usam a Moneta e respondem neste computador em qualquer modo (mesma lista do núcleo).
   const [localWords, setLocalWords] = useState<string[]>([]);
   useEffect(() => { void native<string[]>('organ_local_words').then(setLocalWords).catch(() => setLocalWords([])); }, [snapshot]);
-  const projectContext = bases.some(b => b.id.startsWith('project-source:'));
+  // Fontes do projeto: notas, imagens e bases ficam neste computador. Pastas com documentos podem
+  // mandar trechos conferidos à nuvem no Automático (o núcleo confere a pasta e cada documento).
+  const projectSources = bases.filter(b => b.id.startsWith('project-source:'));
+  const projectContext = projectSources.some(b => b.local !== false) || (projectSources.length > 0 && (source !== 'auto' || mode === 'cloud_only'));
   // Pedido de uma extensão local: sempre neste computador (mesma regra do núcleo, consultada enquanto digita).
   const [extraLocal, setExtraLocal] = useState(false);
   useEffect(() => {
@@ -170,7 +173,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
     .reduce((sum, entry) => sum + (entry && !entry.installed ? entry.download_bytes : 0), 0);
   // Criar imagem só quando a pessoa pede: botão ou frase explícita ("gere uma imagem de…").
   const asksImage = asksForImage(input);
-  const image = !projectContext && !designing && !handing && (imageChoice ?? asksImage) && mode !== 'local_only';
+  const image = !projectSources.length && !designing && !handing && (imageChoice ?? asksImage) && mode !== 'local_only';
   // Referências: memórias públicas relevantes, listadas na revisão; só as marcadas vão junto.
   const [references, setReferences] = useState<Reference[]>([]); const [dropped, setDropped] = useState<string[]>([]);
   const reviewing = cloud && !pendingRoute && !research && !image && input.trim().length >= 3;

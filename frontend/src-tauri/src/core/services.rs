@@ -224,13 +224,14 @@ impl Core {
         Ok(facts.into_iter().map(|f| { let score = hits.iter().find(|(i, _)| *i == f.id).map(|(_, s)| *s); (f, score) }).collect())
     }
     /// Memórias relevantes ao pedido, para respostas locais. Falhas não impedem a conversa.
-    /// Num projeto, entram as memórias dele e as gerais; nunca as de outro projeto.
+    /// Num projeto, entram as memórias dele e as gerais (nunca as de outro projeto); fora de projetos,
+    /// também as de todos os projetos, marcadas com o nome dele na resposta.
     pub(super) async fn recall(&self, prefs: &Preferences, text: &str, project: Option<&str>, cancel: &CancellationToken) -> Vec<Fact> {
         let Some(model) = self.memory_model(prefs) else { return Vec::new() };
         let result = async {
             self.backfill(prefs, &model, cancel).await?;
             let vector = self.runtime.embed(&model, prefs, &memory::query_text(text), cancel).await?;
-            self.search(&model.id, &vector, text, memory::RETRIEVAL_MIN, memory::CONTEXT_LIMIT, Scope::visible(project))
+            self.search(&model.id, &vector, text, memory::RETRIEVAL_MIN, memory::CONTEXT_LIMIT, Scope::recall(project))
         }
         .await;
         result.map(|items| items.into_iter().map(|(f, _)| f).collect()).unwrap_or_default()
@@ -248,7 +249,7 @@ impl Core {
                 for ((id, _), v) in pendentes.iter().zip(vetores) { let _ = db.set_summary_vector(id, &model.id, &v); }
             }
             let consulta = self.runtime.embed(&model, prefs, &memory::query_text(text), cancel).await?;
-            let todos = self.store.lock().map_err(|_| "Dados ocupados")?.summary_vectors(&model.id, Scope::visible(project), atual).map_err(|_| "Falha nos resumos")?;
+            let todos = self.store.lock().map_err(|_| "Dados ocupados")?.summary_vectors(&model.id, Scope::recall(project), atual).map_err(|_| "Falha nos resumos")?;
             let mut achados: Vec<(f64, String, String)> = todos.into_iter()
                 .filter_map(|(_, titulo, resumo, v)| memory::cosine(&consulta, &v).filter(|s| *s >= conversas::MINIMO).map(|s| (s, titulo, resumo))).collect();
             achados.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1482,7 +1483,7 @@ async fn smart_title<R: tauri::Runtime>(app: tauri::AppHandle<R>, conversation: 
 }
 
 /// Contexto do projeto no prompt local: nome e "sobre o projeto".
-fn project_block(project: &store::Project) -> String {
+pub(super) fn project_block(project: &store::Project) -> String {
     let mut block = format!("\n\nEsta conversa faz parte do projeto \"{}\".", project.name);
     if !project.description.trim().is_empty() {
         block.push_str(&format!(" Sobre o projeto: {}", project.description.trim()));
@@ -1677,6 +1678,20 @@ pub(super) fn conversa_recente(state: &Core, conversation: Option<&str>, edit_of
     let Ok(db) = state.store.lock() else { return String::new() };
     let Ok((placement, _)) = db.placement(conversation, edit_of, regenerate) else { return String::new() };
     conversa_recente_em(&db, conversation, placement.parent)
+}
+
+/// Conversa recente para buscar nos documentos: a resposta anterior costuma terminar com as opções
+/// que a pessoa escolhe a seguir ("a ideia era um guerreiro"), então vai o começo e o fim dela.
+pub(super) fn conversa_para_busca(db: &store::Store, conversation: &str, parent: Option<i64>) -> String {
+    let turns = db.context(conversation, parent, 4, 100_000).unwrap_or_default();
+    turns.iter().filter_map(|m| {
+        let (papel, texto) = (m["role"].as_str()?, m["content"].as_str()?);
+        let chars: Vec<char> = texto.chars().collect();
+        let curto = if chars.len() <= 900 { texto.to_string() } else {
+            format!("{} […] {}", chars[..300].iter().collect::<String>(), chars[chars.len() - 600..].iter().collect::<String>())
+        };
+        Some(format!("{}: {curto}", if papel == "user" { "Pessoa" } else { "Ayla" }))
+    }).collect::<Vec<_>>().join("\n")
 }
 
 pub(super) fn conversa_recente_em(db: &store::Store, conversation: &str, parent: Option<i64>) -> String {
@@ -2172,7 +2187,17 @@ pub async fn chat<R: tauri::Runtime>(
     }
     let linked_sources = project_sources::selected(&state, &request.conversation, &request.bases)?;
     let project_context = !linked_sources.is_empty();
-    if project_context {
+    // Pastas com documentos (livros, manuais) no Automático: os trechos podem ir à nuvem depois de
+    // conferidos (decisão do usuário, 16/12/2026). As outras fontes do projeto ficam neste computador.
+    let documentos_na_nuvem = project_context && request.automatic && project_sources::so_documentos(&state, &linked_sources);
+    let forced_local = project_context && !documentos_na_nuvem;
+    // Sem fonte escolhida, as pastas de documentos do projeto entram sozinhas (também ao gerar de
+    // novo), sem mudar a rota: na nuvem escolhida à mão, que não lista os trechos na revisão, ficam de fora.
+    let doc_sources = if project_context { linked_sources.clone() } else {
+        let manual_cloud = !request.automatic && (request.request_cloud || state.prefs().is_ok_and(|p| p.usage_mode == UsageMode::CloudOnly));
+        if manual_cloud { Vec::new() } else { project_sources::automaticas(&state, &request.conversation) }
+    };
+    if forced_local {
         request.sensitivity = Sensitivity::Sensitive;
         request.automatic = false;
         request.request_cloud = false;
@@ -2195,7 +2220,7 @@ pub async fn chat<R: tauri::Runtime>(
     let mut recalled = 0usize;
     // O que fazer sai do entendimento do pedido, não de palavras (só sem modelo nenhum).
     // Os botões "Criar design" e "Usar o computador" já dizem a tarefa.
-    let (entendido, rota_entendida) = if project_context || request.hand || request.design { (None, None) } else {
+    let (entendido, rota_entendida) = if forced_local || request.hand || request.design { (None, None) } else {
         match state.prefs() { Ok(prefs) => entender_envio(&state, &prefs, &request, &events, &token).await, Err(_) => (None, None) }
     };
     let intencao: Option<String> = if request.hand { Some("computador".into()) } else if request.design { Some("design".into()) }
@@ -2392,7 +2417,7 @@ pub async fn chat<R: tauri::Runtime>(
         let finance={use tauri::Manager;let organ=app.state::<super::organs::Organ>();
             if organ.installed()&&(super::organs::finance_question(&request.message)||intencao.as_deref()==Some("financas")){Some(organ.finance().await)}else{None}};
         // Fichas são dados da Athena: ficam neste computador também na nuvem escolhida à mão.
-        let use_cloud=use_cloud&&!project_context&&finance.is_none()&&intencao.as_deref()!=Some("ficha");
+        let use_cloud=use_cloud&&!forced_local&&finance.is_none()&&intencao.as_deref()!=Some("ficha");
         if let Some(data)=&finance{let _=events.send(json!({"type":"routing","text":match data{Ok(_)=>"Moneta consultada · resposta neste computador".to_string(),Err(e)=>format!("Moneta indisponível: {e}")}}));}
         // Bases públicas curadas: o modelo local consulta a base instalada. No Automático a
         // resposta fica neste computador; a nuvem escolhida à mão ainda não recebe os dados.
@@ -2435,9 +2460,10 @@ pub async fn chat<R: tauri::Runtime>(
             if let Some(text)=prepared.text{texts.push((file.name.clone(),file.kind,text));}
             images.extend(prepared.images);
         }
-        if project_context {
-            project_sources::context(&state,&prefs,&linked_sources,&request.message,&token,&mut texts,&mut images).await?;
-            send_kept(&events,&extras,json!({"type":"sources","files":linked_sources.iter().map(|s| json!({"id":format!("project-source:{}",s.id),"name":s.name,"pages":[]})).collect::<Vec<_>>()}));
+        if !doc_sources.is_empty() {
+            let recente=state.store.lock().map(|db|conversa_para_busca(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+            let fontes=project_sources::context(&state,&prefs,&doc_sources,&request.message,&recente,use_cloud,project_context,&events,&token,&mut texts,&mut images).await?;
+            if !fontes.is_empty(){send_kept(&events,&extras,json!({"type":"sources","files":fontes}));}
         }
         images.truncate(files::MAX_IMAGES);
         // Entender o pedido (e a imagem): palavras-chave, se vale consultar os dados locais e do que se trata.
@@ -2521,6 +2547,8 @@ pub async fn chat<R: tauri::Runtime>(
         system.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
         // Só o Hand age no computador (com cartão para aprovar); a conversa nunca diz que agiu.
         system.push_str(NO_ACTIONS);
+        let com_trechos=doc_sources.iter().any(|s|s.kind=="folder")&&!texts.is_empty();
+        if com_trechos&&!use_cloud{system.push_str(super::trechos::USAR);system.push_str(super::trechos::SEM_WEB);}
         if !use_cloud{
             // Perfil vivo: em toda resposta local (decisão do usuário, 11/12/2026).
             if let Some(bloco)=perfil::bloco_local(&perfil::ler(&state.root)){system.push_str(&bloco);}
@@ -2535,13 +2563,15 @@ pub async fn chat<R: tauri::Runtime>(
             // (personagem com ficha, título, apelido, nome raro) também consulta.
             let ficha_do_pedido=if matches!(plan.intencao.as_str(),""|"conversa"|"nota")&&!plan.ficha{ficha_citada(&state,&prefs,&request.message)}else{None};
             let lookup=plan.consult||(matches!(plan.intencao.as_str(),""|"conversa"|"nota")&&!plan.ficha&&!plan.offline&&{
-                let recente=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+                let recente=state.store.lock().map(|db|conversa_para_busca(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
                 super::note_offer::cita_e_confirma(&state,&prefs,&request.message,&recente,ficha_do_pedido.as_deref(),project.as_ref().map(|p|p.id.as_str()),&token).await});
             let ficha_do_pedido=if lookup{ficha_do_pedido}else{None};
             let search_text=plan.query(&request.message).into_owned();
             let recent_for_notes=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
             // Memórias relevantes em toda resposta local, sem depender da consulta aos dados (decisão do usuário, 11/12/2026).
-            let facts=state.recall(&prefs,&format!("{} {}",request.message,plan.keywords.join(" ")),project.as_ref().map(|p|p.id.as_str()),&token).await;recalled=facts.len();if let Some(block)=memory::context_block(&facts){system.push_str(&block);}
+            let facts=state.recall(&prefs,&format!("{} {}",request.message,plan.keywords.join(" ")),project.as_ref().map(|p|p.id.as_str()),&token).await;recalled=facts.len();
+            let nomes:std::collections::HashMap<String,String>=state.store.lock().ok().and_then(|db|db.projects().ok()).unwrap_or_default().into_iter().map(|p|(p.id,p.name)).collect();
+            if let Some(block)=memory::context_block(&facts,project.as_ref().map(|p|p.id.as_str()),&|id|nomes.get(id).cloned()){system.push_str(&block);}
             // Conversas anteriores (resumos locais) quando o pedido consulta o que é da pessoa.
             if lookup{
                 let escopo=project.as_ref().map(|p|p.id.as_str());
@@ -2549,7 +2579,7 @@ pub async fn chat<R: tauri::Runtime>(
                 if let Some(b)=super::conversas::bloco(&passadas){system.push_str(&b);}
                 // Sem resumo parecido: procura por palavras em todo o histórico (conversas antigas sem resumo ainda).
                 else if let (Some(q),Ok(db))=(memory::fts_query(&format!("{} {}",request.message,plan.keywords.join(" "))),state.store.lock()){
-                    let achados=db.search_messages(&q,Scope::visible(escopo),&request.conversation,8).unwrap_or_default();
+                    let achados=db.search_messages(&q,Scope::recall(escopo),&request.conversation,8).unwrap_or_default();
                     if let Some(b)=super::conversas::bloco_trechos(&achados){system.push_str(&b);}
                 }
             }
@@ -2567,7 +2597,7 @@ pub async fn chat<R: tauri::Runtime>(
             }else if writing_note{
                 // Corrigir ou refazer uma nota citada: ela entra inteira. Só com o primeiro trecho, o
                 // modelo reescrevia o começo e parava ("recria o gancho 10.2 inteiro").
-                let recente=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+                let recente=state.store.lock().map(|db|conversa_para_busca(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
                 if let Some(citada)=state.nota_citada(&prefs,&request.message,&recente,project.as_ref().map(|p|p.id.as_str())).await{
                     let limite=selection.as_ref().map_or(super::note_offer::MAX_CHARS,|m|state.runtime.context_for(m,&prefs) as usize).max(super::note_offer::MAX_CHARS);
                     if let Ok(note)=super::note_offer::read_up_to(&state,&prefs,&citada.caminho,project.as_ref().map(|p|p.id.as_str()),limite){
@@ -2669,7 +2699,7 @@ pub async fn chat<R: tauri::Runtime>(
                 based_on=request.notes.iter().find(|p|!p.starts_with("ficha:")).cloned();
                 // Correção de uma nota citada e enviada: a pessoa escolhe depois (nota nova ou substituir).
                 if writing_note{
-                    let recente=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+                    let recente=state.store.lock().map(|db|conversa_para_busca(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
                     if let Some(citada)=state.nota_citada(&prefs,&request.message,&recente,project.as_deref()).await{
                         if request.notes.contains(&citada.caminho){revisando=Some(citada.caminho);}
                     }
@@ -2705,6 +2735,13 @@ pub async fn chat<R: tauri::Runtime>(
             let mut instructions=if request.automatic { include_str!("persona.txt").trim() } else { prefs.system_prompt() }.to_owned();
             instructions.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
             for bloco in &bases_na_nuvem{instructions.push_str(bloco);}
+            // Nome e "sobre" do projeto, conferidos neste computador (pedido do usuário, 16/12/2026).
+            if let Some(bloco)=project_sources::projeto_para_nuvem(&state,&prefs,&request.conversation,&token).await{instructions.push_str(&bloco);}
+            // Trechos conferidos dos documentos da pasta do projeto (só eles chegam aqui na nuvem).
+            if com_trechos{
+                instructions.push_str(super::trechos::USAR);
+                for (nome,_,texto) in &texts{outgoing_message.push_str(&format!("\n\n[{nome}]\n{texto}"));}
+            }
             // Só a parte não sensível do perfil, conferida neste computador (decisão do usuário, 11/12/2026).
             if let Some(bloco)=perfil::bloco_nuvem(&perfil::ler(&state.root)){instructions.push_str(&bloco);}
             if !anonimo.trocas.is_empty(){instructions.push_str(super::anonimizar::USAR_MARCADORES);}
@@ -2754,7 +2791,13 @@ pub async fn chat<R: tauri::Runtime>(
                     Err(_) => { origin = Some("cloud"); let _ = events.send(json!({"type":"status","text":"Sem fontes diretas; respondendo pela nuvem…"})); }
                 }
             }
-            if !searched {
+            if !searched && com_trechos {
+                // Trechos dos livros da pasta: o que eles não trazem, a nuvem pode pesquisar na web,
+                // citando a fonte (pedido do usuário, 16/12/2026).
+                let regra=if cloud::web_opcional(api,&secret){super::trechos::COMPLEMENTAR_NA_WEB}else{super::trechos::SEM_WEB};
+                let outgoing=cloud::chat_request_web(api,&base,&secret,&cloud_model,effort,&format!("{instructions}{regra}"),&cloud_history,&outgoing_message)?;
+                cloud::stream(outgoing,api,&token,&mut relay).await?;
+            } else if !searched {
                 let outgoing=cloud::chat_request(api,&base,&secret,&cloud_model,effort,&instructions,&cloud_history,&outgoing_message)?;
                 cloud::stream(outgoing,api,&token,&mut relay).await?;
             }
@@ -3612,6 +3655,24 @@ pub async fn import_legacy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busca_nos_documentos_leva_o_fim_da_resposta_anterior() {
+        let root = std::env::temp_dir().join(format!("ayla-busca-conversa-{}", store::id()));
+        let core = Core::open(root.clone()).unwrap();
+        {
+            let db = core.store.lock().unwrap();
+            let c = db.create_conversation("Build", None).unwrap();
+            db.add_message(&c.id, "user", "build de roubo de vida?", true).unwrap();
+            db.add_message(&c.id, "assistant", &format!("Começo da resposta. {} Qual você quer: Vampiro Guerreiro (roubar vida corpo a corpo) ou Mago Vampírico?", "detalhes ".repeat(300)), true).unwrap();
+            let recente = conversa_para_busca(&db, &c.id, db.leaf(&c.id).unwrap());
+            assert!(recente.starts_with("Pessoa: build de roubo de vida?"));
+            assert!(recente.contains("Ayla: Começo da resposta.") && recente.contains("Vampiro Guerreiro (roubar vida corpo a corpo)"), "começo e fim da resposta");
+            assert!(recente.len() < 1500, "o meio longo fica de fora");
+        }
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
 
     #[cfg(unix)]
@@ -4513,7 +4574,9 @@ mod tests {
                 }
             };
             let plano = match plano { Some(p) => p, None => super::super::understand::understand(&core, &model, &prefs, json!(mensagem), &recente, &token).await.unwrap_or_else(super::super::understand::Understanding::unknown) };
-            let oferta = super::super::note_offer::offer(&core, &prefs, mensagem, &recente, &plano, None, &[], &token).await;
+            // "projeto": nome de um projeto da cópia, para o caso rodar como numa conversa dele.
+            let projeto = caso["projeto"].as_str().and_then(|nome| core.store.lock().unwrap().projects().unwrap().into_iter().find(|p| p.name == nome).map(|p| p.id));
+            let oferta = super::super::note_offer::offer(&core, &prefs, mensagem, &recente, &plano, projeto.as_deref(), &[], &token).await;
             tempos.push(inicio.elapsed().as_millis());
             let (titulos, caminhos): (Vec<String>, Vec<String>) = match &oferta {
                 super::super::note_offer::Offer::Notes(n, _) => n.iter().map(|o| (o.title.clone(), o.path.clone())).unzip(),

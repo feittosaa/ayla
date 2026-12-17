@@ -1,5 +1,6 @@
 use super::*;
-use crate::core::{bases, store::ProjectSource};
+use crate::core::{bases, store::ProjectSource, trechos};
+use std::collections::HashSet;
 
 fn source(kind: &str, root: &str, path: &str, name: &str) -> ProjectSource {
     ProjectSource { id: String::new(), kind: kind.into(), root: root.into(), path: path.into(), name: name.into() }
@@ -143,12 +144,160 @@ pub(super) fn selected(state: &Core, conversation: &str, bases: &[String]) -> Re
     ids.into_iter().map(|id| list.iter().find(|s| s.id == id).cloned().ok_or_else(|| "Origem desconectada deste projeto".into())).collect()
 }
 
-pub(super) async fn context(state: &Core, prefs: &Preferences, sources: &[ProjectSource], message: &str, token: &CancellationToken,
-    texts: &mut Vec<(String,Kind,String)>, images: &mut Vec<PathBuf>) -> Result<(), String> {
-    let iris = if sources.iter().any(|s| group(&s.kind) == "iris") { iris_library_for(state).await? } else { Value::Null };
+/// Pasta real de uma pasta da Iris ligada ao projeto (sem itens ocultos nem saída da pasta).
+fn pasta_ligada(prefs: &Preferences, root: &str, path: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    if !std::path::Path::new(path).components().all(|p| matches!(p, Component::Normal(_))) { return None; }
+    prefs.system_folders().into_iter().filter(|dir| iris_root_id(dir) == root && !has_hidden_component(dir)).find_map(|dir| {
+        let alvo = dir.join(path);
+        (!has_hidden_component(std::path::Path::new(path)) && alvo.canonicalize().ok()? == alvo && alvo.is_dir()).then_some(alvo)
+    })
+}
+
+/// Pastas com documentos (PDF, texto): os trechos podem acompanhar um pedido à nuvem no
+/// Automático, depois de conferidos (decisão do usuário, 16/12/2026). Outras fontes (notas,
+/// imagens, bases importadas) continuam só neste computador.
+pub(super) fn so_documentos(state: &Core, sources: &[ProjectSource]) -> bool {
+    let Ok(prefs) = state.prefs() else { return false };
+    !sources.is_empty() && sources.iter().all(|s| s.kind == "folder"
+        && pasta_ligada(&prefs, &s.root, &s.path).is_some_and(|d| !trechos::documentos(&d).is_empty()))
+}
+
+/// Pastas de documentos do projeto da conversa: entram sozinhas em toda mensagem do projeto, sem
+/// escolher de novo (pedido do usuário, 16/12/2026). As outras fontes continuam escolhidas à mão.
+pub(super) fn automaticas(state: &Core, conversation: &str) -> Vec<ProjectSource> {
+    let Ok(Some(project)) = state.store.lock().map_err(|_| ()).and_then(|db| db.conversation_project(conversation).map_err(|_| ())) else { return Vec::new() };
+    let Ok(prefs) = state.prefs() else { return Vec::new() };
+    saved(state, &project).unwrap_or_default().into_iter()
+        .filter(|s| s.kind == "folder" && pasta_ligada(&prefs, &s.root, &s.path).is_some_and(|d| !trechos::documentos(&d).is_empty()))
+        .collect()
+}
+
+const CONFERIR_PROJETO: &str = "Você confere, neste computador, se o nome e a descrição de um projeto podem acompanhar um pedido a um serviço na nuvem. \
+Responda pessoal false quando o projeto é um jogo, RPG, livro, estudo, curso, ficção, hobby, pesquisa ou programação, sem dados da pessoa. \
+Responda pessoal true quando fala de saúde, finanças, família, pessoas reais, endereço, trabalho confidencial ou qualquer coisa que identifique a pessoa. Na dúvida, true. Responda em JSON.";
+
+/// Nome e "sobre" do projeto da conversa para a nuvem, quando o modelo local confere que não são
+/// pessoais (como os projetos da parte pública do perfil). Sem modelo local, nada vai.
+pub(super) async fn projeto_para_nuvem(state: &Core, prefs: &Preferences, conversation: &str, token: &CancellationToken) -> Option<String> {
+    let project = {
+        let db = state.store.lock().ok()?;
+        db.conversation_project(conversation).ok().flatten().and_then(|id| db.project(&id).ok().flatten())?
+    };
+    let texto = format!("{}: {}", project.name, project.description);
+    if policy::suspect_content(&texto) { return None; }
+    let modelo = state.models().ok().and_then(|l| models::choose(&l, Capability::Text, state.budget(prefs), prefs.context_tokens, None).ok())?;
+    let mensagens = vec![json!({"role":"system","content":CONFERIR_PROJETO}), json!({"role":"user","content":texto})];
+    let raw = state.runtime.complete_json(&modelo, prefs, mensagens, super::super::estilo::conferir_esquema(), token).await.ok()?;
+    (serde_json::from_str::<Value>(&raw).ok()?["pessoal"] == false).then(|| super::project_block(&project))
+}
+
+const JULGAR_DOCUMENTOS: &str = "Você decide, neste computador, quais documentos podem ter trechos enviados a um serviço na nuvem que vai escrever a resposta. \
+Um documento é publico quando é material publicado ou de referência que não revela nada da pessoa: livro, livro de regras ou suplemento de jogo, manual, apostila, artigo, ficção. \
+É privado quando é documento pessoal: extrato, contrato, exame, receita médica, documento de identidade, currículo, mensagem, diário, anotação íntima ou qualquer coisa que identifique a pessoa ou terceiros. \
+Na dúvida, privado. Responda só JSON com a lista \"publicos\" com os números dos documentos públicos.";
+
+/// Páginas mais relevantes dos documentos de uma pasta, com o índice posto em dia antes.
+/// Na nuvem (`nuvem`), a própria nuvem escreve as buscas quando o Automático já a usou neste pedido
+/// (pedido anonimizado; ela conhece o vocabulário dos livros) e recebe mais trechos, sem a escolha
+/// do modelo local. Neste computador, o modelo local escreve as buscas e escolhe os trechos.
+async fn trechos_da_pasta(state: &Core, prefs: &Preferences, dir: PathBuf, message: &str, recente: &str, nuvem: bool, events: &Channel<Value>, token: &CancellationToken) -> Result<Vec<trechos::Trecho>, String> {
+    // A conversa recente acompanha as buscas e a escolha: "a ideia era um guerreiro" continua o assunto.
+    let com_conversa = if recente.trim().is_empty() { message.to_string() } else { format!("Conversa recente:\n{recente}\n\nPedido atual: {message}") };
+    let modelo = state.models().ok().and_then(|l| models::choose(&l, Capability::Text, state.budget(prefs), prefs.context_tokens, None).ok());
+    let _ = events.send(json!({"type":"status","text":"Procurando nos documentos da pasta…"}));
+    let da_nuvem = if nuvem { super::acao_pela_nuvem(state, prefs, &com_conversa, &format!("{} Formato: {{\"buscas\":[\"…\"]}}.", trechos::BUSCAS), token).await } else { None };
+    let buscas = match (&modelo, da_nuvem) {
+        (_, Some(raw)) => Some(raw.get(raw.find('{').unwrap_or(0)..raw.rfind('}').map_or(raw.len(), |f| f + 1)).unwrap_or(&raw).to_string()),
+        (Some(m), None) => {
+            let mensagens = vec![json!({"role":"system","content":trechos::BUSCAS}), json!({"role":"user","content":com_conversa.clone()})];
+            state.runtime.complete_json(m, prefs, mensagens, trechos::buscas_esquema(), token).await.ok()
+        }
+        (None, None) => None,
+    };
+    if token.is_cancelled() { return Err("Resposta interrompida".into()); }
+    let consultas = trechos::consultas(buscas.as_deref(), message);
+    let (indice, avisos) = (state.root.join(trechos::ARQUIVO), events.clone());
+    let termos = consultas.clone();
+    let candidatos = tauri::async_runtime::spawn_blocking(move || {
+        let mut conn = trechos::abrir(&indice)?;
+        trechos::atualizar(&mut conn, &dir, &mut |nome| { let _ = avisos.send(json!({"type":"status","text":format!("Lendo {nome}… (só na primeira vez)")})); })?;
+        trechos::buscar(&conn, &dir, &termos, 40)
+    }).await.map_err(|_| "Falha ao ler os documentos da pasta".to_string())??;
+    if nuvem { return Ok(candidatos.into_iter().take(20).collect()); }
+    // O modelo local lê o começo dos candidatos e fica com os que tratam do pedido.
+    let escolha = match (&modelo, candidatos.len() > 1) {
+        (Some(m), true) => {
+            let _ = events.send(json!({"type":"status","text":"Escolhendo os trechos que respondem…"}));
+            let mensagens = vec![json!({"role":"system","content":trechos::ESCOLHER}), json!({"role":"user","content":trechos::escolher_mensagem(&com_conversa, &candidatos, &consultas, state.runtime.context_for(m, prefs))})];
+            state.runtime.complete_json(m, prefs, mensagens, trechos::escolher_esquema(), token).await.ok()
+        }
+        _ => None,
+    };
+    if token.is_cancelled() { return Err("Resposta interrompida".into()); }
+    Ok(trechos::escolhidos(escolha.as_deref(), candidatos, 8))
+}
+
+/// Quais documentos podem ir à nuvem: barreira fixa e julgamento do modelo local, por documento.
+/// Sem modelo local, nada vai.
+async fn documentos_publicos(state: &Core, prefs: &Preferences, achados: &[trechos::Trecho], token: &CancellationToken) -> HashSet<String> {
+    let mut docs: Vec<(&str, String)> = Vec::new();
+    for t in achados {
+        if !docs.iter().any(|(a, _)| *a == t.arquivo) { docs.push((&t.arquivo, t.texto.chars().take(300).collect())); }
+    }
+    let barrados: HashSet<&str> = achados.iter().filter(|t| policy::suspect_content(&t.texto)).map(|t| t.arquivo.as_str()).collect();
+    docs.retain(|(a, _)| !barrados.contains(a));
+    let Some(modelo) = state.models().ok().and_then(|l| models::choose(&l, Capability::Text, state.budget(prefs), prefs.context_tokens, None).ok()) else { return HashSet::new() };
+    if docs.is_empty() { return HashSet::new(); }
+    let lista = docs.iter().enumerate().map(|(i, (a, inicio))| format!("{}. {} — {}", i + 1, a, inicio.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join("\n");
+    let mensagens = vec![json!({"role":"system","content":JULGAR_DOCUMENTOS}), json!({"role":"user","content":lista})];
+    let Ok(raw) = state.runtime.complete_json(&modelo, prefs, mensagens, super::super::ferramentas::julgar_esquema(), token).await else { return HashSet::new() };
+    super::super::ferramentas::publicos(&raw, docs.len()).into_iter().map(|n| docs[n - 1].0.to_string()).collect()
+}
+
+/// Fontes do projeto escolhidas para a mensagem (`explicitas`) ou as pastas automáticas. Na nuvem (`nuvem`), só pastas com documentos
+/// chegam aqui e só vão os trechos dos documentos públicos; imagens ficam neste computador.
+/// Devolve as fontes para mostrar sob a resposta.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn context(state: &Core, prefs: &Preferences, sources: &[ProjectSource], message: &str, recente: &str, nuvem: bool, explicitas: bool, events: &Channel<Value>, token: &CancellationToken,
+    texts: &mut Vec<(String,Kind,String)>, images: &mut Vec<PathBuf>) -> Result<Vec<Value>, String> {
+    let iris = if !nuvem && sources.iter().any(|s| group(&s.kind) == "iris") { iris_library_for(state).await? } else { Value::Null };
+    let mut fontes = Vec::new();
     for s in sources {
         let mut text = String::new();
         match s.kind.as_str() {
+            "folder" if pasta_ligada(prefs, &s.root, &s.path).is_some_and(|d| !trechos::documentos(&d).is_empty()) => {
+                let dir = pasta_ligada(prefs, &s.root, &s.path).ok_or("Pasta indisponível")?;
+                let mut achados = trechos_da_pasta(state, prefs, dir, message, recente, nuvem, events, token).await?;
+                if nuvem {
+                    let _ = events.send(json!({"type":"status","text":"Conferindo o que pode ir para a nuvem…"}));
+                    let publicos = documentos_publicos(state, prefs, &achados, token).await;
+                    let antes = achados.len();
+                    achados.retain(|t| publicos.contains(&t.arquivo));
+                    if achados.len() < antes {
+                        let _ = events.send(json!({"type":"routing","text":format!("{} {} de {} ficou neste computador", antes - achados.len(), if antes - achados.len() == 1 { "trecho" } else { "trechos" }, s.name)}));
+                    }
+                }
+                if achados.is_empty() {
+                    // Fonte automática sem nada do pedido: a conversa segue como se ela não existisse.
+                    if !explicitas { continue; }
+                    texts.push((s.name.clone(), Kind::Text, "Nenhum trecho dos documentos da pasta tratou deste pedido. Diga isso à pessoa em vez de inventar regras.".into()));
+                    continue;
+                }
+                let mut livros: Vec<(String, Vec<u32>)> = Vec::new();
+                for t in &achados {
+                    let titulo = trechos::titulo(&t.arquivo);
+                    texts.push((format!("{titulo}, página {}", t.pagina), Kind::Text, t.texto.clone()));
+                    match livros.iter_mut().find(|(l, _)| *l == titulo) { Some((_, p)) => p.push(t.pagina), None => livros.push((titulo, vec![t.pagina])) }
+                }
+                for (titulo, mut paginas) in livros {
+                    paginas.sort_unstable();
+                    let nome = if nuvem { format!("{titulo} (enviado à nuvem)") } else { titulo.clone() };
+                    fontes.push(json!({"id":format!("project-source:{}:{titulo}",s.id),"name":nome,"pages":paginas}));
+                }
+                continue;
+            }
+            _ if nuvem => return Err("Esta fonte fica neste computador. Responda neste computador para usá-la.".into()),
             "vault" | "note" => {
                 let dir = state.athena_path(prefs,&s.root)?;
                 let mut notes = athena::list(&dir);
@@ -197,8 +346,9 @@ pub(super) async fn context(state: &Core, prefs: &Preferences, sources: &[Projec
             _ => return Err("Vínculo desconhecido".into()),
         }
         texts.push((s.name.clone(),Kind::Text,text));
+        fontes.push(json!({"id":format!("project-source:{}",s.id),"name":s.name,"pages":[]}));
     }
-    Ok(())
+    Ok(fontes)
 }
 
 #[cfg(test)]
@@ -228,10 +378,10 @@ mod tests {
         let chosen = selected(&state,&chat,&choice).unwrap();
         fs::write(dir.join("Nota.md"),"Versão atual").unwrap();
         let mut text = Vec::new();
-        context(&state,&state.prefs().unwrap(),&chosen,"nota",&CancellationToken::new(),&mut text,&mut Vec::new()).await.unwrap();
+        context(&state,&state.prefs().unwrap(),&chosen,"nota","",false,true,&Channel::new(|_| Ok(())),&CancellationToken::new(),&mut text,&mut Vec::new()).await.unwrap();
         assert!(text[0].2.contains("Versão atual"));
         fs::remove_file(dir.join("Nota.md")).unwrap();
-        assert!(context(&state,&state.prefs().unwrap(),&chosen,"nota",&CancellationToken::new(),&mut text,&mut Vec::new()).await.is_err());
+        assert!(context(&state,&state.prefs().unwrap(),&chosen,"nota","",false,true,&Channel::new(|_| Ok(())),&CancellationToken::new(),&mut text,&mut Vec::new()).await.is_err());
         state.store.lock().unwrap().unlink_source(&project,&note.id).unwrap();
         assert!(selected(&state,&chat,&choice).is_err());
         drop(state);
@@ -252,13 +402,63 @@ mod tests {
         for selected in [("folder","Mapas"),("image","rota.png")] {
             let item = options.iter().find(|s| s.kind == selected.0 && s.name.ends_with(selected.1)).unwrap();
             let mut images = Vec::new();
-            context(&state,&prefs,std::slice::from_ref(item),"mapa",&CancellationToken::new(),&mut Vec::new(),&mut images).await.unwrap();
+            context(&state,&prefs,std::slice::from_ref(item),"mapa","",false,true,&Channel::new(|_| Ok(())),&CancellationToken::new(),&mut Vec::new(),&mut images).await.unwrap();
             assert_eq!(images, [dir.join("Mapas/rota.png")]);
         }
         prefs.iris_folders.clear();
         state.preferences.lock().unwrap().save(&prefs).unwrap();
         let image = options.iter().find(|s| s.kind == "image").unwrap();
-        assert!(context(&state,&prefs,std::slice::from_ref(image),"mapa",&CancellationToken::new(),&mut Vec::new(),&mut Vec::new()).await.is_err());
+        assert!(context(&state,&prefs,std::slice::from_ref(image),"mapa","",false,true,&Channel::new(|_| Ok(())),&CancellationToken::new(),&mut Vec::new(),&mut Vec::new()).await.is_err());
+        drop(state);
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[tokio::test]
+    async fn folder_with_documents_sends_passages_and_cloud_only_takes_checked_ones() {
+        let temp = std::env::temp_dir().join(format!("ayla-linked-docs-{}",store::id()));
+        let state = Core::open(temp.join("ayla")).unwrap();
+        let dir = temp.join("Pictures");
+        fs::create_dir_all(dir.join("rpg/Livros")).unwrap();
+        fs::create_dir_all(dir.join("Mapas")).unwrap();
+        fs::write(dir.join("rpg/Livros/Basico.md"), "Toque Vampírico: você recupera pontos de vida iguais à metade do dano causado.").unwrap();
+        fs::write(dir.join("rpg/retrato.png"), b"fixture").unwrap();
+        fs::write(dir.join("Mapas/rota.png"), b"fixture").unwrap();
+        let mut prefs = state.prefs().unwrap();
+        prefs.iris_folders = vec![dir.clone()];
+        state.preferences.lock().unwrap().save(&prefs).unwrap();
+        let options = options(&state,"example","iris").await.unwrap();
+        let rpg = options.iter().find(|s| s.kind == "folder" && s.path == "rpg").unwrap();
+        let mapas = options.iter().find(|s| s.kind == "folder" && s.path == "Mapas").unwrap();
+        assert!(so_documentos(&state, std::slice::from_ref(rpg)));
+        assert!(!so_documentos(&state, &[rpg.clone(), mapas.clone()]), "pasta só de imagens continua local");
+        let (projeto, conversa, geral) = {
+            let db = state.store.lock().unwrap();
+            let p = db.create_project("Tormenta", "RPG Tormenta 20").unwrap();
+            (p.id.clone(), db.create_conversation("A", Some(&p.id)).unwrap().id, db.create_conversation("B", None).unwrap().id)
+        };
+        for fonte in [rpg, mapas] {
+            let mut f = fonte.clone();
+            f.id = store::id();
+            state.store.lock().unwrap().link_source(&projeto, &f).unwrap();
+        }
+        assert_eq!(automaticas(&state, &conversa).iter().map(|s| s.path.as_str()).collect::<Vec<_>>(), ["rpg"], "só a pasta com documentos entra sozinha");
+        assert!(automaticas(&state, &geral).is_empty(), "conversa fora de projeto não recebe fontes");
+
+        let (mut texts, mut images) = (Vec::new(), Vec::new());
+        let fontes = context(&state,&prefs,std::slice::from_ref(rpg),"recupera vida com dano","",false,true,&Channel::new(|_| Ok(())),&CancellationToken::new(),&mut texts,&mut images).await.unwrap();
+        assert!(images.is_empty(), "com documentos, as imagens da pasta não entram");
+        assert_eq!(texts[0].0, "Basico, página 1");
+        assert!(texts[0].2.contains("Toque Vampírico"));
+        assert_eq!(fontes[0]["name"], "Basico");
+        assert_eq!(fontes[0]["pages"], json!([1]));
+
+        // Sem modelo local para conferir, nenhum trecho vai à nuvem.
+        let mut texts = Vec::new();
+        let fontes = context(&state,&prefs,std::slice::from_ref(rpg),"recupera vida com dano","",true,true,&Channel::new(|_| Ok(())),&CancellationToken::new(),&mut texts,&mut Vec::new()).await.unwrap();
+        assert!(fontes.is_empty());
+        assert!(texts.iter().all(|(_,_,t)| !t.contains("Vampírico")));
+        assert!(context(&state,&prefs,std::slice::from_ref(mapas),"mapa","",true,true,&Channel::new(|_| Ok(())),&CancellationToken::new(),&mut Vec::new(),&mut Vec::new()).await.is_err(),
+            "imagens da Iris nunca vão à nuvem");
         drop(state);
         fs::remove_dir_all(temp).unwrap();
     }

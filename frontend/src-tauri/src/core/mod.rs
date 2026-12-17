@@ -51,6 +51,7 @@ pub mod odin_resumo;
 pub mod odin_reversa;
 pub mod research;
 pub mod reminders;
+pub mod trechos;
 pub mod rotinas;
 pub mod preferences;
 

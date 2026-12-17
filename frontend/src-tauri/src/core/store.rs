@@ -71,21 +71,28 @@ pub struct Project {
     /// Cor de fundo: `None` automática, "none" sem cor, ou "#rrggbb".
     pub color: Option<String>,
 }
-/// Quais memórias uma operação enxerga: as do projeto e, opcionalmente, as gerais.
-/// Na conversa geral (`project: None`), só as gerais.
+/// Quais memórias uma operação enxerga: as do projeto, opcionalmente as gerais e, na conversa
+/// geral que se lembra de tudo, as de todos os projetos.
 #[derive(Clone, Copy, Debug)]
 pub struct Scope<'a> {
     pub project: Option<&'a str>,
     pub include_general: bool,
+    pub all_projects: bool,
 }
 impl<'a> Scope<'a> {
-    /// Respostas: o projeto vê também as memórias gerais.
+    /// O projeto vê as memórias dele e as gerais; a conversa geral, só as gerais.
     pub fn visible(project: Option<&'a str>) -> Self {
-        Self { project, include_general: true }
+        Self { project, include_general: true, all_projects: false }
+    }
+    /// Respostas neste computador (decisão do usuário, 16/12/2026): fora de um projeto, a Ayla se
+    /// lembra também do que é de cada projeto (marcado com o nome dele); dentro de um projeto,
+    /// as memórias de outro projeto não entram, para não misturar assuntos.
+    pub fn recall(project: Option<&'a str>) -> Self {
+        Self { project, include_general: true, all_projects: project.is_none() }
     }
     /// Extração e painel: só o escopo exato; o que se aprende no projeto fica nele.
     pub fn exact(project: Option<&'a str>) -> Self {
-        Self { project, include_general: false }
+        Self { project, include_general: false, all_projects: false }
     }
 }
 /// Lembrete agendado.
@@ -126,7 +133,9 @@ fn in_list(count: usize, first: usize) -> String {
 }
 const SCHEMA: u32 = 21;
 const FACT_COLUMNS: &str = "id,content,kind,privacy,origin,conversation_id,created_at,updated_at,project_id";
-const SCOPE_FILTER: &str = "(project_id IS ?S1 OR (?S2 AND project_id IS NULL))";
+const SCOPE_FILTER: &str = "(project_id IS ?S1 OR (?S2 AND project_id IS NULL) OR (?S3 AND project_id IS NOT NULL))";
+/// Título de uma conversa encontrada fora do escopo atual: marcado com o projeto dela.
+const TITULO_NO_ESCOPO: &str = "CASE WHEN c.project_id IS NULL OR c.project_id IS ?S1 THEN c.title ELSE 'Projeto ' || p.name || ' › ' || c.title END";
 fn scoped(sql: &str) -> String {
     sql.replace("{scope}", SCOPE_FILTER)
 }
@@ -1332,8 +1341,8 @@ impl Store {
     }
     pub fn vectors(&self, model: &str, scope: Scope) -> rusqlite::Result<Vec<(String, Vec<f32>)>> {
         self.conn
-            .prepare(&scoped("SELECT fact_id,vector FROM fact_vectors JOIN facts ON facts.id=fact_vectors.fact_id WHERE model_id=?1 AND {scope}").replace("?S1", "?2").replace("?S2", "?3"))?
-            .query_map(params![model, scope.project, scope.include_general], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+            .prepare(&scoped("SELECT fact_id,vector FROM fact_vectors JOIN facts ON facts.id=fact_vectors.fact_id WHERE model_id=?1 AND {scope}").replace("?S1", "?2").replace("?S2", "?3").replace("?S3", "?4"))?
+            .query_map(params![model, scope.project, scope.include_general, scope.all_projects], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?
             .filter_map(|row| match row {
                 Ok((id, raw)) => memory::decode(&raw).map(|v| Ok((id, v))),
                 Err(e) => Some(Err(e)),
@@ -1348,8 +1357,8 @@ impl Store {
     }
     pub fn search_text(&self, query: &str, limit: usize, scope: Scope) -> rusqlite::Result<Vec<String>> {
         self.conn
-            .prepare(&scoped("SELECT facts.id FROM facts_fts JOIN facts ON facts.rowid=facts_fts.rowid WHERE facts_fts MATCH ?1 AND {scope} ORDER BY bm25(facts_fts) LIMIT ?2").replace("?S1", "?3").replace("?S2", "?4"))?
-            .query_map(params![query, limit as i64, scope.project, scope.include_general], |r| r.get(0))?
+            .prepare(&scoped("SELECT facts.id FROM facts_fts JOIN facts ON facts.rowid=facts_fts.rowid WHERE facts_fts MATCH ?1 AND {scope} ORDER BY bm25(facts_fts) LIMIT ?2").replace("?S1", "?3").replace("?S2", "?4").replace("?S3", "?5"))?
+            .query_map(params![query, limit as i64, scope.project, scope.include_general, scope.all_projects], |r| r.get(0))?
             .collect()
     }
     /// Conversa com mensagens completas ainda não processadas pela extração.
@@ -1408,13 +1417,13 @@ impl Store {
     /// escopo visível, sem trocas privadas): (título, papel, trecho), das conversas mais parecidas.
     pub fn search_messages(&self, query: &str, scope: Scope, except: &str, limit: usize) -> rusqlite::Result<Vec<(String, String, String)>> {
         self.conn
-            .prepare(&scoped("SELECT c.title, m.role, snippet(messages_fts, 0, '', '', '…', 40) FROM messages_fts
-                JOIN messages m ON m.id=messages_fts.rowid JOIN conversations c ON c.id=m.conversation_id
+            .prepare(&scoped(&format!("SELECT {TITULO_NO_ESCOPO}, m.role, snippet(messages_fts, 0, '', '', '…', 40) FROM messages_fts
+                JOIN messages m ON m.id=messages_fts.rowid JOIN conversations c ON c.id=m.conversation_id LEFT JOIN projects p ON p.id=c.project_id
                 WHERE messages_fts MATCH ?1 AND c.id<>?4 AND m.complete=1 AND COALESCE(m.origin,'')<>'privado'
                     AND NOT EXISTS(SELECT 1 FROM messages a WHERE a.conversation_id=m.conversation_id AND a.parent_id=m.id AND a.origin='privado')
-                    AND {scope}
-                ORDER BY bm25(messages_fts) LIMIT ?5").replace("?S1", "?2").replace("?S2", "?3"))?
-            .query_map(params![query, scope.project, scope.include_general, except, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    AND {{scope}}
+                ORDER BY bm25(messages_fts) LIMIT ?5")).replace("?S1", "?2").replace("?S2", "?3").replace("?S3", "?6"))?
+            .query_map(params![query, scope.project, scope.include_general, except, limit as i64, scope.all_projects], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect()
     }
     pub fn save_summary(&self, conversation: &str, summary: &str, cursor: i64) -> rusqlite::Result<()> {
@@ -1438,9 +1447,9 @@ impl Store {
     /// sem ela mesma: (conversa, título, resumo, vetor).
     pub fn summary_vectors(&self, model: &str, scope: Scope, except: &str) -> rusqlite::Result<Vec<(String, String, String, Vec<f32>)>> {
         self.conn
-            .prepare(&scoped("SELECT c.id,c.title,s.summary,v.vector FROM summary_vectors v JOIN conversation_summaries s ON s.conversation_id=v.conversation_id
-                JOIN conversations c ON c.id=s.conversation_id WHERE v.model_id=?1 AND c.id<>?4 AND {scope}").replace("?S1", "?2").replace("?S2", "?3"))?
-            .query_map(params![model, scope.project, scope.include_general, except], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?)))?
+            .prepare(&scoped(&format!("SELECT c.id,{TITULO_NO_ESCOPO},s.summary,v.vector FROM summary_vectors v JOIN conversation_summaries s ON s.conversation_id=v.conversation_id
+                JOIN conversations c ON c.id=s.conversation_id LEFT JOIN projects p ON p.id=c.project_id WHERE v.model_id=?1 AND c.id<>?4 AND {{scope}}")).replace("?S1", "?2").replace("?S2", "?3").replace("?S3", "?5"))?
+            .query_map(params![model, scope.project, scope.include_general, except, scope.all_projects], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?)))?
             .filter_map(|row| match row {
                 Ok((id, title, summary, raw)) => memory::decode(&raw).map(|v| Ok((id, title, summary, v))),
                 Err(e) => Some(Err(e)),
@@ -1526,6 +1535,9 @@ mod tests {
         // Dentro do projeto: as dele e as gerais.
         let no_projeto: std::collections::BTreeSet<String> = db.search_messages(&q, Scope::visible(Some(&projeto.id)), "x", 8).unwrap().into_iter().map(|a| a.0).collect();
         assert!(no_projeto.contains("No projeto") && no_projeto.contains("Jardim vertical") && !no_projeto.contains("Segredo"));
+        // Respostas fora de projeto também acham as conversas dos projetos, com o nome do projeto.
+        let lembradas: std::collections::BTreeSet<String> = db.search_messages(&q, Scope::recall(None), &atual.id, 8).unwrap().into_iter().map(|a| a.0).collect();
+        assert!(lembradas.contains("Projeto P › No projeto") && lembradas.contains("Jardim vertical") && !lembradas.contains("Segredo"));
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1567,6 +1579,9 @@ mod tests {
         let mut dentro: Vec<String> = db.summary_vectors("m", Scope::visible(Some(&projeto.id)), "nenhuma").unwrap().into_iter().map(|r| r.1).collect();
         dentro.sort();
         assert_eq!(dentro, vec!["Mapa".to_string(), "RPG".to_string()]);
+        let mut lembradas: Vec<String> = db.summary_vectors("m", Scope::recall(None), "nenhuma").unwrap().into_iter().map(|r| r.1).collect();
+        lembradas.sort();
+        assert_eq!(lembradas, vec![format!("Projeto {} › Mapa", projeto.name), "RPG".to_string()], "fora do projeto, marcada com o nome dele");
         assert_eq!(db.summaries(None).unwrap().iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), vec!["RPG"]);
         assert!(db.forget_summary(&do_projeto.id).unwrap());
         assert!(db.summaries(Some(&projeto.id)).unwrap().is_empty());
@@ -2078,6 +2093,10 @@ mod tests {
         assert_eq!(ids(Scope::visible(None)), vec![geral.clone()]);
         // Projeto: as dele e as gerais, nunca as de outro projeto.
         assert_eq!(ids(Scope::visible(Some(&tcc.id))), sorted(vec![solar.id.clone(), geral.clone()]));
+        // Respostas fora de projeto lembram de todos os projetos; dentro de um, nunca de outro.
+        assert_eq!(ids(Scope::recall(None)), sorted(vec![solar.id.clone(), caixa.id.clone(), geral.clone()]));
+        assert_eq!(ids(Scope::recall(Some(&tcc.id))), sorted(vec![solar.id.clone(), geral.clone()]));
+        assert_eq!(db.search_text("\"março\"", 5, Scope::recall(None)).unwrap(), vec![caixa.id.clone()]);
         // Extração e painel: só o escopo exato.
         assert_eq!(ids(Scope::exact(Some(&tcc.id))), vec![solar.id.clone()]);
         assert!(db.search_text("\"março\"", 5, Scope::visible(Some(&tcc.id))).unwrap().is_empty());

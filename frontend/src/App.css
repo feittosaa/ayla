@@ -1212,23 +1212,28 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .athena-diff .diff-head p { margin: 0 0 var(--space-14); color: var(--ayla-text-soft); font-size: 13px; }
 .diff-del { color: var(--ayla-change-deleted); font-weight: 600; } .diff-add { color: var(--ayla-change-added); font-weight: 600; }
 .diff-grid { font-family: var(--ayla-font-mono); font-size: 12.5px; line-height: 1.55; border: 1px solid var(--ayla-border); border-radius: calc(8px * var(--ayla-round, 1)); overflow: hidden; }
-.diff-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr); }
-.diff-titles { grid-template-columns: 1fr 1fr; background: var(--ayla-panel); border-bottom: 1px solid var(--ayla-border); font-family: var(--ayla-font-main, inherit); font-size: 12px; color: var(--ayla-text-soft); }
+.diff-titles { display: grid; grid-template-columns: 1fr 1fr; background: var(--ayla-panel); border-bottom: 1px solid var(--ayla-border); font-family: var(--ayla-font-main, inherit); font-size: 12px; color: var(--ayla-text-soft); }
 .diff-titles span { padding: var(--space-6) var(--space-12); } .diff-titles span + span { border-left: 1px solid var(--ayla-border); }
-.diff-n { padding: 0 var(--space-8); text-align: right; color: var(--ayla-text-faint); user-select: none; }
-.diff-text { padding: 0 var(--space-10); white-space: pre-wrap; overflow-wrap: anywhere; }
-/* Coluna "Agora" editável direto na comparação. */
-.diff-editable { cursor: text; }
-.diff-editable:hover, .diff-editable:focus-visible { outline: 1px solid var(--ayla-border); outline-offset: -1px; }
-.app-shell textarea.diff-edit { width: 100%; min-height: 0; margin: 0; border-radius: 0; border: 1px solid var(--ayla-accent); background: var(--ayla-control); color: var(--ayla-text); font: inherit; line-height: inherit; resize: vertical; }
-.diff-row > .diff-n:nth-child(3) { border-left: 1px solid var(--ayla-border); }
-.diff-text.empty { background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--ayla-border) 45%, transparent) 6px 7px); }
-.diff-row.removed > :is(:nth-child(1), :nth-child(2)), .diff-row.changed > :is(:nth-child(1), :nth-child(2)) { background: color-mix(in srgb, var(--ayla-change-deleted) 16%, transparent); }
-.diff-row.added > :is(:nth-child(3), :nth-child(4)), .diff-row.changed > :is(:nth-child(3), :nth-child(4)) { background: color-mix(in srgb, var(--ayla-change-added) 16%, transparent); }
-.diff-row.changed > :nth-child(2) mark { background: color-mix(in srgb, var(--ayla-change-deleted) 40%, transparent); color: inherit; border-radius: 2px; }
-.diff-row.changed > :nth-child(4) mark { background: color-mix(in srgb, var(--ayla-change-added) 40%, transparent); color: inherit; border-radius: 2px; }
-.diff-gap { display: block; width: 100%; padding: var(--space-3) var(--space-12); border: 0; border-block: 1px solid var(--ayla-border-soft); background: var(--ayla-panel); color: var(--ayla-text-soft); font-size: 12px; text-align: center; cursor: pointer; }
-.diff-gap:hover { background: var(--ayla-hover); color: var(--ayla-text); }
+/* Comparação editável (CodeMirror merge): esquerda só leitura, direita é a nota, sem blocos. */
+.diff-merge .cm-mergeView { overflow: visible; }
+.diff-merge .cm-mergeViewEditor + .cm-mergeViewEditor { border-left: 1px solid var(--ayla-border); }
+.diff-merge .cm-editor { color: var(--ayla-text); background: transparent; font: inherit; }
+.diff-merge .cm-editor.cm-focused { outline: none; }
+.diff-merge .cm-scroller { font: inherit; line-height: inherit; }
+.diff-merge .cm-content { caret-color: var(--ayla-text); padding: 0; }
+.diff-merge .cm-line { padding: 0 var(--space-10); }
+.diff-merge .cm-gutters { background: transparent; border: 0; color: var(--ayla-text-faint); }
+.diff-merge .cm-lineNumbers .cm-gutterElement { min-width: 32px; padding: 0 var(--space-8) 0 0; }
+.diff-merge .cm-merge-a .cm-changedLine, .diff-merge .cm-deletedChunk { background: color-mix(in srgb, var(--ayla-change-deleted) 16%, transparent); }
+.diff-merge .cm-merge-b .cm-changedLine { background: color-mix(in srgb, var(--ayla-change-added) 16%, transparent); }
+.diff-merge .cm-merge-a .cm-changedText { background: color-mix(in srgb, var(--ayla-change-deleted) 40%, transparent); border-radius: 2px; }
+.diff-merge .cm-merge-b .cm-changedText { background: color-mix(in srgb, var(--ayla-change-added) 40%, transparent); border-radius: 2px; }
+.diff-merge .cm-merge-a .cm-changedLineGutter { background: var(--ayla-change-deleted); }
+.diff-merge .cm-merge-b .cm-changedLineGutter { background: var(--ayla-change-added); }
+.diff-merge .cm-collapsedLines { background: var(--ayla-panel); color: var(--ayla-text-soft); font-family: var(--ayla-font-main, inherit); font-size: 12px; border-block: 1px solid var(--ayla-border-soft); }
+.diff-merge .cm-collapsedLines:hover { background: var(--ayla-hover); color: var(--ayla-text); }
+.diff-merge .cm-selectionBackground, .diff-merge .cm-focused .cm-selectionBackground { background: color-mix(in srgb, var(--ayla-accent) 30%, transparent) !important; }
+
 
 /* Resultado de base pública na revisão do envio manual à nuvem. */
 .route-ask-base { margin: var(--space-8) 0; }
