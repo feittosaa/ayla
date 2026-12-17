@@ -71,6 +71,8 @@ pub struct Preferences {
     /// barra e não são consultadas, até voltarem pelo "+". Não é um bloqueio permanente.
     #[serde(default)]
     pub hidden_sources: Vec<String>,
+    /// Domínios que o Odin consulta automaticamente nas pesquisas de texto.
+    pub odin_sources: Vec<String>,
     /// Aparência da Ayla: modo, cores, quinas, transparência e ícones.
     pub appearance: Appearance,
     /// Calendário da Athena: onde a pessoa mora (feriados estaduais e municipais).
@@ -212,6 +214,7 @@ impl Default for Preferences {
             athena_git: true,
             response_source: String::new(),
             hidden_sources: Vec::new(),
+            odin_sources: Vec::new(),
             appearance: Appearance::default(),
             calendar: CalendarPreferences::default(),
         }
@@ -294,6 +297,9 @@ impl Preferences {
         out
     }
     pub fn validate(&self) -> io::Result<()> {
+        if self.odin_sources.iter().any(|d| super::odin_catalogos::Catalogo::novo(d).is_err()) {
+            return Err(io::Error::other("O Odin precisa de domínios públicos válidos"));
+        }
         if !hex_color(&self.desktop.panel_color) || !hex_color(&self.desktop.panel_accent)
             || self.desktop.panel_radius > 48 || self.desktop.panel_font.chars().count() > 100
             || self.desktop.panel_font.chars().any(char::is_control)

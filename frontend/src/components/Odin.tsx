@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type Dra
 import BrandMark from './BrandMark';
 import Confirm from './Confirm';
 import Markdown from './Markdown';
-import { CopyIcon, ImageIcon, MusicIcon, PlusIcon, SearchIcon, SidebarIcon, TrashIcon } from './Icons';
+import { CopyIcon, ImageIcon, MusicIcon, PlusIcon, SearchIcon, SettingsIcon, SidebarIcon, TrashIcon } from './Icons';
+import { ResultadosCatalogos } from './OdinCatalogos';
 import { BuscaMusica, ResultadoMusica } from './OdinMusica';
 import { errorText, native } from '../services/Desktop';
 import * as O from '../services/Odin';
@@ -25,7 +26,7 @@ const abrirResultado = (url: string, fail: (m: string) => void) => url.startsWit
 const novoPedido = () => `odin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 /** Odin: pesquisa profunda na internet e busca reversa de imagens, com histórico próprio. */
-export default function Odin({ active, reverso }: { active: boolean; reverso?: { caminho: string; id: number } }) {
+export default function Odin({ active, reverso, onOpenSettings }: { active: boolean; reverso?: { caminho: string; id: number }; onOpenSettings: () => void }) {
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDE) !== '0');
   useEffect(() => { localStorage.setItem(SIDE, sidebar ? '1' : '0'); }, [sidebar]);
   const [view, setView] = useState<View>({ kind: 'nova' });
@@ -39,7 +40,7 @@ export default function Odin({ active, reverso }: { active: boolean; reverso?: {
   const [vistoReverso, setVistoReverso] = useState<number>();
   if (reverso && reverso.id !== vistoReverso) { setVistoReverso(reverso.id); setImagemInicial(reverso); setView({ kind: 'reversa' }); }
 
-  // "Nova pesquisa" volta ao último tipo usado (pesquisa, imagem ou música).
+  // "Nova pesquisa" volta ao último tipo usado.
   const [ultimoModo, setUltimoModo] = useState<Modo>('nova');
   /** Muda a cada "Nova pesquisa": a busca de imagem terminada volta ao começo. */
   const [recomeco, setRecomeco] = useState(0);
@@ -82,7 +83,10 @@ export default function Odin({ active, reverso }: { active: boolean; reverso?: {
             onConfirm={() => void O.apagar(i.id).then(() => { if (view.kind === 'item' && view.id === i.id) setView({ kind: 'nova' }); recarregar(); }).catch(e => setError(errorText(e)))}><TrashIcon size={14} /></Confirm>
         </div>)}
       </nav>
-      <p className="panel-muted odin-privacy">As consultas vão aos buscadores. A nuvem recebe o pedido anonimizado; assunto sensível fica neste computador.</p>
+      <div className="sidebar-footer odin-footer">
+        <button className="ghost-button" type="button" onClick={onOpenSettings}><SettingsIcon size={16} />Fontes de consulta</button>
+        <p className="panel-muted odin-privacy">As consultas vão aos buscadores. A nuvem recebe o pedido anonimizado; assunto sensível fica neste computador.</p>
+      </div>
     </aside>}
     <section className="odin-main">
       <header className="note-tabs organ-bar">
@@ -98,7 +102,7 @@ export default function Odin({ active, reverso }: { active: boolean; reverso?: {
         <div hidden={view.kind !== 'nova'}><NovaPesquisa repetir={repetir} fail={setError} onInicio={t => comecou('nova', t)} onPronta={id => acabou('nova', id)} /></div>
         <div hidden={view.kind !== 'reversa'}><BuscaReversa inicial={imagemInicial} recomeco={recomeco} fail={setError} onInicio={t => comecou('reversa', t)} onPronta={id => acabou('reversa', id)} /></div>
         <div hidden={view.kind !== 'musica'}><BuscaMusica fail={setError} onInicio={t => comecou('musica', t)} onPronta={id => acabou('musica', id)} /></div>
-        {view.kind === 'item' && <Item key={view.id} id={view.id} fail={setError} onNova={tipo => setView({ kind: tipo === 'musica' ? 'musica' : 'nova' })}
+        {view.kind === 'item' && <Item key={view.id} id={view.id} fail={setError} onNova={tipo => setView({ kind: tipo ?? 'nova' })}
           onRepetir={(pergunta, nivel) => { setRepetir({ pergunta, nivel, n: Date.now() }); setView({ kind: 'nova' }); }} />}
       </main>
     </section>
@@ -205,12 +209,26 @@ function Medicoes({ medidas }: { medidas: Record<string, unknown> }) {
   </details>;
 }
 
-function Item({ id, fail, onNova, onRepetir }: { id: string; fail: (m: string) => void; onNova: (tipo?: string) => void; onRepetir: (pergunta: string, nivel: O.Nivel) => void }) {
-  const [item, setItem] = useState<O.Pesquisa | O.Reversa | O.Musica>();
+function duracaoVideo(segundos: number) {
+  const horas = Math.floor(segundos / 3600);
+  const minutos = Math.floor(segundos / 60) % 60;
+  const resto = segundos % 60;
+  const doisDigitos = (n: number) => String(n).padStart(2, '0');
+  return horas ? `${horas}:${doisDigitos(minutos)}:${doisDigitos(resto)}` : `${minutos}:${doisDigitos(resto)}`;
+}
+
+function Item({ id, fail, onNova, onRepetir }: { id: string; fail: (m: string) => void; onNova: (tipo?: Modo) => void; onRepetir: (pergunta: string, nivel: O.Nivel) => void }) {
+  const [item, setItem] = useState<O.Pesquisa | O.Reversa | O.Musica | O.Catalogos>();
   const [aviso, setAviso] = useState('');
   const [semIa, setSemIa] = useState(false);
   useEffect(() => { O.abrir(id).then(setItem).catch(e => fail(errorText(e))); }, [id, fail]);
   if (!item) return <p className="panel-muted">Abrindo…</p>;
+  if (item.tipo === 'catalogos') return <div className="odin-panel">
+    <div className="odin-asked"><b>{item.pergunta}</b><button className="ghost-button" onClick={() => onNova()}>Nova busca</button></div>
+    {item.estado === 'interrompida' && <p className="panel-muted">Busca interrompida.</p>}
+    <ResultadosCatalogos resultados={item.resultados} fail={fail} />
+    <Medicoes medidas={{ total_ms: item.ms }} />
+  </div>;
   if (item.tipo === 'musica') return <ResultadoMusica item={item} fail={fail} onNova={() => onNova('musica')} />;
   if (item.tipo === 'reversa') return <div className="odin-panel"><ResultadosReversa miniatura={item.miniatura} nome={item.nome} resultados={item.resultados} resumo={item.resumo} esperando={[]} fail={fail} /><Medicoes medidas={item.medidas} /></div>;
   const p = item;
@@ -235,6 +253,13 @@ function Item({ id, fail, onNova, onRepetir }: { id: string; fail: (m: string) =
       {O.NIVEIS.map(n => <button key={n.id} className="ghost-button" title={n.resumo} onClick={() => onRepetir(p.pergunta, n.id)}>{n.nome}</button>)}
     </div>
     {p.avisos?.map((a, i) => <p key={i} className="odin-warning">{a}</p>)}
+    {!!p.videos?.length && <section className="odin-catalogo">
+      <h3>Vídeos encontrados</h3>
+      <ol className="odin-catalogo-itens">{p.videos.map(v => <li key={v.url}>
+        <button className="link-button" onClick={() => abrirWeb(v.url, fail)}>{v.titulo}</button>
+        <small className="panel-muted">{[new URL(v.url).hostname, v.duracao_s && duracaoVideo(v.duracao_s), v.altura && `${v.altura}p`].filter(Boolean).join(' · ')}</small>
+      </li>)}</ol>
+    </section>}
     {(p.relatorio || p.extrato) && <>
       <div className="odin-actions">
         {p.relatorio && p.extrato && <div className="segmented odin-versions" role="radiogroup" aria-label="Versão do relatório">

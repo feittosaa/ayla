@@ -1,6 +1,6 @@
 import { Channel } from '@tauri-apps/api/core';
 import { native } from './Desktop';
-import type { Conferida, EventoMusica, Fonte, Medidas, Motor, EstadoFonte, Musica, Nivel, Pesquisa, Resultado, Resumo, ResumoReverso, Reversa } from './OdinTexto';
+import type { Catalogos, Conferida, EventoMusica, Fonte, Medidas, Motor, EstadoFonte, Musica, Nivel, Pesquisa, Resultado, Resumo, ResumoReverso, Reversa } from './OdinTexto';
 
 export * from './OdinTexto';
 
@@ -18,7 +18,7 @@ export type EventoPesquisa =
   | { type: 'extrato'; texto: string; fontes: Fonte[] };
 
 export const lista = () => native<Resumo[]>('odin_lista');
-export const abrir = (id: string) => native<Pesquisa | Reversa | Musica>('odin_abrir', { id });
+export const abrir = (id: string) => native<Pesquisa | Reversa | Musica | Catalogos>('odin_abrir', { id });
 export const apagar = (id: string) => native<void>('odin_apagar', { id });
 export const cancelar = (requestId: string) => native<void>('cancel_job', { requestId });
 

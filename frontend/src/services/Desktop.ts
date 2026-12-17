@@ -17,6 +17,7 @@ export type Preferences = {
   calendar?: { feriados: boolean; uf: string; cidade: string };
   response_source: '' | 'local' | 'auto' | 'cloud';
   hidden_sources?: string[];
+  odin_sources?: string[];
   appearance: { mode: 'escuro' | 'claro' | 'sistema'; accent: string; dark_background: string; light_background: string; roundness: number; opacity: number; icon_ayla: number; icon_athena: number; icon_odin: number };
 };
 export type Model = { id: string; name: string; capability: Capability; capabilities?: Capability[]; companion: string | null; bytes: number; sha256: string; catalog?: string | null };

@@ -21,6 +21,7 @@ import Athena from './components/Athena';
 import Iris from './components/Iris';
 import Hand from './components/Hand';
 import Odin from './components/Odin';
+import OdinSettings from './components/OdinSettings';
 import { ODIN_REVERSA_EVENT } from './services/Odin';
 import AthenaSettings from './components/AthenaSettings';
 import BasesSettings from './components/BasesSettings';
@@ -38,7 +39,7 @@ const profiles: { id: Profile | null; title: string; percent?: number; text: str
   { id: 'maximum', title: 'Máximo', percent: 75, text: 'Até 75% da memória. Prioriza capacidade.' },
 ];
 const sections = [
-  { id: 'desktop', label: 'Integração com o sistema' }, { id: 'aparencia', label: 'Aparência' }, { id: 'uso', label: 'Uso e personalidade' }, { id: 'microfone', label: 'Microfone' }, { id: 'notificacoes', label: 'Notificações' }, { id: 'lembretes', label: 'Lembretes' }, { id: 'athena', label: 'Athena' }, { id: 'nuvem', label: 'Nuvem' },
+  { id: 'desktop', label: 'Integração com o sistema' }, { id: 'aparencia', label: 'Aparência' }, { id: 'uso', label: 'Uso e personalidade' }, { id: 'microfone', label: 'Microfone' }, { id: 'notificacoes', label: 'Notificações' }, { id: 'lembretes', label: 'Lembretes' }, { id: 'athena', label: 'Athena' }, { id: 'odin', label: 'Odin' }, { id: 'nuvem', label: 'Nuvem' },
   { id: 'memoria', label: 'Memória' }, { id: 'orgaos', label: 'Órgãos' }, { id: 'bases', label: 'Bases de dados' }, { id: 'imagens', label: 'Imagens e pesquisa' }, { id: 'backups', label: 'Backups' }, { id: 'avancado', label: 'Opções avançadas' }, { id: 'sessao', label: 'Encerrar ou reiniciar' },
 ];
 type Page = 'models' | 'capabilities' | 'settings';
@@ -270,7 +271,7 @@ export default function App() {
         <Iris active={space === 'iris'} projectTarget={projectTarget?.target === 'iris' ? projectTarget : undefined} external={opened.iris} onOpenInAyla={path => openFiles.current({ target: 'ayla', paths: [path] })} />
       </div>}
       {odinVisited && !view.quick && <div className="page" hidden={space !== 'odin'}>
-        <Odin active={space === 'odin'} reverso={odinReverso} />
+        <Odin active={space === 'odin'} reverso={odinReverso} onOpenSettings={() => go('settings', 'odin')} />
       </div>}
       {handVisited && !view.quick && <div className="page" hidden={space !== 'hand'}>
         <Hand active={space === 'hand'} />
@@ -360,6 +361,8 @@ export default function App() {
             <Reminders />
 
             <AthenaSettings prefs={prefs} saving={saving} save={quickSave} />
+
+            <OdinSettings fontes={prefs.odin_sources ?? []} saving={saving} save={quickSave} />
 
             <CloudSettings snapshot={snapshot} saving={saving} save={quickSave} />
 

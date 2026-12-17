@@ -404,7 +404,22 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
                 _ => Vec::new(),
             }
         };
-        let ((mut novos, motores, sugestoes), da_nuvem) = tokio::join!(buscar_todas(&client, &rodada_consultas, &fora, chave.as_deref(), events, token), nuvem_busca);
+        let busca_configurada = async {
+            if rodada != 0 || prefs.odin_sources.is_empty()
+                || policy::suspect_content(pergunta) || crate::core::organs::finance_question(pergunta)
+                || anonimo.as_ref().is_some_and(|a| a.sensivel)
+            {
+                return Vec::new();
+            }
+            super::super::odin_catalogos::buscar_configuradas(
+                &prefs.odin_sources, &client, &consultas[0], token, prazo,
+            ).await
+        };
+        let ((mut novos, motores, sugestoes), da_nuvem, das_fontes) = tokio::join!(
+            buscar_todas(&client, &rodada_consultas, &fora, chave.as_deref(), events, token),
+            nuvem_busca,
+            busca_configurada,
+        );
         somar_motores(&mut motores_resumo, motores);
         if rodada == 0 {
             // Erro de digitação: busca de novo, já na primeira rodada, pelo pedido corrigido.
@@ -430,6 +445,7 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
         busca_ms += inicio.elapsed().as_millis() as u64;
         achados.extend(novos);
         achados.extend(da_nuvem);
+        achados.extend(das_fontes);
         if rodada > 0 {
             let paginas: Vec<&Pagina> = lidas.iter().map(|(_, p, _)| p).collect();
             achados.extend(o::links_promissores(&paginas, &pesos, &tentadas, nivel.paginas() / 4));
@@ -460,6 +476,11 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
     let pontos: Mapa<String, f64> = o::juntar(achados).into_iter().map(|f| (o::chave(&f.url), f.pontos)).collect();
     lidas.sort_by(|a, b| pontos.get(&o::chave(&b.0.url)).unwrap_or(&0.0).total_cmp(pontos.get(&o::chave(&a.0.url)).unwrap_or(&0.0)));
     let paginas: Vec<&Pagina> = lidas.iter().map(|(_, p, _)| p).collect();
+    let videos = crate::core::odin_video::ordenar(paginas.iter().filter_map(|p| {
+        p.video.as_ref().map(|video| (p.url.as_str(), video))
+    })).into_iter().map(|(url, video)| json!({
+        "url":url, "titulo":video.titulo, "duracao_s":video.duracao_s, "altura":video.altura,
+    })).collect::<Vec<_>>();
     let escritor_local = usa_nuvem.is_none();
     let orcamento = if escritor_local { local.as_ref().map_or(nivel.orcamento_nuvem(), |m| (state.runtime.context_for(m, &prefs) as usize).saturating_sub(3500).max(1500) * 3).min(nivel.orcamento_nuvem()) } else { nivel.orcamento_nuvem() };
     let trechos = o::escolher_trechos(&paginas, &pesos, orcamento, nivel.trechos_por_fonte());
@@ -528,7 +549,9 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
             }
         }
         escrita_ms = inicio.elapsed().as_millis() as u64;
-    } else if por_fonte.is_empty() && !interrompida {
+    } else if !videos.is_empty() && !interrompida {
+        origem = "Vídeos encontrados pelos metadados das páginas.".into();
+    } else if !interrompida {
         origem = "Nenhuma página com texto sobre o pedido; veja as fontes bloqueadas para abrir no navegador.".into();
     }
     let interrompida = interrompida || token.is_cancelled();
@@ -546,8 +569,8 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
     });
     let _ = events.send(json!({"type":"medidas","medidas":medidas}));
     let item = json!({"id":id,"tipo":"pesquisa","titulo":titulo_de(pergunta),"criada":store::now(),"pergunta":pergunta,"nivel":nivel.nome(),
-        "estado":if interrompida { "interrompida" } else if relatorio.trim().is_empty() && extrato.is_empty() { "sem_relatorio" } else { "pronta" },
-        "relatorio":relatorio,"extrato":extrato,"origem":origem,"avisos":avisos,"consultas":todas_consultas,"fontes":fontes,"medidas":medidas});
+        "estado":if interrompida { "interrompida" } else if relatorio.trim().is_empty() && extrato.is_empty() && videos.is_empty() { "sem_relatorio" } else { "pronta" },
+        "relatorio":relatorio,"extrato":extrato,"videos":videos,"origem":origem,"avisos":avisos,"consultas":todas_consultas,"fontes":fontes,"medidas":medidas});
     guardar(state, &item)?;
     fase("fim", "Pronto");
     Ok(item)

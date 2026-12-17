@@ -13,7 +13,7 @@ export type Motor = { motor: string; ok: number; falhas: number; itens: number; 
 export type Medidas = Record<string, number | Motor[] | undefined> & { motores?: Motor[] };
 export type Pesquisa = {
   id: string; tipo: 'pesquisa'; titulo: string; criada: number; pergunta: string; nivel: Nivel; estado: 'pronta' | 'interrompida' | 'sem_relatorio';
-  relatorio: string; extrato?: string; origem: string; avisos?: string[]; consultas: string[]; fontes: Fonte[]; medidas: Medidas;
+  relatorio: string; extrato?: string; videos?: { url: string; titulo: string; duracao_s: number | null; altura: number | null }[]; origem: string; avisos?: string[]; consultas: string[]; fontes: Fonte[]; medidas: Medidas;
 };
 export type ItemReverso = { titulo: string; url: string; miniatura?: string | null; semelhanca?: number | null; detalhe: string; imagem?: string; largura?: number; altura?: number };
 /** Resumo da busca reversa: provável original, o que é e quem é (nomes citados nas páginas achadas). */
@@ -26,7 +26,16 @@ export type ResumoReverso = {
 };
 export type Resultado = { site: string; nome: string; estado: 'ok' | 'vazio' | 'abrir' | 'bloqueado' | 'erro'; mensagem: string; abrir?: string | null; itens: ItemReverso[]; ms: number; etiquetas?: string[]; verificar?: boolean };
 export type Reversa = { id: string; tipo: 'reversa'; titulo: string; criada: number; estado: string; nome: string; miniatura: string; resultados: Resultado[]; resumo?: ResumoReverso; medidas: Record<string, number> };
-export type Resumo = { id: string; tipo: 'pesquisa' | 'reversa' | 'musica'; titulo: string; criada: number; estado: string; pergunta?: string | null };
+export type Resumo = { id: string; tipo: 'pesquisa' | 'reversa' | 'musica' | 'catalogos'; titulo: string; criada: number; estado: string; pergunta?: string | null };
+export type ResultadoCatalogo = {
+  dominio: string; direta: string | null; busca_dominio: string | null;
+  abrir_direta: string | null; abrir_dominio: string; ms: number;
+  itens: { url: string; titulo: string; motores: string[] }[];
+};
+export type Catalogos = {
+  tipo: 'catalogos'; id: string; titulo: string; pergunta: string;
+  estado: 'pronta' | 'interrompida'; resultados: ResultadoCatalogo[]; ms: number;
+};
 /** Busca de música. */
 export type Lembrado = { linhas: string[]; frase: string; pontos: number };
 export type Video = { id: string; titulo: string; canal: string; duracao: string; visualizacoes: number };
