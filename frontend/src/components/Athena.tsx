@@ -947,7 +947,7 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
     reloadFor(root); setRevision(r => r + 1);
   }
   /** Envia o diálogo de senha; devolve a chave de recuperação global quando ela acaba de ser criada. */
-  async function submitLock(mode: LockMode, secret: string, next: string): Promise<LockResult> {
+  async function submitLock(mode: LockMode, secret: string, next: string, rotate = false): Promise<LockResult> {
     if (!lockDialog) return;
     const { root, path, file } = lockDialog;
     let recovery: string | undefined;
@@ -965,7 +965,8 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
       showOpened(root, path);
       if (file) open(root === 'biblioteca' ? bookRoot('ayla') : root, path);
     } else if (mode === 'password') {
-      await native('athena_change_password', { root, path, current: secret, password: next });
+      if (rotate) await flushAll();
+      await native('athena_change_password', { root, path, current: secret, password: next, rotate });
     } else {
       await flushAll();
       await native('athena_unprotect', { root, path, password: secret });
