@@ -3,7 +3,16 @@ use crate::core::{bases, store::ProjectSource, trechos};
 use std::collections::HashSet;
 
 fn source(kind: &str, root: &str, path: &str, name: &str) -> ProjectSource {
-    ProjectSource { id: String::new(), kind: kind.into(), root: root.into(), path: path.into(), name: name.into() }
+    ProjectSource { id: String::new(), kind: kind.into(), root: root.into(), path: path.into(), name: name.into(), origin: String::new() }
+}
+
+/// De onde vem uma raiz, para distinguir pastas de mesmo nome (computador × cofre, dois cofres).
+fn origin(id: &str, path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let shown = match path.strip_prefix(&home) { Some(rest) if !home.is_empty() => format!("~{rest}"), _ => path.to_owned() };
+    let place = if id == "ayla" { "Notas da Ayla" } else if id.starts_with("vault:") { "Cofre da Athena" }
+        else if id.starts_with("project:") { "Pasta do projeto" } else { "No computador" };
+    if shown.is_empty() { place.into() } else { format!("{place} · {shown}") }
 }
 
 fn saved(state: &Core, project: &str) -> Result<Vec<ProjectSource>, String> {
@@ -27,7 +36,9 @@ async fn options(state: &Core, project: &str, group: &str) -> Result<Vec<Project
             return tauri::async_runtime::spawn_blocking(move || {
                 let mut out = Vec::new();
                 for root in roots.into_iter().filter(|r| r.available && (r.kind != "project" || r.id == own)) {
-                    out.push(source("vault", &root.id, "", &root.name));
+                    let mut vault = source("vault", &root.id, "", &root.name);
+                    vault.origin = origin(&root.id, &root.path.to_string_lossy());
+                    out.push(vault);
                     for note in athena::list(&root.path).into_iter().chain(athena::texts(&root.path)) {
                         if athena_lock::protected_file_of(&root.path,&note.path).is_some() { continue; }
                         out.push(source("note", &root.id, &note.path, &format!("{} / {}", root.name, note.path)));
@@ -42,7 +53,9 @@ async fn options(state: &Core, project: &str, group: &str) -> Result<Vec<Project
                 let id = root["id"].as_str().unwrap_or_default();
                 if !visible(id) || root["available"] != true { continue; }
                 let name = root["name"].as_str().unwrap_or_default();
-                result.push(source("folder", id, "", name));
+                let mut top = source("folder", id, "", name);
+                top.origin = origin(id, root["path"].as_str().unwrap_or_default());
+                result.push(top);
                 for path in root["folders"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     result.push(source("folder", id, path, &format!("{name} / {path}")));
                 }
@@ -354,6 +367,15 @@ pub(super) async fn context(state: &Core, prefs: &Preferences, sources: &[Projec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origem_distingue_computador_cofre_e_projeto() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        assert_eq!(origin("iris:ab", &format!("{home}/Pictures")), "No computador · ~/Pictures");
+        assert_eq!(origin("vault:x", "/mnt/notas/rpg"), "Cofre da Athena · /mnt/notas/rpg");
+        assert!(origin("project:1", "").starts_with("Pasta do projeto"));
+        assert!(origin("ayla", "").starts_with("Notas da Ayla"));
+    }
 
     #[tokio::test]
     async fn linked_note_reads_current_original_only_for_its_project() {

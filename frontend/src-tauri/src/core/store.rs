@@ -33,6 +33,9 @@ pub struct ProjectSource {
     pub root: String,
     pub path: String,
     pub name: String,
+    /// De onde vem a raiz (computador, cofre, projeto), só para a lista de escolha; não é salvo.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
 }
 
 pub struct Store {
@@ -583,7 +586,7 @@ impl Store {
     const PROJECT_SELECT: &'static str = "SELECT p.id,p.name,p.description,p.created_at,p.updated_at,(SELECT count(*) FROM conversations WHERE project_id=p.id),(SELECT count(*) FROM facts WHERE project_id=p.id),p.folder,p.icon,p.color FROM projects p";
     pub fn project_sources(&self, project: &str) -> rusqlite::Result<Vec<ProjectSource>> {
         self.conn.prepare("SELECT id,kind,root,path,name FROM project_sources WHERE project=? ORDER BY rowid")?
-            .query_map([project], |r| Ok(ProjectSource { id:r.get(0)?, kind:r.get(1)?, root:r.get(2)?, path:r.get(3)?, name:r.get(4)? }))?.collect()
+            .query_map([project], |r| Ok(ProjectSource { id:r.get(0)?, kind:r.get(1)?, root:r.get(2)?, path:r.get(3)?, name:r.get(4)?, origin:String::new() }))?.collect()
     }
     pub fn link_source(&self, project: &str, s: &ProjectSource) -> rusqlite::Result<()> {
         self.conn.execute("INSERT INTO project_sources(id,project,kind,root,path,name) VALUES(?,?,?,?,?,?) ON CONFLICT(project,kind,root,path) DO NOTHING",

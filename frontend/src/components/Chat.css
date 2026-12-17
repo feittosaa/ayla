@@ -292,3 +292,8 @@
 
 /* Opção ligada na barra da caixa de mensagem (design, usar o computador, imagem, ajustes): cor de destaque. */
 .app-shell .composer .icon-button[aria-pressed=true], .app-shell .composer .icon-button[aria-expanded=true] { color: var(--ayla-accent); background: var(--ayla-selected); }
+/* Fontes em árvore: pastas recolhidas, clique abre. */
+.project-source-options .source-folder { gap: var(--space-8); }
+.app-shell .project-source-options .source-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-8); padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; min-height: 0; }
+.project-source-options .source-toggle .row-text { min-width: 0; }
+.project-source-options .source-toggle:hover .row-text > span { text-decoration: underline; text-underline-offset: 3px; }
