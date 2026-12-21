@@ -167,3 +167,10 @@ test('apelido de mais de uma nota não é corrigido sozinho', async () => {
   const notes = [{ path: 'a.md', title: 'Adam Smith' }, { path: 'b.md', title: 'Dahren e Adam' }];
   assert.equal(aliasFix(notes, { 'a.md': ['Adam'], 'b.md': ['Adam'] }, 'Adam'), null);
 });
+
+test('respostas do chat: só os [[links]] viram links da Athena, sem etiquetas', () => {
+  const text = '[[Kael Kûarasy|Kael]] volta. #1 da lista e [[Estreito de Fogo]].';
+  const out = wikiToMarkdown(text, undefined, false);
+  assert.equal(out, `[Kael](${WIKI}${encodeURIComponent('Kael Kûarasy')}) volta. #1 da lista e [Estreito de Fogo](${WIKI}${encodeURIComponent('Estreito de Fogo')}).`);
+  assert.ok(wikiToMarkdown('uma #tag').includes(TAG), 'nas notas, #tag continua etiqueta');
+});

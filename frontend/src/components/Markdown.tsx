@@ -55,6 +55,9 @@ type Props = {
   embed?: (name: string) => string | undefined;
   /** Link [[nota]] que ainda não leva a nenhuma nota (cor oposta ao destaque). */
   missing?: (target: string) => boolean;
+  /** Fora das notas (respostas do chat): só os [[links]] viram links da Athena; #palavra e as
+   * quebras de linha seguem o Markdown comum. */
+  linksOnly?: boolean;
 };
 
 /** Links da web abrem no navegador do sistema (só http/https). Imagens remotas nunca são carregadas
@@ -66,8 +69,8 @@ function decoded(text: string) {
 }
 
 /** Memoizado: na conversa, cada pedaço da resposta não reanalisa as outras mensagens. */
-export default memo(function Markdown({ text, onNoteLink, onTag, media, onAttachment, onWebError, privateLinks, embed, missing }: Props) {
-  const source = onNoteLink ? wikiToMarkdown(text, embed) : text;
+export default memo(function Markdown({ text, onNoteLink, onTag, media, onAttachment, onWebError, privateLinks, embed, missing, linksOnly }: Props) {
+  const source = onNoteLink ? wikiToMarkdown(text, embed, !linksOnly) : text;
   const relative = (src: string) => !/^[a-z][a-z0-9+.-]*:/i.test(src) && !src.startsWith('//') && !src.startsWith('#');
   const components: Components = {
     a: ({ href, children }) => {
@@ -103,5 +106,5 @@ export default memo(function Markdown({ text, onNoteLink, onTag, media, onAttach
       return alt ? <span className="md-image-alt">[imagem: {alt}]</span> : null;
     },
   };
-  return <div className="markdown"><ReactMarkdown remarkPlugins={onNoteLink ? [remarkGfm, noteLineBreaks] : [remarkGfm]} components={components} skipHtml urlTransform={url => url.startsWith(WIKI) || url.startsWith(TAG) ? url : defaultUrlTransform(url)}>{source}</ReactMarkdown></div>;
+  return <div className="markdown"><ReactMarkdown remarkPlugins={onNoteLink && !linksOnly ? [remarkGfm, noteLineBreaks] : [remarkGfm]} components={components} skipHtml urlTransform={url => url.startsWith(WIKI) || url.startsWith(TAG) ? url : defaultUrlTransform(url)}>{source}</ReactMarkdown></div>;
 });
