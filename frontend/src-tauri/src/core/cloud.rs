@@ -511,7 +511,13 @@ pub fn parse_compatible(event: &Value) -> Step {
     if let Some(message) = event["error"]["message"].as_str() {
         return Step::Fail(message.chars().take(200).collect());
     }
-    if event["choices"][0]["finish_reason"].as_str() == Some("length") {
+    let choice = &event["choices"][0];
+    if choice["finish_reason"] == "content_filter"
+        || choice["delta"]["refusal"].as_str().is_some_and(|text| !text.is_empty())
+    {
+        return Step::Fail("A plataforma recusou a resposta".into());
+    }
+    if choice["finish_reason"] == "length" {
         return Step::Fail("A resposta atingiu o limite de tamanho da plataforma".into());
     }
     match event["choices"][0]["delta"]["content"].as_str() {
@@ -524,6 +530,7 @@ pub fn parse_anthropic(event: &Value) -> Step {
     match event["type"].as_str() {
         Some("content_block_delta") if event["delta"]["type"] == "text_delta" => Step::Text(event["delta"]["text"].as_str().unwrap_or("").into()),
         Some("message_delta") if event["delta"]["stop_reason"] == "max_tokens" => Step::Fail("A resposta atingiu o limite de tamanho da plataforma".into()),
+        Some("message_delta") if event["delta"]["stop_reason"] == "refusal" => Step::Fail("A plataforma recusou a resposta".into()),
         Some("message_stop") => Step::Done,
         Some("error") => Step::Fail(event["error"]["message"].as_str().unwrap_or("Erro da plataforma").chars().take(200).collect()),
         _ => Step::Skip,
@@ -533,6 +540,10 @@ pub fn parse_anthropic(event: &Value) -> Step {
 pub fn parse_responses(event: &Value) -> Step {
     match event["type"].as_str() {
         Some("response.output_text.delta") => Step::Text(event["delta"].as_str().unwrap_or("").into()),
+        Some("response.refusal.delta" | "response.refusal.done") => Step::Fail("A plataforma recusou a resposta".into()),
+        Some("response.completed") if event["response"]["output"].as_array().into_iter().flatten()
+            .filter_map(|item| item["content"].as_array()).flatten().any(|part| part["type"] == "refusal") =>
+            Step::Fail("A plataforma recusou a resposta".into()),
         Some("response.completed") => Step::Done,
         Some("response.failed") => Step::Fail(format!("{}{}", chatgpt_error(event["response"]["error"]["code"].as_str().unwrap_or("")), resets(&event["response"]["error"]))),
         Some("response.incomplete") => Step::Fail("A resposta do ChatGPT ficou incompleta".into()),
@@ -942,6 +953,14 @@ mod tests {
         let limite = http_error(429, r#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","resets_in_seconds":7000}}"#);
         assert!(limite.contains("mesma do Codex") && limite.contains("Volta em cerca de 2 h"), "{limite}");
         assert!(http_error(429, r#"{"error":{"type":"usage_limit_reached","resets_in_seconds":600}}"#).contains("10 min"));
+    }
+    #[test]
+    fn streams_detect_structured_refusals() {
+        assert!(matches!(parse_compatible(&json!({"choices":[{"delta":{"refusal":"recusado"}}]})), Step::Fail(_)));
+        assert!(matches!(parse_compatible(&json!({"choices":[{"finish_reason":"content_filter"}]})), Step::Fail(_)));
+        assert!(matches!(parse_anthropic(&json!({"type":"message_delta","delta":{"stop_reason":"refusal"}})), Step::Fail(_)));
+        assert!(matches!(parse_responses(&json!({"type":"response.refusal.delta"})), Step::Fail(_)));
+        assert!(matches!(parse_responses(&json!({"type":"response.completed","response":{"output":[{"content":[{"type":"refusal"}]}]}})), Step::Fail(_)));
     }
     #[test]
     fn model_lists_per_platform() {

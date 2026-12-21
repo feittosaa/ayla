@@ -296,12 +296,59 @@ Cite cada afirmação com o número da fonte entre colchetes, como [3] ou [2][5]
 Se algo importante do pedido não aparecer nas fontes, diga isso numa seção final \"Lacunas\". Não escreva a lista de fontes no fim: a Ayla mostra a lista. \
 Marcadores entre colchetes como [PESSOA_1] são dados trocados: use-os como estão.";
 
-fn contexto_das_fontes(cited: &[(usize, &Pagina, Vec<String>)]) -> String {
+fn contexto_das_fontes(cited: &[(usize, &Pagina, Vec<String>)], limite: usize) -> String {
     let mut s = String::new();
     for (n, p, trechos) in cited {
-        s.push_str(&format!("[{n}] {} — {}\n{}\n\n", if p.titulo.is_empty() { &p.url } else { &p.titulo }, p.url, trechos.join("\n…\n")));
+        let titulo = if p.titulo.is_empty() { &p.url } else { &p.titulo };
+        let cabecalho = format!("[{n}] {titulo} — {}\n", p.url);
+        let mut separador = cabecalho.as_str();
+        for trecho in trechos {
+            if s.len() + separador.len() + trecho.len() + 2 > limite { break; }
+            s.push_str(separador);
+            s.push_str(trecho);
+            separador = "\n…\n";
+        }
+        if separador != cabecalho { s.push_str("\n\n"); }
     }
     s
+}
+
+fn conferir_relatorio(texto: &str, fontes: &[(usize, &Pagina, Vec<String>)]) -> Result<(), String> {
+    let inicio = bases_fold(texto.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '*' | '>' | '_')));
+    let recusas = ["nao posso ajudar", "nao posso fornecer", "nao posso indicar", "nao posso compartilhar",
+        "nao posso atender", "nao posso redigir", "nao posso disponibilizar", "nao consigo ajudar",
+        "nao consigo fornecer", "i cannot assist", "i can t assist", "i cannot provide", "i can t provide"];
+    let inicio = inicio.trim().trim_start_matches("sinto muito ").trim_start_matches("desculpe ").trim_start_matches("sorry ");
+    if recusas.iter().any(|recusa| inicio.starts_with(recusa)) {
+        return Err("o modelo recusou a redação".into());
+    }
+    if !fontes.iter().any(|(n, _, _)| texto.contains(&format!("[{n}]"))) {
+        return Err("o modelo respondeu sem citar as fontes da pesquisa".into());
+    }
+    Ok(())
+}
+
+fn dominio_prioritario(dominio: &str, cadastrados: &HashSet<String>) -> bool {
+    cadastrados.contains(dominio) || dominio.match_indices('.')
+        .any(|(i, _)| cadastrados.contains(&dominio[i + 1..]))
+}
+
+fn escolher_fontes(fontes: &[Fonte], tentadas: &HashSet<String>, fatia: usize,
+    limite: usize, por_dominio: &mut Mapa<String, usize>, cadastrados: &HashSet<String>) -> Vec<Fonte>
+{
+    if cadastrados.is_empty() {
+        return o::escolher(fontes, tentadas, fatia, limite, por_dominio);
+    }
+    let (prioritarias, gerais): (Vec<_>, Vec<_>) = fontes.iter().cloned()
+        .partition(|f| dominio_prioritario(&f.dominio, cadastrados));
+    let mut escolhidas = o::escolher(&prioritarias, tentadas, fatia.div_ceil(2), limite, por_dominio);
+    escolhidas.extend(o::escolher(&gerais, tentadas, fatia - escolhidas.len(), limite, por_dominio));
+    if escolhidas.len() < fatia {
+        let mut usadas = tentadas.clone();
+        usadas.extend(escolhidas.iter().map(|f| o::chave(&f.url)));
+        escolhidas.extend(o::escolher(&prioritarias, &usadas, fatia - escolhidas.len(), limite, por_dominio));
+    }
+    escolhidas
 }
 
 /// Pesquisa profunda: plano → rodadas de busca e leitura → relatório com fontes. Devolve o item
@@ -373,6 +420,11 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
     let mut problemas: Vec<Value> = Vec::new();
     let mut todas_consultas = consultas.clone();
     let mut motores_resumo: Vec<Value> = Vec::new();
+    let fontes_publicas = !policy::suspect_content(pergunta) && !crate::core::organs::finance_question(pergunta)
+        && !anonimo.as_ref().is_some_and(|a| a.sensivel);
+    let cadastrados: HashSet<_> = prefs.odin_sources.iter().filter(|_| fontes_publicas)
+        .map(|dominio| dominio.trim().to_ascii_lowercase().trim_start_matches("www.").to_owned()).collect();
+    let mut consultas_fontes = Vec::new();
     let (mut busca_ms, mut leitura_ms) = (0u64, 0u64);
     let mut pesos = o::pesos(pergunta, &consultas);
     for rodada in 0..nivel.rodadas() {
@@ -405,10 +457,7 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
             }
         };
         let busca_configurada = async {
-            if rodada != 0 || prefs.odin_sources.is_empty()
-                || policy::suspect_content(pergunta) || crate::core::organs::finance_question(pergunta)
-                || anonimo.as_ref().is_some_and(|a| a.sensivel)
-            {
+            if rodada != 0 || cadastrados.is_empty() {
                 return Vec::new();
             }
             super::super::odin_catalogos::buscar_configuradas(
@@ -439,13 +488,20 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
             if chave.is_some() { web.extend(Motor::COM_CHAVE.iter().map(|m| m.nome())); }
             let responderam = motores_resumo.iter().filter(|m| web.contains(&m["motor"].as_str().unwrap_or_default()) && m["ok"].as_u64().unwrap_or(0) > 0).count();
             if responderam * 2 < web.len() {
-                avisar(&mut avisos, format!("Só {responderam} de {} buscadores da web responderam (os outros recusaram buscas automáticas): os resultados podem ficar incompletos. Se faltar algo, pesquise no navegador.", web.len()));
+                avisar(&mut avisos, format!("Só {responderam} de {} buscadores da web responderam à busca geral. Os resultados podem ficar incompletos.", web.len()));
             }
         }
         busca_ms += inicio.elapsed().as_millis() as u64;
         achados.extend(novos);
         achados.extend(da_nuvem);
-        achados.extend(das_fontes);
+        for consulta in &das_fontes {
+            for (posicao, fonte) in consulta.itens.iter().enumerate() {
+                achados.extend(fonte.motores.iter().map(|motor| Achado {
+                    url: fonte.url.clone(), titulo: fonte.titulo.clone(), trecho: fonte.trecho.clone(), motor: motor.clone(), posicao,
+                }));
+            }
+        }
+        consultas_fontes.extend(das_fontes);
         if rodada > 0 {
             let paginas: Vec<&Pagina> = lidas.iter().map(|(_, p, _)| p).collect();
             achados.extend(o::links_promissores(&paginas, &pesos, &tentadas, nivel.paginas() / 4));
@@ -454,7 +510,7 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
         o::relevancia(&mut fontes, &pesos);
         let restante = nivel.paginas().saturating_sub(tentadas.len());
         let fatia = match (nivel.rodadas(), rodada) { (1, _) => restante, (2, 0) => restante * 6 / 10, (3, 0) => restante / 2, (3, 1) => restante * 6 / 10, _ => restante };
-        let escolhidas = o::escolher(&fontes, &tentadas, fatia, nivel.por_dominio() * (rodada + 1), &mut por_dominio);
+        let escolhidas = escolher_fontes(&fontes, &tentadas, fatia, nivel.por_dominio() * (rodada + 1), &mut por_dominio, &cadastrados);
         if escolhidas.is_empty() { if rodada == 0 { problemas.push(json!({"aviso":"Nenhum buscador respondeu"})); } continue; }
         for f in &escolhidas { tentadas.insert(o::chave(&f.url)); }
         let _ = events.send(json!({"type":"fontes","lista":escolhidas.iter().map(|f| json!({"url":f.url,"titulo":f.titulo,"dominio":f.dominio,"motores":f.motores,"estado":"fila"})).collect::<Vec<_>>()}));
@@ -474,15 +530,18 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
 
     // 3. Trechos e relatório.
     let pontos: Mapa<String, f64> = o::juntar(achados).into_iter().map(|f| (o::chave(&f.url), f.pontos)).collect();
-    lidas.sort_by(|a, b| pontos.get(&o::chave(&b.0.url)).unwrap_or(&0.0).total_cmp(pontos.get(&o::chave(&a.0.url)).unwrap_or(&0.0)));
+    lidas.sort_by(|a, b| dominio_prioritario(&b.0.dominio, &cadastrados).cmp(&dominio_prioritario(&a.0.dominio, &cadastrados))
+        .then_with(|| pontos.get(&o::chave(&b.0.url)).unwrap_or(&0.0).total_cmp(pontos.get(&o::chave(&a.0.url)).unwrap_or(&0.0))));
     let paginas: Vec<&Pagina> = lidas.iter().map(|(_, p, _)| p).collect();
     let videos = crate::core::odin_video::ordenar(paginas.iter().filter_map(|p| {
         p.video.as_ref().map(|video| (p.url.as_str(), video))
     })).into_iter().map(|(url, video)| json!({
         "url":url, "titulo":video.titulo, "duracao_s":video.duracao_s, "altura":video.altura,
     })).collect::<Vec<_>>();
-    let escritor_local = usa_nuvem.is_none();
-    let orcamento = if escritor_local { local.as_ref().map_or(nivel.orcamento_nuvem(), |m| (state.runtime.context_for(m, &prefs) as usize).saturating_sub(3500).max(1500) * 3).min(nivel.orcamento_nuvem()) } else { nivel.orcamento_nuvem() };
+    let orcamento_local = local.as_ref().map_or(nivel.orcamento_nuvem(), |m| {
+        (state.runtime.context_for(m, &prefs) as usize).saturating_sub(3500).max(1500) * 3
+    }).min(nivel.orcamento_nuvem());
+    let orcamento = if usa_nuvem.is_none() { orcamento_local } else { nivel.orcamento_nuvem() };
     let trechos = o::escolher_trechos(&paginas, &pesos, orcamento, nivel.trechos_por_fonte());
     let mut numero: Mapa<usize, usize> = Mapa::new();
     let mut por_fonte: Vec<(usize, &Pagina, Vec<String>)> = Vec::new();
@@ -511,10 +570,9 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
     if !interrompida && !por_fonte.is_empty() {
         if usa_nuvem.is_some() || local.is_some() { fase("escrita", "Escrevendo o relatório…"); }
         let inicio = Instant::now();
-        let contexto = contexto_das_fontes(&por_fonte);
-        let mut relay = |e: Value, relatorio: &mut String| {
+        let relay = |e: Value, relatorio: &mut String, primeira_palavra: &mut u64| {
             if let Some(t) = e["text"].as_str().filter(|_| e["type"] == "token") {
-                if primeira_palavra == 0 { primeira_palavra = relogio.ms(); }
+                if *primeira_palavra == 0 { *primeira_palavra = relogio.ms(); }
                 relatorio.push_str(t);
                 let _ = events.send(json!({"type":"token","text":t}));
             }
@@ -522,27 +580,49 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
         let mut feito = false;
         if let (Some(n), Some(a)) = (usa_nuvem, anonimo.as_ref()) {
             let mut restaurador = crate::core::anonimizar::Restaurador::new(a.anonimo.clone());
-            if let Ok(pedido) = cloud::chat_request(n.api, &n.base, &n.secret, &n.escritor, None, ESCREVER, &[], &format!("Pedido: {}\n\nFontes:\n\n{contexto}", a.mensagem)) {
-                let r = cloud::stream(pedido, n.api, token, |mut e| {
+            let contexto = contexto_das_fontes(&por_fonte, usize::MAX);
+            let r = match cloud::chat_request(n.api, &n.base, &n.secret, &n.escritor, None, ESCREVER, &[], &format!("Pedido: {}\n\nFontes:\n\n{contexto}", a.mensagem)) {
+                Ok(pedido) => cloud::stream(pedido, n.api, token, |mut e| {
                     if let Some(t) = e["text"].as_str() { let t = restaurador.empurrar(t); e["text"] = json!(t); }
-                    relay(e, &mut relatorio);
-                }).await;
-                let resto = restaurador.terminar();
-                if !resto.is_empty() { relay(json!({"type":"token","text":resto}), &mut relatorio); }
-                match r {
-                    Ok(_) => { feito = true; origem = format!("Relatório pela nuvem ({}){}", n.escritor, if a.anonimo.trocas.is_empty() { "" } else { " · pedido anonimizado" }); }
-                    Err(e) if token.is_cancelled() => { origem = format!("Interrompido ({e})"); feito = true; }
-                    Err(e) => { avisar(&mut avisos, format!("A nuvem não escreveu o relatório ({e}); escrevendo neste computador.")); relatorio.clear(); let _ = events.send(json!({"type":"limpar"})); }
+                    relay(e, &mut relatorio, &mut primeira_palavra);
+                }).await.and_then(|texto| conferir_relatorio(&texto, &por_fonte)),
+                Err(e) => Err(e),
+            };
+            match r {
+                Ok(_) => {
+                    let resto = restaurador.terminar();
+                    if !resto.is_empty() { relay(json!({"type":"token","text":resto}), &mut relatorio, &mut primeira_palavra); }
+                    feito = true;
+                    origem = format!("Relatório pela nuvem ({}){}", n.escritor, if a.anonimo.trocas.is_empty() { "" } else { " · pedido anonimizado" });
+                }
+                Err(e) if token.is_cancelled() => { origem = format!("Interrompido ({e})"); feito = true; }
+                Err(e) => {
+                    let proximo = if local.is_some() { "Tentando com o modelo local." } else { "Os trechos das fontes estão disponíveis." };
+                    avisar(&mut avisos, format!("A redação pela nuvem falhou ({e}). {proximo}"));
+                    relatorio.clear();
+                    primeira_palavra = 0;
+                    let _ = events.send(json!({"type":"limpar"}));
                 }
             }
         }
         if !feito {
             if let Some(m) = &local {
-                let _gate = state.take_gate(token, || {}).await?;
-                let mensagens = vec![json!({"role":"system","content":ESCREVER}), json!({"role":"user","content":format!("Pedido: {pergunta}\n\nFontes:\n\n{contexto}")})];
-                match state.runtime.local_chat(m, Capability::Text, &prefs, mensagens, token, |e| relay(e, &mut relatorio)).await {
-                    Ok(_) => origem = format!("Relatório neste computador ({})", m.name),
-                    Err(e) => origem = format!("O modelo local não terminou o relatório: {e}"),
+                fase("escrita", "Escrevendo o relatório neste computador…");
+                let contexto = contexto_das_fontes(&por_fonte, orcamento_local);
+                if let Ok(_gate) = state.take_gate(token, || {}).await {
+                    let mensagens = vec![json!({"role":"system","content":ESCREVER}), json!({"role":"user","content":format!("Pedido: {pergunta}\n\nFontes:\n\n{contexto}")})];
+                    match state.runtime.local_chat(m, Capability::Text, &prefs, mensagens, token, |e| relay(e, &mut relatorio, &mut primeira_palavra)).await {
+                        Ok(_) if !relatorio.trim().is_empty() => origem = format!("Relatório neste computador ({})", m.name),
+                        Ok(_) => origem = "Resumo sem IA: trechos copiados das fontes.".into(),
+                        Err(e) if token.is_cancelled() => origem = format!("Interrompido ({e})"),
+                        Err(e) => {
+                            avisar(&mut avisos, format!("O modelo local não terminou o relatório ({e}). Os trechos das fontes estão disponíveis."));
+                            relatorio.clear();
+                            origem = "Resumo sem IA: trechos copiados das fontes.".into();
+                        }
+                    }
+                } else {
+                    origem = "Relatório interrompido.".into();
                 }
             } else {
                 origem = "Resumo sem IA: trechos copiados das fontes.".into();
@@ -570,7 +650,8 @@ async fn pesquisar(state: &Core, pergunta: &str, nivel: Nivel, events: &Channel<
     let _ = events.send(json!({"type":"medidas","medidas":medidas}));
     let item = json!({"id":id,"tipo":"pesquisa","titulo":titulo_de(pergunta),"criada":store::now(),"pergunta":pergunta,"nivel":nivel.nome(),
         "estado":if interrompida { "interrompida" } else if relatorio.trim().is_empty() && extrato.is_empty() && videos.is_empty() { "sem_relatorio" } else { "pronta" },
-        "relatorio":relatorio,"extrato":extrato,"videos":videos,"origem":origem,"avisos":avisos,"consultas":todas_consultas,"fontes":fontes,"medidas":medidas});
+        "relatorio":relatorio,"extrato":extrato,"videos":videos,"origem":origem,"avisos":avisos,"consultas":todas_consultas,
+        "consultas_fontes":consultas_fontes,"fontes":fontes,"medidas":medidas});
     guardar(state, &item)?;
     fase("fim", "Pronto");
     Ok(item)
@@ -791,8 +872,32 @@ mod tests {
     #[test]
     fn contexto_numera_as_fontes() {
         let p = Pagina { url: "https://a.com".into(), titulo: "A".into(), ..Default::default() };
-        let c = contexto_das_fontes(&[(1, &p, vec!["um".into(), "dois".into()])]);
+        let c = contexto_das_fontes(&[(1, &p, vec!["um".into(), "dois".into()])], usize::MAX);
         assert_eq!(c, "[1] A — https://a.com\num\n…\ndois\n\n");
+        assert_eq!(contexto_das_fontes(&[(3, &p, vec!["um".into(), "dois".into()])], 30), "[3] A — https://a.com\num\n\n");
+    }
+
+    #[test]
+    fn recusa_em_texto_nao_vira_relatorio() {
+        let p = Pagina::default();
+        let fontes = [(1, &p, vec![])];
+        assert!(conferir_relatorio("Desculpe, não posso ajudar com esse pedido. [1]", &fontes).is_err());
+        assert!(conferir_relatorio("A página foi acessada. [9]", &fontes).is_err());
+        assert!(conferir_relatorio("A página foi acessada. [1]\n\n## Lacunas\nA fonte não fornece links.", &fontes).is_ok());
+    }
+
+    #[test]
+    fn cadastradas_tem_prioridade_com_espaco_para_a_busca_geral() {
+        let fonte = |dominio: &str, caminho: &str| Fonte {
+            dominio: dominio.into(), url: format!("https://{dominio}/{caminho}"), ..Default::default()
+        };
+        let fontes = [fonte("busca.net", "a"), fonte("falsoexemplo.org", "b"), fonte("sub.exemplo.org", "c"),
+            fonte("exemplo.org", "d"), fonte("exemplo.org", "e")];
+        let cadastrados = HashSet::from(["exemplo.org".to_string()]);
+        let escolhidas = escolher_fontes(&fontes, &HashSet::new(), 3, 4, &mut Mapa::new(), &cadastrados);
+        assert_eq!(escolhidas.iter().map(|f| f.dominio.as_str()).collect::<Vec<_>>(), ["sub.exemplo.org", "exemplo.org", "busca.net"]);
+        let escolhidas = escolher_fontes(&fontes[2..], &HashSet::new(), 3, 4, &mut Mapa::new(), &cadastrados);
+        assert_eq!(escolhidas.len(), 3);
     }
 
     #[test]

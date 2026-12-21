@@ -17,6 +17,7 @@
 .odin-history-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .odin-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ayla-accent); }
 .odin-dot[data-estado="interrompida"], .odin-dot[data-estado="sem_relatorio"] { background: var(--ayla-text-faint); }
+.odin-dot[data-estado="pronta"][data-vista="true"] { visibility: hidden; }
 .odin-delete { position: absolute; right: 2px; opacity: 0; }
 .odin-history-row:hover .odin-delete, .odin-delete:focus-visible { opacity: 1; }
 /* Confirmação de apagar: um cartão logo abaixo do item, com a pergunta e os dois botões alinhados. */
