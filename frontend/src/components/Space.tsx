@@ -8,7 +8,7 @@ import Chat from './Chat';
 import MemoryPanel from './MemoryPanel';
 import AppVersion from './AppVersion';
 import { native, errorText, fileLabels, formatBytes, type Conversation, type FileInfo, type Project, type Snapshot } from '../services/Desktop';
-import { ChevronLeftIcon, ChevronRightIcon, CloudIcon, DatabaseIcon, EyeOffIcon, WarningIcon, ImageIcon, ComputerIcon, FileIcon, PencilIcon, PinIcon, UnreadIcon, PlusIcon, SidebarIcon, TrashIcon } from './Icons';
+import { ChevronLeftIcon, ChevronRightIcon, CloudIcon, DatabaseIcon, EyeOffIcon, WarningIcon, ImageIcon, ComputerIcon, FileIcon, FolderIcon, PencilIcon, PinIcon, UnreadIcon, PlusIcon, SidebarIcon, TrashIcon } from './Icons';
 import BrandMark from './BrandMark';
 import BasesDialog from './BasesDialog';
 import { listBases, onBasesChanged, basesChanged, type Base } from '../services/Bases';
@@ -19,6 +19,8 @@ type View = 'chat' | 'overview' | 'memory' | 'files';
 export type Incoming = { id: number; paths: string[] };
 type Slot = { key: string; conversation: Conversation | null; busy: boolean; attach?: Incoming };
 let slotCounter = 0;
+/** Aviso entre os espaços abertos: uma conversa mudou de lugar. */
+const MOVED_EVENT = 'ayla-conversation-moved';
 type Props = {
   snapshot: Snapshot; refresh: () => Promise<void>;
   /** `null` é o espaço geral da Ayla; senão, um projeto. */
@@ -124,7 +126,13 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
   const mode = snapshot.preferences.usage_mode;
   const where = mode === 'local_only' ? 'Tudo roda neste computador' : mode === 'cloud_only' ? 'Respostas pela nuvem, com sua revisão' : 'Nuvem disponível';
 
-  useEffect(() => { native<Conversation[]>('conversations', { project: projectId }).then(setConversations).catch(e => setError(errorText(e))); }, [projectId]);
+  useEffect(() => {
+    const load = () => void native<Conversation[]>('conversations', { project: projectId }).then(setConversations).catch(e => setError(errorText(e)));
+    load();
+    // Conversa movida em outro espaço: as listas abertas (origem e destino) se refazem.
+    window.addEventListener(MOVED_EVENT, load);
+    return () => window.removeEventListener(MOVED_EVENT, load);
+  }, [projectId]);
   // Título resumido pela Ayla depois da primeira resposta.
   useEffect(() => {
     const stop = listen<{ id: string; title: string }>('conversation-updated', event => {
@@ -176,6 +184,56 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
     const title = draftTitle.trim(); setEditing(null);
     if (!title || title === item.title) return;
     try { await native('rename_conversation', { id: item.id, title }); patch({ ...item, title }); } catch (e) { setError(errorText(e)); }
+  }
+  // Destinos possíveis: o geral (de dentro de um projeto) e os outros projetos.
+  const destinations = Boolean(project) || snapshot.projects.length > 0;
+  const openMove = (item: Conversation) => { setEditing(null); setConfirming(null); setMoving({ id: item.id, to: project ? '' : snapshot.projects[0]?.id ?? '' }); };
+  /** Destino escolhido no "Mover para…" (a conversa da linha e o projeto; vazio é o geral). */
+  const [moving, setMoving] = useState<{ id: string; to: string } | null>(null);
+  const [moved, setMoved] = useState('');
+  async function move(item: Conversation, to: string | null) {
+    setMoving(null); setError('');
+    if (to === projectId) return;
+    try {
+      await native('move_conversation', { id: item.id, project: to });
+      if (pinnedIds.has(item.id)) pinConversation(item.id, false);
+      setConversations(prev => prev.filter(c => c.id !== item.id));
+      replaceConversation(item.id, () => null);
+      const name = to ? snapshot.projects.find(p => p.id === to)?.name ?? 'o projeto' : 'Ayla (geral)';
+      setMoved(`“${item.title}” foi para ${name}.`);
+      window.dispatchEvent(new Event(MOVED_EVENT));
+      await refresh();
+    } catch (e) { setError(errorText(e)); }
+  }
+  useEffect(() => { if (!moved) return; const id = setTimeout(() => setMoved(''), 5000); return () => clearTimeout(id); }, [moved]);
+  // Arrastar a conversa até um projeto (ou até a Ayla, para o geral). Arrasto próprio, pelo
+  // ponteiro: os alvos marcam `data-drop-project` (vazio = geral) em qualquer parte da janela.
+  const [dragging, setDragging] = useState<{ item: Conversation; x: number; y: number; target: string | null } | null>(null);
+  const swallowClick = useRef(false);
+  function startDrag(item: Conversation, e: React.PointerEvent) {
+    if (e.button !== 0 || busyIds.has(item.id)) return;
+    const start = { x: e.clientX, y: e.clientY };
+    let live = false; let over: HTMLElement | null = null;
+    const targetAt = (x: number, y: number) => {
+      const el = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest<HTMLElement>('[data-drop-project]') ?? null;
+      return el && (el.dataset.dropProject || null) !== projectId ? el : null;
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (!live && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 6) return;
+      live = true;
+      const el = targetAt(ev.clientX, ev.clientY);
+      if (el !== over) { over?.classList.remove('drop-target'); el?.classList.add('drop-target'); over = el; }
+      setDragging({ item, x: ev.clientX, y: ev.clientY, target: el ? el.dataset.dropProject ?? '' : null });
+    };
+    const finish = (ev: PointerEvent | KeyboardEvent) => {
+      window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', finish); window.removeEventListener('keydown', cancel);
+      over?.classList.remove('drop-target'); setDragging(null);
+      if (!live) return;
+      swallowClick.current = true; setTimeout(() => { swallowClick.current = false; }, 0);
+      if (ev instanceof PointerEvent && over) void move(item, over.dataset.dropProject || null);
+    };
+    const cancel = (ev: KeyboardEvent) => { if (ev.key === 'Escape') { over = null; finish(ev); } };
+    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', finish); window.addEventListener('keydown', cancel);
   }
   async function remove(item: Conversation) {
     setConfirming(null);
@@ -264,8 +322,9 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
     {menu.element}
     {addingBase && <BasesDialog hidden={hidden} onClose={() => setAddingBase(false)} onRestored={() => { basesChanged(); void refresh(); }} />}
     {(compact || narrow) && sidebar && <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setSidebar(false)} />}
+    {dragging && <div className="drag-ghost" style={{ left: dragging.x + 14, top: dragging.y + 10 }}>{dragging.item.title}{dragging.target !== null && <small> → {dragging.target ? snapshot.projects.find(p => p.id === dragging.target)?.name : 'Ayla (geral)'}</small>}</div>}
     {sidebar && <aside className="sidebar" aria-label={project ? `Projeto ${project.name}` : 'Conversas'}>
-      {project && onBack && <button className="ghost-button back-to-ayla" onClick={onBack}><ChevronLeftIcon size={16} />Ayla</button>}
+      {project && onBack && <button className="ghost-button back-to-ayla" data-drop-project="" onClick={onBack}><ChevronLeftIcon size={16} />Ayla</button>}
       <div className="brand">
         {project ? <ProjectAvatar project={project} size={28} /> : <BrandMark name="ayla" size={24} />}
         <span className="brand-name" title={project?.name}>{project ? project.name : 'Ayla'}</span>
@@ -301,12 +360,22 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
           </div>}
           <div className="sidebar-label-row"><p className="sidebar-label">Projetos</p><button className="icon-button small" aria-label="Novo projeto" title="Novo projeto" onClick={onNewProject}><PlusIcon size={16} /></button></div>
           {!projects.length && <button className="conversation-item muted" onClick={onNewProject}>Criar um projeto…</button>}
-          {projects.map(item => <button key={item.id} className="conversation-item project-item" onClick={() => onOpenProject?.(item.id)}><ProjectAvatar project={item} size={22} /><span>{item.name}</span></button>)}
+          {projects.map(item => <button key={item.id} className="conversation-item project-item" data-drop-project={item.id} onClick={() => onOpenProject?.(item.id)}><ProjectAvatar project={item} size={22} /><span>{item.name}</span></button>)}
         </>}
         {conversations.length > 0 && <p className="sidebar-label">Conversas</p>}
         {orderedConversations.map(item => editing === item.id
           ? <form key={item.id} className="conversation-edit" onSubmit={e => { e.preventDefault(); void rename(item); }}>
               <input autoFocus aria-label="Título da conversa" value={draftTitle} maxLength={120} onChange={e => setDraftTitle(e.target.value)} onBlur={() => void rename(item)} onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); setEditing(null); } }} />
+            </form>
+          : moving?.id === item.id
+          ? <form key={item.id} className="conversation-confirm conversation-move" aria-label={`Mover “${item.title}”`} onSubmit={e => { e.preventDefault(); void move(item, moving.to || null); }}>
+              <span>Mover “{item.title}” para</span>
+              <select autoFocus aria-label="Destino" value={moving.to} onChange={e => setMoving({ id: item.id, to: e.target.value })}>
+                {project && <option value="">Ayla (geral)</option>}
+                {snapshot.projects.filter(p => p.id !== projectId).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <small>Memórias de trabalho, projeto e objetivo criadas nela vão junto; as pessoais ficam no geral.</small>
+              <div className="row-actions"><button className="primary-action">Mover</button><button type="button" className="ghost-button" onClick={() => setMoving(null)}>Cancelar</button></div>
             </form>
           : confirming === item.id
           ? <div key={item.id} className="conversation-confirm" role="group" aria-label="Confirmar exclusão">
@@ -319,15 +388,18 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
               { label: item.unread ? 'Marcar como lida' : 'Marcar como não lida', icon: <UnreadIcon size={15} />, onSelect: () => markUnread(item.id, !item.unread) },
               { label: pinnedIds.has(item.id) ? 'Desafixar do topo' : 'Fixar no topo', icon: <PinIcon size={15} />, onSelect: () => pinConversation(item.id, !pinnedIds.has(item.id)) },
               { label: 'Renomear', icon: <PencilIcon size={15} />, onSelect: () => { setConfirming(null); setEditing(item.id); setDraftTitle(item.title); } },
+              ...(destinations ? [{ label: 'Mover para…', icon: <FolderIcon size={15} />, disabled: busyIds.has(item.id), onSelect: () => openMove(item) }] : []),
               'separator',
               { label: 'Apagar…', icon: <TrashIcon size={15} />, danger: true, disabled: busyIds.has(item.id), onSelect: () => { setEditing(null); setConfirming(item.id); } },
             ], `Opções de “${item.title}”`)}>
-              <button className={item.unread ? 'conversation-item unread' : 'conversation-item'} aria-current={view === 'chat' && item.id === conversation?.id ? 'page' : undefined} onClick={() => openConversation(item)} onDoubleClick={() => { setEditing(item.id); setDraftTitle(item.title); }} title={busyIds.has(item.id) ? `${item.title} · respondendo…` : item.title}>{busyIds.has(item.id) && <span className="conversation-spinner" role="status" aria-label="Respondendo"><i /><i /><i /></span>}{item.unread && <span className="conversation-unread" role="img" aria-label="Não lida" />}{item.private && <span className="conversation-private" role="img" aria-label="Sensível" title="Sensível: fica só neste computador"><EyeOffIcon size={13} /></span>}{item.title}</button>
+              <button className={item.unread ? 'conversation-item unread' : 'conversation-item'} onPointerDown={e => startDrag(item, e)} onClickCapture={e => { if (swallowClick.current) { e.preventDefault(); e.stopPropagation(); } }} aria-current={view === 'chat' && item.id === conversation?.id ? 'page' : undefined} onClick={() => openConversation(item)} onDoubleClick={() => { setEditing(item.id); setDraftTitle(item.title); }} title={busyIds.has(item.id) ? `${item.title} · respondendo…` : item.title}>{busyIds.has(item.id) && <span className="conversation-spinner" role="status" aria-label="Respondendo"><i /><i /><i /></span>}{item.unread && <span className="conversation-unread" role="img" aria-label="Não lida" />}{item.private && <span className="conversation-private" role="img" aria-label="Sensível" title="Sensível: fica só neste computador"><EyeOffIcon size={13} /></span>}{item.title}</button>
               <span className="row-tools">
+                {destinations && <button className="icon-button tiny" title="Mover para…" aria-label={`Mover “${item.title}” para outro lugar`} disabled={busyIds.has(item.id)} onClick={() => openMove(item)}><FolderIcon size={15} /></button>}
                 <button className="icon-button tiny conversation-pin" aria-pressed={pinnedIds.has(item.id)} title={pinnedIds.has(item.id) ? 'Desafixar do topo' : 'Fixar no topo'}
                   aria-label={`${pinnedIds.has(item.id) ? 'Desafixar' : 'Fixar'} “${item.title}”`} onClick={() => pinConversation(item.id, !pinnedIds.has(item.id))}><PinIcon size={15} /></button>
               </span>
             </div>)}
+        {moved && <p className="sidebar-note" role="status">{moved}</p>}
         {error && view === 'chat' && <p className="sidebar-error" role="alert">{error}</p>}
       </nav>
       {!project && <div className="sidebar-footer"><p className="where">{mode === 'cloud_only' ? <CloudIcon size={18} /> : <ComputerIcon size={18} />}{where}</p><AppVersion /></div>}
