@@ -29,6 +29,7 @@ macro_rules! ayla_commands {
             core::services::setup_start,
             core::services::transcribe_preview,
             core::services::rename_conversation,
+            core::services::move_conversation,
             core::services::conversation_unread,
             core::services::delete_conversation,
             core::services::projects,

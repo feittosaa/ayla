@@ -301,9 +301,9 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .app-shell .tree-row .icon-button.tiny { min-height: 22px; width: 22px; height: 22px; padding: 0; font-size: 13px; line-height: 1; }
 .tree-add { padding: var(--space-2) var(--space-6); }
 .app-shell .tree-add input { width: 100%; min-height: 30px; padding: var(--space-4) var(--space-8); font-size: 13px; }
-.athena .markdown a.note-link { color: var(--ayla-accent); text-decoration: underline; cursor: pointer; }
+.athena .markdown a.note-link, .message .markdown a.note-link { color: var(--ayla-accent); text-decoration: underline; cursor: pointer; }
 /* Link para uma nota que ainda não existe: a cor oposta ao destaque, para achar links errados. */
-.athena a.note-link.missing, .athena .markdown a.note-link.missing { color: var(--ayla-accent-opposite, var(--ayla-error)); }
+.athena a.note-link.missing, .athena .markdown a.note-link.missing, .message .markdown a.note-link.missing { color: var(--ayla-accent-opposite, var(--ayla-error)); }
 .athena-backlinks { margin-top: var(--space-28); padding-top: var(--space-12); border-top: 1px solid var(--ayla-border-soft); display: flex; flex-wrap: wrap; gap: var(--space-6) var(--space-14); align-items: baseline; }
 .athena-backlinks h2 { width: 100%; margin: 0 0 var(--space-4); font-size: 13px; color: var(--ayla-text-faint); font-weight: 600; }
 .confirm-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); font-size: 13px; }

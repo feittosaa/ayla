@@ -137,6 +137,8 @@ fn in_list(count: usize, first: usize) -> String {
     (first..first + count).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
 }
 const SCHEMA: u32 = 22;
+/// Tipos de memória que pertencem ao trabalho de um projeto (os demais são pessoais).
+const MEMORIAS_DO_PROJETO: &str = "'trabalho','projeto','objetivo'";
 const FACT_COLUMNS: &str = "id,content,kind,privacy,origin,conversation_id,created_at,updated_at,project_id";
 const SCOPE_FILTER: &str = "(project_id IS ?S1 OR (?S2 AND project_id IS NULL) OR (?S3 AND project_id IS NOT NULL))";
 /// Título de uma conversa encontrada fora do escopo atual: marcado com o projeto dela.
@@ -519,6 +521,20 @@ impl Store {
     /// Marca (ou desmarca) a conversa como não lida.
     pub fn set_unread(&self, id: &str, unread: bool) -> rusqlite::Result<bool> {
         Ok(self.conn.execute("UPDATE conversations SET unread=?2 WHERE id=?1", params![id, unread])? > 0)
+    }
+    /// Move a conversa para um projeto (ou para o geral, com `None`). As memórias criadas nela
+    /// (não as salvas à mão) seguem pelo tipo: trabalho, projeto e objetivo vão junto; as pessoais
+    /// ficam no geral, para valer em todas as conversas (decisão do usuário, 21/12/2026). Os
+    /// anexos da conversa acompanham. Devolve `false` se a conversa não existe.
+    pub fn move_conversation(&self, id: &str, project: Option<&str>) -> rusqlite::Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        if tx.execute("UPDATE conversations SET project_id=?2 WHERE id=?1", params![id, project])? == 0 {
+            return Ok(false);
+        }
+        tx.execute(&format!("UPDATE facts SET project_id=CASE WHEN kind IN ({MEMORIAS_DO_PROJETO}) THEN ?2 END WHERE conversation_id=?1 AND origin<>'manual'"), params![id, project])?;
+        tx.execute("UPDATE files SET project_id=?2 WHERE conversation_id=?1", params![id, project])?;
+        tx.commit()?;
+        Ok(true)
     }
     pub fn rename_conversation(&self, id: &str, title: &str) -> rusqlite::Result<bool> {
         let title: String = title.trim().chars().take(120).collect();
@@ -2173,6 +2189,22 @@ mod tests {
         assert_eq!(db.search_text("\"março\"", 5, Scope::exact(Some(&casa.id))).unwrap(), vec![caixa.id.clone()]);
         assert_eq!((db.conversations(None).unwrap().len(), db.conversations(Some(&tcc.id)).unwrap().len()), (1, 1));
         assert_eq!(db.facts(Some(&tcc.id)).unwrap().len(), 1);
+        // Mover para fora e para dentro de projetos: memórias do trabalho seguem, as pessoais ficam no geral.
+        let gata = db.insert_fact("O usuário tem uma gata.", "fato", Privacy::Uncertain, "auto", Some(&chat.id), Some(&tcc.id)).unwrap();
+        let fonte = db.insert_fact("O usuário prefere a ABNT.", "preferencia", Privacy::Uncertain, "manual", Some(&chat.id), Some(&tcc.id)).unwrap();
+        let scope_of = |id: &str| db.facts_by_ids(&[id.to_string()]).unwrap()[0].project_id.clone();
+        assert!(db.move_conversation(&chat.id, None).unwrap());
+        assert_eq!(db.conversation_project(&chat.id).unwrap(), None);
+        assert_eq!((scope_of(&solar.id), scope_of(&gata.id)), (None, None), "para o geral, todas as automáticas vão");
+        assert_eq!(scope_of(&fonte.id).as_deref(), Some(tcc.id.as_str()), "a salva à mão fica onde está");
+        assert!(db.move_conversation(&chat.id, Some(&casa.id)).unwrap());
+        assert_eq!(scope_of(&solar.id).as_deref(), Some(casa.id.as_str()), "trabalho acompanha a conversa");
+        assert_eq!(scope_of(&gata.id), None, "pessoal fica no geral");
+        assert_eq!(db.conversations(Some(&casa.id)).unwrap().len(), 1);
+        assert!(!db.move_conversation("nenhuma", None).unwrap());
+        db.move_conversation(&chat.id, Some(&tcc.id)).unwrap();
+        db.delete_fact(&gata.id).unwrap();
+        db.delete_fact(&fonte.id).unwrap();
         let listed = db.projects().unwrap();
         assert_eq!(listed.iter().map(|p| (p.name.as_str(), p.conversations, p.memories)).collect::<Vec<_>>(), vec![("TCC", 1, 1), ("Mudança", 0, 1)]);
 

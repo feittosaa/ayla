@@ -17,6 +17,7 @@ import type { FichaCard } from '../services/Ficha';
 import BrandMark from './BrandMark';
 import { ArrowUpIcon, CloseIcon, CopyIcon, DatabaseIcon, FileIcon, ImageIcon, LayoutIcon, MicIcon, ChevronLeftIcon, ChevronRightIcon, PaperclipIcon, PencilIcon, RefreshIcon, ScreenIcon, SidebarIcon, SlidersIcon, StopIcon } from './Icons';
 import Markdown from './Markdown';
+import { resolveNote } from '../services/Wiki';
 import FilePreview, { AttachmentThumb } from './FilePreview';
 import './Chat.css';
 
@@ -69,8 +70,34 @@ function Versions({ message, disabled, onPick }: { message: Message; disabled: b
   </span>;
 }
 
+/** Raiz da Athena (pasta da Ayla, cofres e projetos) com as notas, para achar o alvo de um [[link]]. */
+type NoteRoot = { path: string; notes: { path: string; title: string }[] };
+
 export default function Chat({ snapshot, refresh, project, conversation, onConversation, onBusy, onShowSidebar, active: visible, focusComposer, onOpenSettings, onOpenNote, attach, bases = [], onBasesUsed, onRemoveBase, onDiscarded }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
+  // Links [[nota]] nas respostas: aparecem como os da Athena e abrem a nota (lista das notas
+  // carregada só quando alguma resposta tem um link desses).
+  const [noteRoots, setNoteRoots] = useState<NoteRoot[] | null>(null);
+  const wantsNotes = Boolean(onOpenNote) && messages.some(m => m.role === 'assistant' && m.content.includes('[['));
+  useEffect(() => {
+    if (wantsNotes && !noteRoots) void native<{ roots: NoteRoot[] }>('athena_tree').then(tree => setNoteRoots(tree.roots)).catch(() => setNoteRoots([]));
+  }, [wantsNotes, noteRoots]);
+  // Primeiro a raiz das notas que a conversa usou como fonte (os links costumam ser do mesmo cofre).
+  const nearNote = messages.flatMap(m => m.sources ?? []).find(source => source.note)?.note;
+  const findNote = useCallback((roots: NoteRoot[], target: string) => {
+    const ordered = [...roots].sort((a, b) => Number(Boolean(nearNote?.startsWith(`${b.path}/`))) - Number(Boolean(nearNote?.startsWith(`${a.path}/`))));
+    for (const root of ordered) { const found = resolveNote(root.notes, target); if (found) return `${root.path}/${found}`; }
+    return null;
+  }, [nearNote]);
+  const missingNote = useCallback((target: string) => Boolean(noteRoots && !findNote(noteRoots, target)), [noteRoots, findNote]);
+  const followNote = useCallback(async (target: string) => {
+    try {
+      // Nota criada depois de carregar a lista: relê antes de dizer que não existe.
+      let found = noteRoots && findNote(noteRoots, target);
+      if (!found) { const tree = await native<{ roots: NoteRoot[] }>('athena_tree'); setNoteRoots(tree.roots); found = findNote(tree.roots, target); }
+      if (found) onOpenNote?.(found); else setError(`A nota “${target}” não existe na Athena.`);
+    } catch (e) { setError(errorText(e)); }
+  }, [noteRoots, findNote, onOpenNote]);
   const [editing, setEditing] = useState<{ index: number; text: string } | null>(null);
   // Editar ou gerar de novo à espera da escolha "nuvem ou local" do Automático.
   const askBranch = useRef<Branch | null>(null);
@@ -607,7 +634,7 @@ export default function Chat({ snapshot, refresh, project, conversation, onConve
             : <div key={i} className="message assistant">
                 <span className="orb small" aria-hidden="true" />
                 <div className="assistant-body">
-                  {m.content ? <Markdown text={m.content} privateLinks={m.origin === 'privado'} /> : busy && i === messages.length - 1 ? <p className="thinking" role="status">{status || 'Pensando…'}</p> : null}
+                  {m.content ? <Markdown text={m.content} privateLinks={m.origin === 'privado'} onNoteLink={onOpenNote ? followNote : undefined} missing={missingNote} linksOnly /> : busy && i === messages.length - 1 ? <p className="thinking" role="status">{status || 'Pensando…'}</p> : null}
                   {m.attachments?.map(file => <FilePreview key={file.id} file={file} />)}
                   {m.designs?.length ? <ChatDesigns items={m.designs} /> : null}
                   {m.hand ? <ChatHand item={m.hand} /> : null}

@@ -231,7 +231,7 @@ export default function App() {
     {view.quick && <div className="quick-toolbar"><span>Visão rápida</span><button type="button" className="icon-button quick-expand" title="Abrir janela da Ayla" aria-label="Abrir janela da Ayla" onClick={() => desktopAction('open')}><ExpandIcon size={18} /></button></div>}
     {desktopError && <div className="desktop-error" role="alert">{desktopError} <button onClick={()=>setDesktopError('')}>Fechar</button></div>}
     <nav className="rail" aria-label="Espaços">
-      <button className="rail-item" aria-label="Ayla" title="Ayla" aria-current={space === 'ayla' ? 'page' : undefined} onClick={() => openSpace('ayla')}><BrandMark name="ayla" size={24} /></button>
+      <button className="rail-item" data-drop-project="" aria-label="Ayla" title="Ayla" aria-current={space === 'ayla' ? 'page' : undefined} onClick={() => openSpace('ayla')}><BrandMark name="ayla" size={24} /></button>
       {/* Athena: parte da própria Ayla (notas). */}
       <button className="rail-item" aria-label="Athena" title="Athena · notas" aria-current={space === 'athena' ? 'page' : undefined} onClick={() => openSpace('athena')}><BrandMark name="athena" size={26} /></button>
       {/* Iris: imagens, vídeos e PDFs de toda a Ayla (Athena, chat e imagens geradas). */}

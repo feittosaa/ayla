@@ -1123,6 +1123,21 @@ pub fn rename_conversation(state: tauri::State<'_, Core>, id: String, title: Str
         _ => Err("Conversa não encontrada".into()),
     }
 }
+/// Move a conversa para um projeto ou para o geral (`project` vazio). Memórias e anexos
+/// seguem como descrito em `Store::move_conversation`.
+#[tauri::command]
+pub fn move_conversation(state: tauri::State<'_, Core>, id: String, project: Option<String>) -> Result<(), String> {
+    let db = state.store.lock().map_err(|_| "Dados ocupados")?;
+    let project = project.filter(|p| !p.is_empty());
+    if let Some(project) = &project {
+        db.project(project).ok().flatten().ok_or("Projeto não encontrado")?;
+    }
+    match db.move_conversation(&id, project.as_deref()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("Conversa não encontrada".into()),
+        Err(_) => Err("Não foi possível mover a conversa".into()),
+    }
+}
 /// Apaga a conversa, as mensagens e os arquivos dela (a interface pede confirmação).
 #[tauri::command]
 pub fn delete_conversation(state: tauri::State<'_, Core>, id: String) -> Result<(), String> {

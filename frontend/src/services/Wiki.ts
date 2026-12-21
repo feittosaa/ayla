@@ -67,7 +67,8 @@ export function aliasFix(notes: { path: string; title: string }[], aliases: Reco
 
 /** Sintaxe do Obsidian em Markdown comum: [[nota]], [[nota|apelido]], [[nota#seção]], ![[foto.png]]
  * e ![[foto.png|300]] (imagem, com largura), ![[livro.pdf]] (PDF na nota) e #tag. Código em bloco ou em linha fica como está. */
-export function wikiToMarkdown(text: string, embed?: (name: string) => string | undefined) {
+export function wikiToMarkdown(text: string, embed?: (name: string) => string | undefined, tags = true) {
+  const tagPattern = /(^|[ \t])#([\p{L}\p{N}_/-]*\p{L}[\p{L}\p{N}_/-]*)/gmu;
   return text.split(/(```[\s\S]*?```|`[^`\n]*`)/g).map((part, i) => i % 2 ? part : part
     .replace(/(!?)\[\[([^\]\n|#]+)(#[^\]\n|]*)?(?:\|([^\]\n]+))?\]\]/g, (_match: string, bang: string, target: string, section: string | undefined, alias: string | undefined) => {
       const typed = target.trim();
@@ -77,7 +78,7 @@ export function wikiToMarkdown(text: string, embed?: (name: string) => string | 
       const label = (size ? typed : alias || `${typed}${section || ''}`).replace(/[[\]"]/g, '');
       return bang && isAttachment(clean) ? `![${label}](${WIKI}${encodeURIComponent(clean)}${size ? ` "${size}"` : ''})` : `[${label}](${WIKI}${encodeURIComponent(clean)})`;
     })
-    .replace(/(^|[ \t])#([\p{L}\p{N}_/-]*\p{L}[\p{L}\p{N}_/-]*)/gmu, (_match: string, space: string, tag: string) => `${space}[#${tag}](${TAG}${encodeURIComponent(tag.toLowerCase())})`)
+    .replace(tags ? tagPattern : /(?!)/g, (_match: string, space: string, tag: string) => `${space}[#${tag}](${TAG}${encodeURIComponent(tag.toLowerCase())})`)
   ).join('');
 }
 
