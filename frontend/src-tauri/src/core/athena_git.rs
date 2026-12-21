@@ -239,6 +239,48 @@ pub fn versions(root: &Path, path: &str) -> Result<Versions, String> {
     Ok(Versions { before: text(before), after: text(after), binary: false, too_big: false })
 }
 
+/// Desfaz as alterações ainda sem commit de um arquivo (como "Descartar alterações" do VS Code),
+/// sem perder nada: a versão de agora vai para a lixeira da raiz (`.trash/`) antes de voltar à do
+/// último commit; um arquivo novo vai inteiro para a lixeira. Renomeados e conflitos ficam de fora.
+pub fn discard(root: &Path, path: &str) -> Result<(), String> {
+    let relative = Path::new(path);
+    if path.is_empty() || relative.is_absolute() || relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err("Caminho inválido".into());
+    }
+    if !is_repo(root) { return Err("Esta pasta não está no Git".into()); }
+    let raw = run(root, &["status", "--porcelain", "-z", "--untracked-files=all", "--", path])?;
+    let Some(change) = parse_changes(&raw).into_iter().find(|c| c.path == path) else { return Ok(()) };
+    let file = root.join(relative);
+    match change.kind {
+        "renomeado" | "conflito" => Err("Renomeações e conflitos não podem ser desfeitos por aqui".into()),
+        "novo" => {
+            run(root, &["rm", "-q", "--cached", "--ignore-unmatch", "--", path])?;
+            if file.is_file() { to_trash(root, &file, false)?; }
+            Ok(())
+        }
+        _ => {
+            if file.is_file() { to_trash(root, &file, true)?; }
+            run(root, &["checkout", "HEAD", "--", path]).map(|_| ())
+        }
+    }
+}
+
+/// Copia (ou move) o arquivo para `.trash/` da raiz com um nome livre (`nome 2.md`…).
+fn to_trash(root: &Path, file: &Path, copy: bool) -> Result<(), String> {
+    let bin = root.join(".trash");
+    std::fs::create_dir_all(&bin).map_err(|_| "Não foi possível criar a lixeira")?;
+    let stem = file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = file.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut target = bin.join(format!("{stem}{ext}"));
+    let mut n = 2;
+    while target.exists() {
+        target = bin.join(format!("{stem} {n}{ext}"));
+        n += 1;
+    }
+    let done = if copy { std::fs::copy(file, &target).map(|_| ()) } else { std::fs::rename(file, &target) };
+    done.map_err(|_| "Não foi possível guardar a versão de agora na lixeira".into())
+}
+
 pub fn status(root: &Path) -> Status {
     if !is_repo(root) {
         return Status::default();
@@ -430,6 +472,39 @@ mod tests {
         assert_eq!(versions(&root, "nova.md").unwrap().before, None, "novo: só a de agora");
         assert!(versions(&root, "foto.png").unwrap().binary);
         assert!(versions(&root, "../fora.md").is_err() && versions(&root, "/etc/passwd").is_err(), "nunca sai da raiz");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desfazer_volta_ao_commit_e_guarda_a_versao_de_agora_na_lixeira() {
+        let root = temp();
+        let git = |args: &[&str]| assert!(Command::new("git").current_dir(&root).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success(), "{args:?}");
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "teste@ayla.local"]);
+        git(&["config", "user.name", "Teste"]);
+        std::fs::write(root.join(".gitignore"), ".trash/\n").unwrap();
+        std::fs::write(root.join("todo.md"), "a\n").unwrap();
+        std::fs::write(root.join("velha.md"), "some\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "início"]);
+        std::fs::write(root.join("todo.md"), "a\nb\n").unwrap();
+        std::fs::remove_file(root.join("velha.md")).unwrap();
+        std::fs::write(root.join("nova.md"), "oi\n").unwrap();
+        std::fs::write(root.join("preparada.md"), "x\n").unwrap();
+        git(&["add", "preparada.md"]);
+        discard(&root, "todo.md").unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("todo.md")).unwrap(), "a\n", "volta ao último commit");
+        assert_eq!(std::fs::read_to_string(root.join(".trash/todo.md")).unwrap(), "a\nb\n", "a versão de agora fica na lixeira");
+        discard(&root, "velha.md").unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("velha.md")).unwrap(), "some\n", "apagado volta");
+        discard(&root, "nova.md").unwrap();
+        discard(&root, "preparada.md").unwrap();
+        assert!(!root.join("nova.md").exists() && root.join(".trash/nova.md").is_file(), "novo vai para a lixeira");
+        assert!(!root.join("preparada.md").exists() && root.join(".trash/preparada.md").is_file());
+        assert!(status(&root).files.is_empty(), "sem alterações pendentes");
+        discard(&root, "todo.md").unwrap();
+        assert!(!root.join(".trash/todo 2.md").exists(), "sem alteração: nada a fazer");
+        assert!(discard(&root, "../fora.md").is_err() && discard(&root, "/etc/passwd").is_err(), "nunca sai da raiz");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -6,7 +6,7 @@ import Confirm from './Confirm';
 import { useContextMenu, type MenuItem } from './useContextMenu';
 import AthenaNote, { AttachmentView, type Note, type Tab } from './AthenaNote';
 import AthenaDiff from './AthenaDiff';
-import { CalendarIcon, ChevronRightIcon, FileIcon, FolderIcon, ImageIcon, VideoIcon, CloseIcon, ColumnsIcon, ExpandIcon, EyeIcon, GitIcon, ImportIcon, LockIcon, PencilIcon, UnlockIcon, PinIcon, PlusIcon, PushIcon, RefreshIcon, SidebarIcon, TrashIcon } from './Icons';
+import { CalendarIcon, ChevronRightIcon, FileIcon, FolderIcon, ImageIcon, VideoIcon, CloseIcon, ColumnsIcon, ExpandIcon, EyeIcon, GitIcon, ImportIcon, LockIcon, PencilIcon, UnlockIcon, PinIcon, PlusIcon, PushIcon, RefreshIcon, SidebarIcon, TrashIcon, UndoIcon } from './Icons';
 import { errorText, native } from '../services/Desktop';
 import { preloadPdf } from '../services/PdfJs';
 import { IMAGE, VIDEO, folderOf, isAttachment, resolveNote, setMediaVersions, titleOf } from '../services/Wiki';
@@ -662,6 +662,16 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
       setStatuses([outcome.message, outcome.message]); load(); loadOverview(); setRevision(r => r + 1);
     } catch (e) { setError(errorText(e)); } finally { setSyncing(false); }
   }
+  /** Desfaz as alterações sem commit de um arquivo; a versão de agora fica na lixeira (.trash). */
+  async function discard(path: string) {
+    if (!gitRoot) return;
+    setError('');
+    try {
+      await flushAll();
+      await native('athena_git_discard', { root: gitRoot.id, path });
+      load(); loadOverview(); setRevision(r => r + 1); refreshGit();
+    } catch (e) { setError(errorText(e)); }
+  }
   /** Renomeia ou move a nota da aba (o núcleo atualiza os links nas outras notas). */
   async function moveNote(index: number, tab: { root: string; path: string }, to: string) {
     setError('');
@@ -1266,6 +1276,9 @@ export default function Athena({ active, onOpenSettings, external, projectTarget
               return <li key={f.path} className={`change ${f.kind}`} title={`${f.kind}: ${f.path}`}>
                 <span className="change-kind" aria-label={f.kind}>{changeLabel[f.kind]}</span>
                 {gitRoot ? <button className="link-button" onClick={() => open(gitRoot.id, `${DIFF}${f.path}`, { newTab: true })}>{f.path}</button> : <span>{f.path}</span>}
+                {gitRoot && f.kind !== 'renomeado' && f.kind !== 'conflito' && <Confirm className="icon-button tiny change-undo" title="Desfazer as alterações" ariaLabel={`Desfazer as alterações de ${f.path}`}
+                  question={f.kind === 'novo' ? 'Desfazer? O arquivo novo vai para a lixeira (.trash).' : 'Voltar ao último commit? A versão de agora fica na lixeira (.trash).'}
+                  confirm="Desfazer" onConfirm={() => void discard(f.path)}><UndoIcon size={14} /></Confirm>}
               </li>;
             })}</ul>
           : <p className="panel-muted">Nenhum arquivo alterado.</p>}

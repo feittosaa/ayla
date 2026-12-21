@@ -610,6 +610,13 @@ pub async fn athena_git_diff(state: tauri::State<'_, Core>, root: String, path: 
     tauri::async_runtime::spawn_blocking(move || athena_git::versions(&dir, &path)).await.map_err(|_| "Falha ao consultar o Git")?
 }
 
+/// Desfaz as alterações sem commit de um arquivo; a versão de agora fica na lixeira da raiz.
+#[tauri::command]
+pub async fn athena_git_discard(state: tauri::State<'_, Core>, root: String, path: String) -> Result<(), String> {
+    let dir = state.athena_path(&state.prefs()?, &root)?;
+    tauri::async_runtime::spawn_blocking(move || athena_git::discard(&dir, &path)).await.map_err(|_| "Falha ao desfazer")?
+}
+
 /// Sincronizar agora (commit, puxar e enviar, conforme o obsidian-git do cofre).
 #[tauri::command]
 pub async fn athena_git_sync(state: tauri::State<'_, Core>, root: String) -> Result<athena_git::Outcome, String> {

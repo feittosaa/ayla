@@ -451,6 +451,9 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .athena-visual-editor .cm-editor.cm-focused { outline: none; }
 .athena-visual-editor .cm-scroller { font: inherit; }
 .athena-visual-editor .cm-content { padding: 0 0 var(--space-24); caret-color: var(--ayla-text); }
+/* Cursor desenhado (o nativo de 1px some no texto): 2px na cor de destaque, como no editor do Pad. */
+.athena-visual-editor .cm-cursor, .diff-merge .cm-cursor { border-left: 2px solid var(--ayla-accent); }
+.athena-visual-editor .cm-selectionBackground, .athena-visual-editor .cm-focused .cm-selectionBackground { background: color-mix(in srgb, var(--ayla-accent) 30%, transparent) !important; }
 .athena-visual-editor .cm-line { padding: 0; }
 .athena-visual-editor .cm-placeholder { color: var(--ayla-text-faint); }
 .athena-visual-editor .athena-heading { font-size: 18px; font-weight: 700; }
@@ -555,8 +558,14 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .panel-files { border-bottom: 0; }
 .panel-files ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-2); }
 .panel-files li { display: flex; align-items: baseline; gap: var(--space-8); min-width: 0; }
-.panel-files li > span:last-child, .panel-files .link-button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 12.5px; }
-.panel-files li > span:last-child { color: var(--ayla-text-soft); }
+.panel-files li > span:last-child:not(.confirm-inline), .panel-files .link-button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 12.5px; }
+.panel-files li > span:last-child:not(.confirm-inline) { color: var(--ayla-text-soft); }
+.panel-files li:has(.confirm-inline) { flex-wrap: wrap; }
+.app-shell .panel-files .change-undo { margin: -3px 0 -3px auto; align-self: center; width: 22px; height: 22px; min-height: 0; padding: 0; opacity: 0; }
+.panel-files li:hover .change-undo, .panel-files .change-undo:focus-visible { opacity: 1; }
+.panel-files li > .confirm-inline { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: var(--space-6); padding: var(--space-4) 0 var(--space-6) var(--space-22); font-size: 12.5px; white-space: normal; }
+.panel-files li > .confirm-inline .confirm-question { flex-basis: 100%; color: var(--ayla-text-soft); }
+.app-shell .panel-files .confirm-inline button { min-height: 28px; padding: var(--space-2) var(--space-10); font-size: 12.5px; }
 .change-kind { flex: 0 0 14px; font-family: var(--ayla-font-mono); font-size: 11px; font-weight: 700; text-align: center; }
 .change.novo .change-kind { color: var(--ayla-change-added); } .change.modificado .change-kind { color: var(--ayla-change-modified); } .change.apagado .change-kind { color: var(--ayla-change-deleted); } .change.renomeado .change-kind { color: var(--ayla-change-renamed); } .change.conflito .change-kind { color: var(--ayla-change-conflict); }
 /* Janela estreita (meia tela): as laterais, com a largura que a pessoa arrastou, não espremem a nota. */

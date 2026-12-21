@@ -163,6 +163,7 @@ macro_rules! ayla_commands {
             core::services::athena_open_obsidian,
             core::services::notas::athena_git_status,
             core::services::notas::athena_git_diff,
+            core::services::notas::athena_git_discard,
             core::services::notas::athena_git_sync,
             core::services::lembretes::reminder_delete,
             core::services::lembretes::reminder_snooze,
