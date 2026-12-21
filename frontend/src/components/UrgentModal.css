@@ -1,0 +1,15 @@
+/* Modal do lembrete urgente: janela própria, sem barra do sistema, nas cores da Ayla. */
+html, body, #root { height: 100%; margin: 0; }
+.urgent { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; gap: 24px; padding: 22px 32px 30px; background: var(--ayla-bg); color: var(--ayla-text); font-family: var(--ayla-font-main, inherit); border: 2px solid var(--ayla-accent); border-radius: calc(14px * var(--ayla-round, 1)); overflow: hidden; }
+.urgent-head { display: flex; align-items: center; gap: 10px; color: var(--ayla-text-soft); font-size: 14px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; user-select: none; }
+.urgent-head small { margin-left: auto; text-transform: none; font-weight: 400; color: var(--ayla-text-faint); }
+.urgent-body { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 12px; min-height: 0; }
+.urgent-when { margin: 0; color: var(--ayla-accent); font-size: 18px; }
+.urgent-body h1 { margin: 0; font-size: clamp(28px, 5.4vw, 44px); line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; overflow-y: auto; }
+.urgent-actions { display: flex; gap: 12px; }
+.urgent-actions button { min-height: 52px; padding: 0 26px; border-radius: calc(12px * var(--ayla-round, 1)); font: inherit; font-size: 17px; cursor: pointer; }
+.urgent-done { flex: 1; border: 0; background: var(--ayla-accent); color: var(--ayla-bg); font-weight: 700; }
+.urgent-later { border: 1px solid var(--ayla-border); background: transparent; color: var(--ayla-text); }
+.urgent-later:hover { background: var(--ayla-hover); }
+.urgent-actions button:focus-visible { outline: 2px solid var(--ayla-text); outline-offset: 2px; }
+.urgent-error { margin: 0; color: var(--ayla-change-deleted); font-size: 14px; }

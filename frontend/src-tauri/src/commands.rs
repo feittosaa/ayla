@@ -167,6 +167,8 @@ macro_rules! ayla_commands {
             core::services::notas::athena_git_sync,
             core::services::lembretes::reminder_delete,
             core::services::lembretes::reminder_snooze,
+            core::services::lembretes::urgent_list,
+            core::services::lembretes::urgent_answer,
             core::services::backup_data,
             core::services::memoria::semantic_memory,
             core::services::voice_task,

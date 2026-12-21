@@ -8,6 +8,8 @@ import { installScrollbarAoRolar } from './services/ScrollbarAoRolar'
 
 // A janela "athena" é a Athena como bloco de notas; as demais são a Ayla.
 const AthenaPad = lazy(() => import('./pad/AthenaPad.tsx'))
+// A janela "urgente" é só o modal dos lembretes urgentes.
+const UrgentModal = lazy(() => import('./components/UrgentModal.tsx'))
 let label = 'main'
 try { label = getCurrentWebviewWindow().label } catch { /* fora do Tauri */ }
 
@@ -16,6 +18,7 @@ installScrollbarAoRolar()
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    {label === 'athena' ? <Suspense fallback={null}><AthenaPad /></Suspense> : <App />}
+    {label === 'athena' ? <Suspense fallback={null}><AthenaPad /></Suspense>
+      : label === 'urgente' ? <Suspense fallback={null}><UrgentModal /></Suspense> : <App />}
   </StrictMode>,
 )

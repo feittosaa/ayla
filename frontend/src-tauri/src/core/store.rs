@@ -120,6 +120,8 @@ pub struct Reminder {
     pub days: i64,
     /// Período livre (folga, férias, descanso): pinta os dias no calendário.
     pub free: bool,
+    /// Urgente: cada aviso abre um modal grande na tela, que volta a cada início até o Feito.
+    pub urgent: bool,
 }
 /// Trecho de um arquivo guardado (Iris).
 #[derive(Clone, Debug, Serialize)]
@@ -134,7 +136,7 @@ pub struct Chunk {
 fn in_list(count: usize, first: usize) -> String {
     (first..first + count).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
 }
-const SCHEMA: u32 = 21;
+const SCHEMA: u32 = 22;
 const FACT_COLUMNS: &str = "id,content,kind,privacy,origin,conversation_id,created_at,updated_at,project_id";
 const SCOPE_FILTER: &str = "(project_id IS ?S1 OR (?S2 AND project_id IS NULL) OR (?S3 AND project_id IS NOT NULL))";
 /// Título de uma conversa encontrada fora do escopo atual: marcado com o projeto dela.
@@ -374,6 +376,16 @@ impl Store {
                 CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF content ON messages BEGIN INSERT INTO messages_fts(messages_fts,rowid,content) VALUES('delete',old.id,old.content); INSERT INTO messages_fts(rowid,content) VALUES(new.id,new.content); END;
                 INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
                 PRAGMA user_version=21;")?;
+            tx.commit()?;
+        }
+        // v22: lembrete urgente (pedido do usuário, 21/12/2026): modal grande na tela até marcar Feito.
+        // `urgent_pending` é a ocorrência que avisou e ainda espera o Feito; `urgent_snooze`, quando
+        // o modal volta depois de adiado.
+        if version < 22 {
+            let tx = conn.transaction()?;
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('reminders') WHERE name='urgent')", [], |r| r.get(0))?;
+            if !exists { tx.execute_batch("ALTER TABLE reminders ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0; ALTER TABLE reminders ADD COLUMN urgent_pending INTEGER; ALTER TABLE reminders ADD COLUMN urgent_snooze INTEGER;")?; }
+            tx.execute_batch("PRAGMA user_version=22;")?;
             tx.commit()?;
         }
         Ok(Self { conn })
@@ -1056,29 +1068,30 @@ impl Store {
     }
     /// Lembrete pedido na conversa: avisa em `due`, que também é o início da série.
     pub fn add_reminder(&self, text: &str, due: i64, repeat: &str, conversation: Option<&str>) -> rusqlite::Result<Reminder> {
-        let reminder = Reminder { id: id(), text: text.to_string(), due, repeat: repeat.to_string(), conversation_id: conversation.map(String::from), start: due, all_day: false, notify: true, fired: false, alerts: vec![0], days: 1, free: false };
+        let reminder = Reminder { id: id(), text: text.to_string(), due, repeat: repeat.to_string(), conversation_id: conversation.map(String::from), start: due, all_day: false, notify: true, fired: false, alerts: vec![0], days: 1, free: false, urgent: false };
         self.save_event(&reminder)?;
         Ok(reminder)
     }
     /// Cria ou substitui um item do calendário (mantém a data de criação e a conversa de origem).
     pub fn save_event(&self, item: &Reminder) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO reminders(id,text,due,repeat,created_at,conversation_id,start,all_day,notify,fired,alerts,days,free) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+            "INSERT INTO reminders(id,text,due,repeat,created_at,conversation_id,start,all_day,notify,fired,alerts,days,free,urgent) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
              ON CONFLICT(id) DO UPDATE SET text=excluded.text, due=excluded.due, repeat=excluded.repeat, start=excluded.start,
-               all_day=excluded.all_day, notify=excluded.notify, fired=excluded.fired, alerts=excluded.alerts, days=excluded.days, free=excluded.free",
+               all_day=excluded.all_day, notify=excluded.notify, fired=excluded.fired, alerts=excluded.alerts, days=excluded.days, free=excluded.free,
+               urgent=excluded.urgent, urgent_pending=CASE WHEN excluded.urgent THEN urgent_pending END, urgent_snooze=CASE WHEN excluded.urgent THEN urgent_snooze END",
             params![item.id, item.text, item.due, item.repeat, now(), item.conversation_id, item.start, item.all_day, !item.alerts.is_empty(), item.fired,
-                serde_json::to_string(&item.alerts).unwrap_or_else(|_| "[]".into()), item.days.max(1), item.free],
+                serde_json::to_string(&item.alerts).unwrap_or_else(|_| "[]".into()), item.days.max(1), item.free, item.urgent && !item.alerts.is_empty()],
         )?;
         Ok(())
     }
     fn read_reminders(&self, filter: &str, until: Option<i64>) -> rusqlite::Result<Vec<Reminder>> {
         self.conn
-            .prepare(&format!("SELECT id,text,due,repeat,conversation_id,COALESCE(start,due),all_day,notify,fired,alerts,days,free FROM reminders WHERE {filter} ORDER BY due, rowid"))?
+            .prepare(&format!("SELECT id,text,due,repeat,conversation_id,COALESCE(start,due),all_day,notify,fired,alerts,days,free,urgent FROM reminders WHERE {filter} ORDER BY due, rowid"))?
             .query_map([until], |r| Ok(Reminder {
                 id: r.get(0)?, text: r.get(1)?, due: r.get(2)?, repeat: r.get(3)?, conversation_id: r.get(4)?,
                 start: r.get(5)?, all_day: r.get(6)?, notify: r.get(7)?, fired: r.get(8)?,
                 alerts: r.get::<_, Option<String>>(9)?.and_then(|a| serde_json::from_str(&a).ok()).unwrap_or_default(),
-                days: r.get::<_, i64>(10)?.max(1), free: r.get(11)?,
+                days: r.get::<_, i64>(10)?.max(1), free: r.get(11)?, urgent: r.get(12)?,
             }))?
             .collect()
     }
@@ -1096,6 +1109,30 @@ impl Store {
     }
     pub fn reschedule_reminder(&self, id: &str, due: i64) -> rusqlite::Result<bool> {
         Ok(self.conn.execute("UPDATE reminders SET due=?2 WHERE id=?1", params![id, due])? > 0)
+    }
+    /// Urgente que avisou: a ocorrência fica à espera do Feito (o modal aparece já).
+    pub fn urgent_fired(&self, id: &str, occurrence: i64) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE reminders SET urgent_pending=?2, urgent_snooze=NULL WHERE id=?1 AND urgent=1", params![id, occurrence])? > 0)
+    }
+    /// Urgentes à espera do Feito: (lembrete, ocorrência). Com `now`, só os que não estão adiados.
+    /// Vem com a ocorrência e o fim do adiamento (se houve).
+    pub fn urgent_pending(&self, now: Option<i64>) -> rusqlite::Result<Vec<(Reminder, i64, Option<i64>)>> {
+        let list = self.read_reminders("urgent=1 AND urgent_pending IS NOT NULL AND (?1 IS NULL OR urgent_snooze IS NULL OR urgent_snooze<=?1)", now)?;
+        let mut out = Vec::new();
+        for item in list {
+            let (at, snooze) = self.conn.query_row("SELECT urgent_pending,urgent_snooze FROM reminders WHERE id=?1", [&item.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            out.push((item, at, snooze));
+        }
+        out.sort_by_key(|(_, at, _)| *at);
+        Ok(out)
+    }
+    /// Feito: encerra só a ocorrência que avisou (as repetições seguem).
+    pub fn urgent_done(&self, id: &str) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE reminders SET urgent_pending=NULL, urgent_snooze=NULL WHERE id=?1", [id])? > 0)
+    }
+    /// Adia o modal até `until` (segundos Unix); fechar a Ayla antes não o perde.
+    pub fn urgent_snooze(&self, id: &str, until: i64) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE reminders SET urgent_snooze=?2 WHERE id=?1 AND urgent_pending IS NOT NULL", params![id, until])? > 0)
     }
     pub fn delete_reminder(&self, id: &str) -> rusqlite::Result<bool> {
         Ok(self.conn.execute("DELETE FROM reminders WHERE id=?1", [id])? > 0)
@@ -1751,6 +1788,32 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
     #[test]
+    fn urgente_espera_o_feito_e_volta_depois_de_adiado() {
+        let path = std::env::temp_dir().join(format!("ayla-urgente-{}.db", id()));
+        let db = Store::open(&path).unwrap();
+        let item = Reminder { id: id(), text: "remédio".into(), due: 1_000, repeat: "daily".into(), conversation_id: None, start: 1_000, all_day: false, notify: true, fired: false, alerts: vec![0], days: 1, free: false, urgent: true };
+        db.save_event(&item).unwrap();
+        assert!(db.events().unwrap()[0].urgent);
+        assert!(db.urgent_pending(None).unwrap().is_empty(), "antes de avisar, nada no modal");
+        db.urgent_fired(&item.id, 1_000).unwrap();
+        assert_eq!(db.urgent_pending(Some(1_001)).unwrap()[0].1, 1_000);
+        db.urgent_snooze(&item.id, 2_000).unwrap();
+        assert!(db.urgent_pending(Some(1_500)).unwrap().is_empty(), "adiado some até a hora");
+        assert_eq!(db.urgent_pending(Some(2_000)).unwrap().len(), 1, "e volta depois");
+        assert_eq!(db.urgent_pending(None).unwrap().len(), 1, "continua à espera mesmo adiado");
+        db.urgent_done(&item.id).unwrap();
+        assert!(db.urgent_pending(None).unwrap().is_empty());
+        assert_eq!(db.events().unwrap()[0].repeat, "daily", "Feito encerra só a ocorrência");
+        db.urgent_fired(&item.id, 87_400).unwrap();
+        db.save_event(&Reminder { urgent: false, ..item.clone() }).unwrap();
+        assert!(db.urgent_pending(None).unwrap().is_empty(), "deixar de ser urgente tira do modal");
+        let plain = Reminder { id: id(), alerts: vec![], urgent: true, ..item.clone() };
+        db.save_event(&plain).unwrap();
+        assert!(!db.events().unwrap().iter().find(|r| r.id == plain.id).unwrap().urgent, "evento sem aviso não é urgente");
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+    #[test]
     fn lembretes_vencem_reagendam_e_saem() {
         let path = std::env::temp_dir().join(format!("ayla-lembretes-{}.db", id()));
         let db = Store::open(&path).unwrap();
@@ -1765,7 +1828,7 @@ mod tests {
         // Calendário: o único que avisou continua nos eventos; o evento sem aviso nunca avisa.
         let once = db.add_reminder("dentista", 3_000, "none", None).unwrap();
         assert!(db.mark_fired(&once.id).unwrap());
-        let quiet = Reminder { id: id(), text: "feriado".into(), due: 1_000, repeat: "yearly".into(), conversation_id: None, start: 1_000, all_day: true, notify: false, fired: false, alerts: vec![], days: 1, free: false };
+        let quiet = Reminder { id: id(), text: "feriado".into(), due: 1_000, repeat: "yearly".into(), conversation_id: None, start: 1_000, all_day: true, notify: false, fired: false, alerts: vec![], days: 1, free: false, urgent: false };
         db.save_event(&quiet).unwrap();
         assert_eq!(db.reminders(Some(10_000)).unwrap().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), Vec::<&str>::new());
         let all = db.events().unwrap();
@@ -1862,7 +1925,7 @@ mod tests {
         let path = root.join("ayla.db");
         {
             let db = Store::open(&path).unwrap();
-            db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free;
+            db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE reminders DROP COLUMN urgent; ALTER TABLE reminders DROP COLUMN urgent_pending; ALTER TABLE reminders DROP COLUMN urgent_snooze;
                 INSERT INTO reminders VALUES('r1','regar as plantas',5000,'daily',1,NULL); PRAGMA user_version=10;").unwrap();
         }
         let db = Store::open(&path).unwrap();
@@ -1881,7 +1944,7 @@ mod tests {
         let db = Store::open(&path).unwrap();
         let chat = db.create_conversation("teste", None).unwrap();
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "antes", "resposta antiga", true, &[], &[], None).unwrap();
-        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; PRAGMA user_version=8;").unwrap();
+        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE reminders DROP COLUMN urgent; ALTER TABLE reminders DROP COLUMN urgent_pending; ALTER TABLE reminders DROP COLUMN urgent_snooze; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; PRAGMA user_version=8;").unwrap();
         drop(db);
         let db = Store::open(&path).unwrap();
         assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(&format!("ayla-antes-v{SCHEMA}-"))), "backup antes da migração");
@@ -1989,7 +2052,7 @@ mod tests {
         let db = Store::open(&path).unwrap();
         let chat = db.create_conversation("teste", None).unwrap();
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0,"a","b",true,&[],&[],None).unwrap();
-        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; ALTER TABLE messages DROP COLUMN origin; PRAGMA user_version=7;").unwrap();
+        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE reminders DROP COLUMN urgent; ALTER TABLE reminders DROP COLUMN urgent_pending; ALTER TABLE reminders DROP COLUMN urgent_snooze; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; ALTER TABLE messages DROP COLUMN origin; PRAGMA user_version=7;").unwrap();
         drop(db);
         let db = Store::open(&path).unwrap();
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0,"c","d",true,&[],&[],Some("cloud_search")).unwrap();
