@@ -21,6 +21,7 @@ const MODOS: { id: Modo; nome: string; icone: ReactNode }[] = [
 type Ao = { pergunta: string; nivel: O.Nivel; fase: string; consultas: string[]; fontes: O.Fonte[]; motores: O.Motor[]; feitas: number; total: number; relatorio: string; extrato: string; citadas: O.Fonte[]; avisos: string[]; medidas?: O.Medidas };
 
 const SIDE = 'ayla-odin-lateral';
+const VISTAS = 'ayla-odin-pesquisas-vistas';
 const quando = (s: number) => new Date(s * 1000).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const abrirWeb = (url: string, fail: (m: string) => void) => void native('open_web', { url, background: false }).catch(e => fail(errorText(e)));
 // O Lens abre por uma página local que envia a imagem pelo navegador (`ayla-lens:<id da busca>`).
@@ -32,6 +33,13 @@ export default function Odin({ active, reverso, onOpenSettings }: { active: bool
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDE) !== '0');
   useEffect(() => { localStorage.setItem(SIDE, sidebar ? '1' : '0'); }, [sidebar]);
   const [view, setView] = useState<View>({ kind: 'nova' });
+  const [vistas, setVistas] = useState(() => {
+    try {
+      const lista: unknown = JSON.parse(localStorage.getItem(VISTAS) ?? '[]');
+      if (Array.isArray(lista)) return new Set(lista.filter((id): id is string => typeof id === 'string'));
+    } catch { /* Configuração antiga ou inválida. */ }
+    return new Set<string>();
+  });
   const [historico, setHistorico] = useState<O.Resumo[]>([]);
   const [filtro, setFiltro] = useState('');
   const [error, setError] = useState('');
@@ -60,6 +68,8 @@ export default function Odin({ active, reverso, onOpenSettings }: { active: bool
   if (view.kind !== 'item' && view.kind !== ultimoModo) setUltimoModo(view.kind);
 
   const aberto = view.kind === 'item' ? view.id : undefined;
+  if (active && aberto && !vistas.has(aberto)) setVistas(new Set(vistas).add(aberto));
+  useEffect(() => { localStorage.setItem(VISTAS, JSON.stringify([...vistas])); }, [vistas]);
   const termo = filtro.trim().toLowerCase();
   const itens = termo ? historico.filter(i => i.titulo.toLowerCase().includes(termo) || !!i.pergunta?.toLowerCase().includes(termo)) : historico;
   const titulo = view.kind === 'nova' ? 'Nova pesquisa' : view.kind === 'reversa' ? 'Busca reversa de imagens' : view.kind === 'musica' ? 'Busca de música' : historico.find(i => i.id === aberto)?.titulo ?? 'Pesquisa';
@@ -78,7 +88,8 @@ export default function Odin({ active, reverso, onOpenSettings }: { active: bool
         {itens.length === 0 && !Object.keys(andamento).length && <p className="panel-muted odin-empty">{historico.length ? 'Nada com esse nome.' : 'As pesquisas e buscas reversas ficam aqui.'}</p>}
         {itens.map(i => <div key={i.id} className="odin-history-row">
           <button className="conversation-item" aria-current={view.kind === 'item' && view.id === i.id ? 'page' : undefined} onClick={() => setView({ kind: 'item', id: i.id })} title={i.titulo}>
-            {i.tipo === 'reversa' ? <ImageIcon size={14} /> : i.tipo === 'musica' ? <MusicIcon size={14} /> : i.tipo === 'pdf' ? <FileIcon size={14} /> : <span className="odin-dot" data-estado={i.estado} aria-hidden="true" />}
+            {i.tipo === 'reversa' ? <ImageIcon size={14} /> : i.tipo === 'musica' ? <MusicIcon size={14} /> : i.tipo === 'pdf' ? <FileIcon size={14} /> :
+              <span className="odin-dot" data-estado={i.estado} data-vista={vistas.has(i.id)} aria-hidden="true" />}
             <span className="odin-history-title">{i.titulo}</span><small>{quando(i.criada)}</small>
           </button>
           <Confirm className="icon-button odin-delete" ariaLabel={`Apagar ${i.titulo}`} title="Apagar do histórico" question="Apagar do histórico?" confirm="Apagar"
@@ -178,6 +189,26 @@ function Bastidores({ consultas, motores }: { consultas: string[]; motores: O.Mo
   </details>;
 }
 
+function FontesConsultadas({ consultas, fail }: { consultas: O.ConsultaFonte[]; fail: (m: string) => void }) {
+  if (!consultas.length) return null;
+  return <details className="odin-details">
+    <summary>Fontes cadastradas · {consultas.filter(c => c.itens.length > 0).length} de {consultas.length} com resultados</summary>
+    {consultas.map(c => <details key={c.dominio} className="odin-catalogo">
+      <summary>{c.dominio} · {c.itens.length ? c.itens.length === 1 ? '1 página encontrada' : `${c.itens.length} páginas encontradas` : 'nenhuma página encontrada'}</summary>
+      <code>{c.consulta}</code>
+      <ul className="odin-engines">{c.motores.map(m => <li key={m.nome} data-ok={!m.erro}>{m.nome}
+        <small>{m.erro ?? (m.itens === 1 ? '1 página do domínio' : `${m.itens} páginas do domínio`)}</small>
+      </li>)}</ul>
+      {c.abrir_interna && <a href={c.abrir_interna} onClick={e => {
+        e.preventDefault(); abrirWeb(c.abrir_interna!, fail);
+      }}>Abrir a busca interna no navegador</a>}
+      {!!c.itens.length && <ol className="odin-catalogo-itens">{c.itens.map(f => <li key={f.url}>
+        <a href={f.url} onClick={e => { e.preventDefault(); abrirWeb(f.url, fail); }}>{f.titulo || f.url}</a>
+      </li>)}</ol>}
+    </details>)}
+  </details>;
+}
+
 const rotulo: Record<O.EstadoFonte, string> = { fila: 'na fila', lida: 'lida', citada: 'citada', bloqueada: 'bloqueada', falhou: 'não abriu' };
 
 function Fontes({ fontes, fail, aberto }: { fontes: O.Fonte[]; fail: (m: string) => void; aberto?: boolean }) {
@@ -257,6 +288,7 @@ function Item({ id, fail, onNova, onRepetir }: { id: string; fail: (m: string) =
       {O.NIVEIS.map(n => <button key={n.id} className="ghost-button" title={n.resumo} onClick={() => onRepetir(p.pergunta, n.id)}>{n.nome}</button>)}
     </div>
     {p.avisos?.map((a, i) => <p key={i} className="odin-warning">{a}</p>)}
+    <FontesConsultadas consultas={p.consultas_fontes ?? []} fail={fail} />
     {!!p.videos?.length && <section className="odin-catalogo">
       <h3>Vídeos encontrados</h3>
       <ol className="odin-catalogo-itens">{p.videos.map(v => <li key={v.url}>

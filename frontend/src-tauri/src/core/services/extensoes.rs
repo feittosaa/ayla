@@ -67,6 +67,14 @@ pub async fn atender(core: &Core, message: &str, status: &(dyn Fn(&str) + Sync))
     #[cfg(not(ayla_extras))] { let _ = (core, message, status); None }
 }
 
+/// Busca interna de um site cadastrado nas fontes do Odin: o endereço de busca do próprio site
+/// e o seletor CSS dos links de resultado. Os leitores de sites específicos ficam só nas
+/// extensões; sem elas, nenhum site tem busca interna.
+pub fn busca_interna(dominio: &str, termo: &str) -> Option<(String, &'static str)> {
+    #[cfg(ayla_extras)] { privado::busca_interna(dominio, termo) }
+    #[cfg(not(ayla_extras))] { let _ = (dominio, termo); None }
+}
+
 /// Chamadas da interface às extensões (configuração e conferências). Sem extensão: indisponível.
 #[tauri::command]
 pub async fn extras_call(state: tauri::State<'_, Core>, nome: String, args: Value) -> Result<Value, String> {

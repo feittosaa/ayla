@@ -10,10 +10,15 @@ export const NIVEIS: { id: Nivel; nome: string; resumo: string }[] = [
 export type EstadoFonte = 'fila' | 'lida' | 'citada' | 'bloqueada' | 'falhou';
 export type Fonte = { n?: number; url: string; titulo: string; dominio: string; motores: string[]; estado: EstadoFonte; motivo?: string; ms?: number; trechos?: number };
 export type Motor = { motor: string; ok: number; falhas: number; itens: number; ms_medio?: number; erro?: string | null };
+export type ConsultaFonte = {
+  dominio: string; consulta: string; abrir_interna?: string | null;
+  motores: { nome: string; itens: number; erro: string | null }[];
+  itens: Pick<Fonte, 'url' | 'titulo'>[];
+};
 export type Medidas = Record<string, number | Motor[] | undefined> & { motores?: Motor[] };
 export type Pesquisa = {
   id: string; tipo: 'pesquisa'; titulo: string; criada: number; pergunta: string; nivel: Nivel; estado: 'pronta' | 'interrompida' | 'sem_relatorio';
-  relatorio: string; extrato?: string; videos?: { url: string; titulo: string; duracao_s: number | null; altura: number | null }[]; origem: string; avisos?: string[]; consultas: string[]; fontes: Fonte[]; medidas: Medidas;
+  relatorio: string; extrato?: string; videos?: { url: string; titulo: string; duracao_s: number | null; altura: number | null }[]; origem: string; avisos?: string[]; consultas: string[]; consultas_fontes?: ConsultaFonte[]; fontes: Fonte[]; medidas: Medidas;
 };
 export type ItemReverso = { titulo: string; url: string; miniatura?: string | null; semelhanca?: number | null; detalhe: string; imagem?: string; largura?: number; altura?: number };
 /** Resumo da busca reversa: provável original, o que é e quem é (nomes citados nas páginas achadas). */
