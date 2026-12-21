@@ -610,6 +610,13 @@ pub async fn athena_git_diff(state: tauri::State<'_, Core>, root: String, path: 
     tauri::async_runtime::spawn_blocking(move || athena_git::versions(&dir, &path)).await.map_err(|_| "Falha ao consultar o Git")?
 }
 
+/// Desfaz as alterações sem commit de um arquivo; a versão de agora fica na lixeira da raiz.
+#[tauri::command]
+pub async fn athena_git_discard(state: tauri::State<'_, Core>, root: String, path: String) -> Result<(), String> {
+    let dir = state.athena_path(&state.prefs()?, &root)?;
+    tauri::async_runtime::spawn_blocking(move || athena_git::discard(&dir, &path)).await.map_err(|_| "Falha ao desfazer")?
+}
+
 /// Sincronizar agora (commit, puxar e enviar, conforme o obsidian-git do cofre).
 #[tauri::command]
 pub async fn athena_git_sync(state: tauri::State<'_, Core>, root: String) -> Result<athena_git::Outcome, String> {
@@ -979,12 +986,23 @@ pub async fn athena_unprotect(app: tauri::AppHandle, state: tauri::State<'_, Cor
     Ok(count)
 }
 
-/// Troca a senha de um item protegido.
+/// Troca a senha de um item protegido; com `rotate`, troca também a chave dos dados (recifra tudo)
+/// e a sessão aberta passa a usar a chave nova.
 #[tauri::command]
-pub async fn athena_change_password(state: tauri::State<'_, Core>, root: String, path: String, current: String, password: String) -> Result<(), String> {
+pub async fn athena_change_password(app: tauri::AppHandle, state: tauri::State<'_, Core>, root: String, path: String, current: String, password: String, rotate: Option<bool>) -> Result<(), String> {
+    use tauri::Emitter;
     let target = lock_target(&state.item_root(&root)?, &path).ok_or("Este item não está protegido")?;
-    tauri::async_runtime::spawn_blocking(move || athena_lock::change_password(&target, &current, &password))
-        .await.map_err(|_| "Falha ao trocar a senha")?
+    if rotate != Some(true) {
+        return tauri::async_runtime::spawn_blocking(move || athena_lock::change_password(&target, &current, &password))
+            .await.map_err(|_| "Falha ao trocar a senha")?;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = athena_lock::rotate_key(&target, &current, &password)?;
+        if athena_lock::session(target.path()).is_some() { athena_lock::start_session(target.path(), key); }
+        Ok::<_, String>(())
+    }).await.map_err(|_| "Falha ao trocar a chave")??;
+    let _ = app.emit("notes-updated", json!({"root": root}));
+    Ok(())
 }
 
 /// Arquivo protegido para a lixeira da raiz, ainda cifrado (sem sobrescrever).

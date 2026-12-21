@@ -424,6 +424,21 @@ pub fn chat_request(api: Api, base: &str, secret: &Secret, model: &str, effort: 
     })
 }
 
+/// Pesquisa na web disponível como ferramenta opcional nesta plataforma (o plano do ChatGPT).
+pub fn web_opcional(api: Api, secret: &Secret) -> bool { matches!((api, secret), (Api::ChatGpt, Secret::ChatGpt(_))) }
+
+/// Como `chat_request`, com a pesquisa na web à disposição (não obrigatória) quando `web_opcional`:
+/// a nuvem pesquisa só o que o pedido precisar e os trechos enviados não trouxerem.
+pub fn chat_request_web(api: Api, base: &str, secret: &Secret, model: &str, effort: Option<&str>, system: &str, history: &[(String, String)], message: &str) -> Result<reqwest::RequestBuilder, String> {
+    if let (Api::ChatGpt, Secret::ChatGpt(token)) = (api, secret) {
+        let mut body = responses_body(model, effort, system, history, message);
+        body["tools"] = json!([{"type":"web_search"}]);
+        body["tool_choice"] = json!("auto");
+        return Ok(client()?.post(format!("{OPENAI_API}/responses")).bearer_auth(token).json(&body));
+    }
+    chat_request(api, base, secret, model, effort, system, history, message)
+}
+
 pub fn search_request(platform: &str, secret: &Secret, model: &str, effort: Option<&str>, system: &str, history: &[(String, String)], message: &str) -> Result<reqwest::RequestBuilder, String> {
     let key = match (platform, secret) {
         ("chatgpt", Secret::ChatGpt(token)) | ("openai", Secret::Key(token)) => token,
@@ -808,6 +823,17 @@ pub fn parse_models(api: Api, body: &Value) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pesquisa_opcional_so_no_plano_do_chatgpt() {
+        let corpo = |r: reqwest::RequestBuilder| -> serde_json::Value { serde_json::from_slice(r.build().unwrap().body().unwrap().as_bytes().unwrap()).unwrap() };
+        let plano = Secret::ChatGpt("t".into());
+        assert!(web_opcional(Api::ChatGpt, &plano) && !web_opcional(Api::Compatible, &Secret::Key("k".into())));
+        let v = corpo(chat_request_web(Api::ChatGpt, "", &plano, "m", None, "s", &[], "pedido").unwrap());
+        assert_eq!((v["tools"][0]["type"].as_str(), v["tool_choice"].as_str()), (Some("web_search"), Some("auto")), "pesquisa à disposição, não obrigatória");
+        let v = corpo(chat_request_web(Api::Compatible, "https://exemplo.invalid/v1", &Secret::Key("k".into()), "m", None, "s", &[], "pedido").unwrap());
+        assert!(v.get("tools").is_none(), "sem pesquisa nas outras plataformas");
+    }
+
     #[test]
     fn modelo_rapido_prefere_terra_depois_luna() {
         let cat = |ids: &[&str]| ids.iter().map(|i| (i.to_string(), i.to_string())).collect::<Vec<_>>();

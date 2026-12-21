@@ -457,7 +457,8 @@ pub fn escolher(fontes: &[Fonte], lidas: &HashSet<String>, quantas: usize, por_d
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Pagina { pub url: String, pub titulo: String, pub descricao: String, pub blocos: Vec<String>, pub links: Vec<(String, String)>, pub bytes: usize,
     /// Página que não abriu e entrou só com o texto que o buscador mostrou dela (o motivo).
-    pub pelo_buscador: Option<String> }
+    pub pelo_buscador: Option<String>,
+    pub video: Option<super::odin_video::Video> }
 
 /// Página que não abriu (bloqueio, só JavaScript, quase sem texto), mas com um texto bom no
 /// buscador: entra com esse texto, para não perder a fonte.
@@ -565,14 +566,14 @@ pub async fn ler(client: &reqwest::Client, url: &str) -> Leitura {
         p
     }).await;
     match pagina {
-        Ok(p) if p.blocos.iter().map(String::len).sum::<usize>() >= 120 => Leitura::Lida(p),
+        Ok(p) if p.video.is_some() || p.blocos.iter().map(String::len).sum::<usize>() >= 120 => Leitura::Lida(p),
         Ok(p) if p.blocos.is_empty() && p.links.len() < 3 => Leitura::Bloqueada("a página só abre com JavaScript".into()),
         Ok(_) => Leitura::Falhou("quase sem texto".into()),
         Err(_) => Leitura::Falhou("não deu para ler".into()),
     }
 }
 
-fn captcha(corpo: &str) -> bool {
+pub(super) fn captcha(corpo: &str) -> bool {
     // O corte cai sempre entre letras (uma letra acentuada tem mais de um byte).
     let fim = (0..=corpo.len().min(60_000)).rev().find(|&i| corpo.is_char_boundary(i)).unwrap_or(0);
     let inicio = &corpo[..fim];
@@ -602,7 +603,7 @@ const MAX_ANINHAMENTO: usize = 1000;
 
 /// O HTML até onde o aninhamento aproximado passa de `MAX_ANINHAMENTO` (contagem linear das tags;
 /// vazias, as que se fecham sozinhas, comentários, scripts e estilos não contam).
-fn cortar_aninhamento(html: &str) -> &str {
+pub(super) fn cortar_aninhamento(html: &str) -> &str {
     const SEM_FECHO: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
         "p", "li", "dt", "dd", "option", "optgroup", "tr", "td", "th", "thead", "tbody", "tfoot", "rb", "rt", "rp", "colgroup", "caption", "!doctype"];
     let bytes = html.as_bytes();
@@ -661,7 +662,9 @@ pub fn extrair(html: &str, url: &str) -> Pagina {
         if endereco_publico(&abs) && ja.insert(chave(&abs)) { links.push((abs, texto)); }
         if links.len() >= 400 { break; }
     }
-    Pagina { url: url.to_string(), titulo: entidades(&titulo), descricao: entidades(&descricao), blocos, links, bytes: html.len(), pelo_buscador: None }
+    let titulo = entidades(&titulo);
+    let video = super::odin_video::extrair(&doc, &titulo);
+    Pagina { url: url.to_string(), titulo, descricao: entidades(&descricao), blocos, links, video, bytes: html.len(), pelo_buscador: None }
 }
 
 /// Profundidade máxima lida: uma página com milhares de elementos aninhados estouraria a pilha

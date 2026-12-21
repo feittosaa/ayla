@@ -1,91 +1,145 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { MergeView } from '@codemirror/merge';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { EditorState, Transaction } from '@codemirror/state';
+import { EditorView, drawSelection, keymap, lineNumbers } from '@codemirror/view';
 import { errorText, native } from '../services/Desktop';
-import { changedSpan, collapse, counts, sideBySide, type Row } from '../services/Diff';
+import { counts, sideBySide } from '../services/Diff';
 
 type Versions = { before: string | null; after: string | null; binary: boolean; too_big: boolean };
+type Disk = { content: string; modified: number };
 
-/** Alterações de um arquivo ainda sem commit, lado a lado: à esquerda o último commit, à direita
- * o arquivo agora. Removido em vermelho, adicionado em verde; numa linha alterada, o trecho que
- * mudou fica mais forte. Trechos iguais longos ficam recolhidos. `revision` recarrega. */
-export default function AthenaDiff({ root, path, revision }: { root: string; path: string; revision: number }) {
+/** Alterações de um arquivo ainda sem commit, lado a lado (como no VS Code): à esquerda o último
+ * commit, só leitura; à direita o arquivo agora, editável direto como uma nota (pedido do usuário,
+ * 17/12/2026), salvo sozinho. A comparação se refaz enquanto se digita; trechos iguais longos ficam
+ * recolhidos. `revision` recarrega quando nada estiver por salvar. */
+export default function AthenaDiff({ root, path, revision, onSaved }: { root: string; path: string; revision: number; onSaved?: () => void }) {
   const [versions, setVersions] = useState<Versions | null>(null);
+  const [now, setNow] = useState('');
   const [error, setError] = useState('');
-  const [opened, setOpened] = useState<Set<number>>(new Set());
-  // Edição direta na coluna "Agora" (pedido do usuário, 12/12/2026): uma linha por vez.
-  const [editing, setEditing] = useState<{ n: number; original: string; text: string } | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [local, setLocal] = useState(0);
+  const [status, setStatus] = useState('');
+  const host = useRef<HTMLDivElement>(null);
+  const merge = useRef<MergeView | null>(null);
+  const stamp = useRef<number | null>(null);
+  const dirty = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saving = useRef<Promise<void> | null>(null);
+  const saved = useRef(onSaved);
+  useEffect(() => { saved.current = onSaved; });
+
+  const load = useCallback(async () => {
+    const v = await native<Versions>('athena_git_diff', { root, path });
+    let disk: Disk | null = null;
+    if (v.after !== null && !v.binary && !v.too_big) disk = await native<Disk>('athena_read', { root, path });
+    return { v, disk };
+  }, [root, path]);
+
+  /** Grava o lado direito. `closing` traz o texto final quando o editor já foi desmontado. */
+  const save = useCallback(async (closing?: string) => {
+    while (saving.current) await saving.current;
+    const view = merge.current?.b;
+    if (!dirty.current || (!view && closing === undefined)) return;
+    const text = closing ?? view!.state.doc.toString();
+    const write = (async () => {
+      try {
+        stamp.current = await native<number>('athena_write', { root, path, content: text, expected: stamp.current });
+        if (!view || view.state.doc.toString() === text) { dirty.current = false; setStatus('Salva'); }
+        setNow(text); setError(''); saved.current?.();
+      } catch (e) {
+        // Mudou fora daqui (outra aba, outro programa): mostra o aviso e volta ao que está no disco.
+        dirty.current = false; setError(errorText(e));
+        try { const { disk } = await load(); if (disk && view) { stamp.current = disk.modified; replace(view, disk.content); setNow(disk.content); } } catch { /* o aviso já está na tela */ }
+      }
+    })();
+    saving.current = write;
+    try { await write; } finally { saving.current = null; }
+  }, [root, path, load]);
+  const flush = useCallback(async () => {
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    await save();
+  }, [save]);
+
+  // Carrega (e recarrega por `revision`) sem atropelar o que ainda está sendo digitado.
   useEffect(() => {
+    if (dirty.current) return;
     let live = true;
-    native<Versions>('athena_git_diff', { root, path }).then(v => { if (live) { setError(''); setVersions(v); setOpened(new Set()); } }).catch(e => { if (live) setError(errorText(e)); });
+    load().then(({ v, disk }) => {
+      if (!live || dirty.current) return;
+      setError(''); setVersions(v);
+      stamp.current = disk?.modified ?? null;
+      setNow(disk?.content ?? v.after ?? '');
+      const m = merge.current;
+      if (m && disk) {
+        if (m.a.state.doc.toString() !== (v.before ?? '')) replace(m.a, v.before ?? '');
+        if (m.b.state.doc.toString() !== disk.content) replace(m.b, disk.content);
+      }
+    }).catch(e => { if (live) setError(errorText(e)); });
     return () => { live = false; };
-  }, [root, path, revision, local]);
-  const rows = useMemo(() => versions && !versions.binary && !versions.too_big ? sideBySide(versions.before, versions.after) : [], [versions]);
-  const shown = useMemo(() => collapse(rows), [rows]);
-  const total = counts(rows);
+  }, [load, revision]);
+
+  const text = versions && !versions.binary && !versions.too_big;
+  const editable = !!text && versions.after !== null;
+  // Monta o editor uma vez por arquivo, quando a primeira leitura chega.
+  useEffect(() => {
+    if (!text || !host.current || merge.current) return;
+    const common = [lineNumbers(), EditorView.lineWrapping, drawSelection(), EditorView.contentAttributes.of({ spellcheck: 'false' })];
+    merge.current = new MergeView({
+      parent: host.current,
+      a: { doc: versions.before ?? '', extensions: [common, EditorState.readOnly.of(true), EditorView.editable.of(false)] },
+      b: {
+        doc: now,
+        extensions: editable
+          ? [common, history(), keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+            EditorView.updateListener.of(u => {
+              if (!u.docChanged || !u.transactions.some(t => t.isUserEvent('input') || t.isUserEvent('delete') || t.isUserEvent('undo') || t.isUserEvent('redo') || t.isUserEvent('move'))) return;
+              dirty.current = true; setStatus('Salvando…');
+              if (timer.current) clearTimeout(timer.current);
+              timer.current = setTimeout(() => void save(), 700);
+            }),
+            EditorView.domEventHandlers({ blur: () => { void flush(); } })]
+          : [common, EditorState.readOnly.of(true), EditorView.editable.of(false)],
+      },
+      gutter: true,
+      highlightChanges: true,
+      collapseUnchanged: { margin: 3, minSize: 6 },
+    });
+  }, [text, editable, versions, now, save, flush]);
+  // Ao fechar a aba, salva o pendente e desmonta o editor.
+  useEffect(() => () => {
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    const m = merge.current; merge.current = null;
+    const last = m?.b.state.doc.toString();
+    m?.destroy();
+    if (last !== undefined) void save(last);
+  }, [save]);
 
   if (error && !versions) return <div className="note-scroll"><p role="alert" className="app-error">{error}</p></div>;
   if (!versions) return <div className="note-scroll" aria-busy="true" />;
+  const rows = text ? sideBySide(versions.before, now) : [];
+  const total = counts(rows);
   const state = versions.before === null && versions.after === null ? 'Sem alterações neste arquivo.'
     : versions.binary ? 'Este arquivo não é texto (imagem, PDF…): não dá para comparar linha a linha.'
     : versions.too_big ? 'Arquivo grande demais para comparar aqui.'
     : !rows.some(r => r.kind !== 'same') ? 'O conteúdo é igual ao do último commit.' : '';
-  const editable = versions.after !== null && !versions.binary && !versions.too_big;
-  async function save() {
-    if (!editing || saving) return;
-    if (editing.text === editing.original) { setEditing(null); return; }
-    setSaving(true);
-    try {
-      // Relê a nota agora: só troca a linha se ela ainda for a que estava na tela.
-      const atual = await native<{ content: string; modified: number }>('athena_read', { root, path });
-      const quebra = atual.content.includes('\r\n') ? '\r\n' : '\n';
-      const linhas = atual.content.split(/\r?\n/);
-      if (linhas[editing.n - 1] !== editing.original) throw new Error('A nota mudou enquanto você editava. Recarreguei a comparação; edite de novo.');
-      linhas.splice(editing.n - 1, 1, ...editing.text.split(/\r?\n/));
-      await native('athena_write', { root, path, content: linhas.join(quebra), expected: atual.modified });
-      setEditing(null); setError('');
-    } catch (e) { setError(errorText(e)); setEditing(null); }
-    finally { setSaving(false); setLocal(x => x + 1); }
-  }
-  const cell = (side: 'left' | 'right', r: Row) => {
-    const s = r[side];
-    if (!s) return <><span className="diff-n" /><span className="diff-text empty" /></>;
-    if (side === 'right' && editable && editing?.n === s.n) {
-      return <><span className="diff-n">{s.n}</span><textarea className="diff-text diff-edit" autoFocus aria-label={`Editar a linha ${s.n}`} disabled={saving}
-        rows={Math.max(1, Math.ceil(editing.text.length / 70))} value={editing.text}
-        onChange={e => setEditing({ ...editing, text: e.target.value })} onBlur={() => void save()}
-        onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); setEditing(null); } else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void save(); } }} /></>;
-    }
-    let text: React.ReactNode = s.text || ' ';
-    if (r.kind === 'changed' && r.left && r.right) {
-      const span = changedSpan(r.left.text, r.right.text);
-      const end = side === 'left' ? span.beforeEnd : span.afterEnd;
-      if (end > span.start) text = <>{s.text.slice(0, span.start)}<mark>{s.text.slice(span.start, end)}</mark>{s.text.slice(end)}</>;
-    }
-    if (side === 'right' && editable) {
-      return <><span className="diff-n">{s.n}</span><span className="diff-text diff-editable" role="button" tabIndex={0} title="Clique para editar esta linha"
-        onClick={() => setEditing({ n: s.n, original: s.text, text: s.text })}
-        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); setEditing({ n: s.n, original: s.text, text: s.text }); } }}>{text}</span></>;
-    }
-    return <><span className="diff-n">{s.n}</span><span className="diff-text">{text}</span></>;
-  };
   return <div className="note-scroll athena-diff">
     <header className="diff-head">
       <h2>{path}</h2>
       <p>
         {versions.before === null ? 'Arquivo novo' : versions.after === null ? 'Arquivo apagado' : 'Alterado desde o último commit'}
         {rows.length > 0 && <> · <span className="diff-del">−{total.removed}</span> <span className="diff-add">+{total.added}</span></>}
+        {status && <> · {status}</>}
       </p>
       {error && <p role="alert" className="app-error">{error}</p>}
-      {editable && !state && <p className="panel-muted">Clique numa linha de “Agora” para editá-la: Enter salva, Shift+Enter quebra a linha, Esc cancela.</p>}
+      {state && <p className="panel-muted">{state}</p>}
     </header>
-    {state ? <p className="panel-muted">{state}</p> : <div className="diff-grid" role="table" aria-label={`Alterações de ${path}`}>
-      <div className="diff-row diff-titles" role="row"><span role="columnheader">Último commit</span><span role="columnheader">Agora</span></div>
-      {shown.map((item, i) => item.kind === 'gap'
-        ? opened.has(i)
-          ? <Fragment key={i}>{item.rows.map((r, k) => <div key={k} className="diff-row same" role="row">{cell('left', r)}{cell('right', r)}</div>)}</Fragment>
-          : <button key={i} type="button" className="diff-gap" onClick={() => setOpened(prev => new Set(prev).add(i))}>{item.rows.length} linhas iguais · mostrar</button>
-        : <div key={i} className={`diff-row ${item.kind}`} role="row">{cell('left', item)}{cell('right', item)}</div>)}
+    {text && <div className="diff-grid" role="group" aria-label={`Alterações de ${path}`}>
+      <div className="diff-titles"><span>Último commit</span><span>Agora{editable ? ' · editável' : ''}</span></div>
+      <div ref={host} className="diff-merge" />
     </div>}
   </div>;
+}
+
+/** Troca o texto inteiro do editor sem entrar no desfazer nem disparar o salvamento. */
+function replace(view: EditorView, doc: string) {
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc }, annotations: Transaction.addToHistory.of(false) });
 }

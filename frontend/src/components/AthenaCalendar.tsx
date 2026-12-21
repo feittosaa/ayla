@@ -7,12 +7,12 @@ import { alertFrom, alertMinutes, alertsLabel, layoutBars, maskDate, maskTime, m
 import './AthenaCalendar.css';
 
 /** Uma ocorrência num dia (os itens que repetem aparecem em cada dia). */
-type Item = { id: string; text: string; date: string; time: string | null; repeat: string; notify: boolean; past: boolean; start_date: string; repeat_label: string; alerts: number[]; end_date: string; days: number; free: boolean };
+type Item = { id: string; text: string; date: string; time: string | null; repeat: string; notify: boolean; past: boolean; start_date: string; repeat_label: string; alerts: number[]; end_date: string; days: number; free: boolean; urgent: boolean };
 type Holiday = { data: string; nome: string; tipo: 'nacional' | 'estadual' | 'municipal' | 'facultativo' };
 type Range = { items: Item[]; notes: string[]; holidays?: Holiday[] };
 const HOLIDAY_KIND: Record<Holiday['tipo'], string> = { nacional: 'Feriado nacional', estadual: 'Feriado estadual', municipal: 'Feriado municipal', facultativo: 'Ponto facultativo' };
 /** Data e hora como digitadas (DD/MM/AAAA e HH:MM, 24 h); convertidas ao salvar. */
-type Draft = { id: string | null; text: string; date: string; end: string; allDay: boolean; time: string; repeat: string; alerts: Alert[]; free: boolean };
+type Draft = { id: string | null; text: string; date: string; end: string; allDay: boolean; time: string; repeat: string; alerts: Alert[]; free: boolean; urgent: boolean };
 const UNITS: [AlertUnit, string][] = [['na-hora', 'Na hora do evento'], ['minutos', 'Minutos antes'], ['horas', 'Horas antes'], ['dias', 'Dias antes']];
 
 const WEEK = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
@@ -35,7 +35,7 @@ function weeksFrom(start: Date): string[] {
 }
 /** Formulário vazio de evento (dia todo) ou lembrete (9h, aviso na hora) no dia `date`. */
 function newDraft(reminder: boolean, date: string): Draft {
-  return { id: null, text: '', date: showDate(date), end: '', allDay: !reminder, time: reminder ? '09:00' : '', repeat: 'none', alerts: reminder ? [{ unit: 'na-hora', amount: 1 }] : [], free: false };
+  return { id: null, text: '', date: showDate(date), end: '', allDay: !reminder, time: reminder ? '09:00' : '', repeat: 'none', alerts: reminder ? [{ unit: 'na-hora', amount: 1 }] : [], free: false, urgent: false };
 }
 
 /** Quanto a roda precisa andar para descer uma semana (o touchpad manda passos pequenos). */
@@ -142,7 +142,7 @@ export default function AthenaCalendar({ onClose, onOpenDay }: { onClose: () => 
   // A grade é contínua: escolher um dia não pula de mês (ele já está à vista).
   const pick = (date: string) => { setSelected(date); setDraft(null); };
 
-  const edit = (item: Item) => setDraft({ id: item.id, text: item.text, date: showDate(item.start_date), end: item.days > 1 ? showDate(addDays(item.start_date, item.days - 1)) : '', allDay: !item.time, time: item.time ?? '', repeat: item.repeat, alerts: [...item.alerts].sort((a, b) => b - a).map(alertFrom), free: item.free });
+  const edit = (item: Item) => setDraft({ id: item.id, text: item.text, date: showDate(item.start_date), end: item.days > 1 ? showDate(addDays(item.start_date, item.days - 1)) : '', allDay: !item.time, time: item.time ?? '', repeat: item.repeat, alerts: [...item.alerts].sort((a, b) => b - a).map(alertFrom), free: item.free, urgent: item.urgent });
   const setAlert = (index: number, change: Partial<Alert>) => draft && setDraft({ ...draft, alerts: draft.alerts.map((a, k) => k === index ? { ...a, ...change } : a) });
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -158,7 +158,7 @@ export default function AthenaCalendar({ onClose, onOpenDay }: { onClose: () => 
     if (!draft.allDay && !time) { setError('Hora inválida: use o formato de 24 horas, por exemplo 15:30.'); return; }
     if (alerts.some(m => m === null)) { setError('Aviso inválido: informe um número inteiro maior que zero (até 365 dias).'); return; }
     try {
-      await native('calendar_save', { id: draft.id, text: draft.text, date, endDate: end && end !== date ? end : null, time, repeat: draft.repeat, alerts, free: draft.allDay && draft.free });
+      await native('calendar_save', { id: draft.id, text: draft.text, date, endDate: end && end !== date ? end : null, time, repeat: draft.repeat, alerts, free: draft.allDay && draft.free, urgent: draft.urgent && alerts.length > 0 });
       setDraft(null); load();
     } catch (e) { setError(errorText(e)); }
   }
@@ -198,7 +198,7 @@ export default function AthenaCalendar({ onClose, onOpenDay }: { onClose: () => 
             <span className="calendar-number">{parse(date).getDate()}{notes.has(date) && <FileIcon size={11} />}</span>
             {dayHolidays.map(h => <span key={h.nome} className={`calendar-chip holiday ${h.tipo}`} title={`${h.nome} · ${HOLIDAY_KIND[h.tipo]}`}>{h.nome}</span>)}
             {reserved > 0 && <span className="calendar-lanes" style={{ height: reserved * 20 }} />}
-            {items.slice(0, room).map((item, k) => <span key={`${item.id}-${k}`} className={['calendar-chip', item.free ? 'free' : '', item.notify ? 'reminder' : '', item.past ? 'past' : ''].join(' ')}>{item.time && <b>{item.time}</b>}{item.text}</span>)}
+            {items.slice(0, room).map((item, k) => <span key={`${item.id}-${k}`} className={['calendar-chip', item.free ? 'free' : '', item.notify ? 'reminder' : '', item.urgent ? 'urgent' : '', item.past ? 'past' : ''].join(' ')}>{item.time && <b>{item.time}</b>}{item.text}</span>)}
             {items.length > room && <span className="calendar-more">+{items.length - room}</span>}
           </button>;
         })}
@@ -221,7 +221,7 @@ export default function AthenaCalendar({ onClose, onOpenDay }: { onClose: () => 
           {!dayItems.length && <li className="panel-muted">Nada marcado neste dia.</li>}
           {dayItems.map((item, k) => <li key={`${item.id}-${k}`} className={item.past ? 'past' : ''}>
             <span className={item.days > 1 ? 'calendar-when range' : 'calendar-when'}>{item.days > 1 ? `${shortDay(item.date)} – ${shortDay(item.end_date)}` : item.time ?? 'Dia todo'}</span>
-            <span className="calendar-what"><b>{item.text}</b><small>{[item.free ? 'Período livre' : '', item.days > 1 ? `${item.days} dias` : '', item.notify ? `Aviso ${alertsLabel(item.alerts)}` : item.free ? '' : 'Evento sem aviso', item.repeat_label.replace(/[()]/g, '')].filter(Boolean).join(' · ')}</small></span>
+            <span className="calendar-what"><b>{item.text}</b><small>{[item.urgent ? 'Urgente' : '', item.free ? 'Período livre' : '', item.days > 1 ? `${item.days} dias` : '', item.notify ? `Aviso ${alertsLabel(item.alerts)}` : item.free ? '' : 'Evento sem aviso', item.repeat_label.replace(/[()]/g, '')].filter(Boolean).join(' · ')}</small></span>
             <span className="row-actions">
               <button className="icon-button" aria-label={`Editar ${item.text}`} data-tip="Editar" onClick={() => edit(item)}><PencilIcon size={15} /></button>
               <Confirm className="ghost-button" ariaLabel={`Apagar ${item.text}`} question={item.repeat !== 'none' ? 'Apagar este item e todas as repetições?' : 'Apagar este item do calendário?'} confirm="Apagar" onConfirm={() => remove(item.id)}>Apagar</Confirm>
@@ -252,6 +252,7 @@ export default function AthenaCalendar({ onClose, onOpenDay }: { onClose: () => 
               {alert.unit !== 'na-hora' && <input aria-label={`Quantos ${alert.unit} antes`} type="number" min={1} max={alert.unit === 'dias' ? 365 : alert.unit === 'horas' ? 8760 : 525600} value={Number.isFinite(alert.amount) ? alert.amount : ''} onChange={e => setAlert(k, { amount: e.target.valueAsNumber })} />}
               <button type="button" className="icon-button" aria-label={`Tirar o aviso ${k + 1}`} data-tip="Tirar aviso" onClick={() => setDraft({ ...draft, alerts: draft.alerts.filter((_, i) => i !== k) })}><CloseIcon size={14} /></button>
             </div>)}
+            {draft.alerts.length > 0 && <label className="calendar-check"><input type="checkbox" checked={draft.urgent} onChange={e => setDraft({ ...draft, urgent: e.target.checked })} />Urgente: aparece num modal grande na tela até marcar Feito (também ao ligar o computador)</label>}
             {draft.alerts.length < 5 && <button type="button" className="ghost-button calendar-add-alert" onClick={() => setDraft({ ...draft, alerts: [...draft.alerts, draft.alerts.some(a => a.unit === 'na-hora') ? { unit: 'horas', amount: 1 } : { unit: 'na-hora', amount: 1 }] })}><PlusIcon size={14} />Adicionar aviso</button>}
           </fieldset>
           {draft.id && draft.repeat !== 'none' && <p className="panel-muted">A mudança vale para todas as repetições.</p>}

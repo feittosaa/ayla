@@ -898,9 +898,11 @@ async fn plano_pela_nuvem(state: &Core, prefs: &Preferences, model: &models::Mod
     Some(plano)
 }
 
-/// Pastas do dia a dia com as subpastas (e as de dentro delas: "Wallpapers/Animated"), para o
-/// plano usar caminhos reais, e o que chegou em Downloads nas últimas 48 h ("os que eu baixei").
-fn pastas_texto() -> String {
+/// Pastas liberadas para o Hand com as subpastas (e as de dentro delas: "Wallpapers/Animated"),
+/// para o plano usar caminhos reais, e o que chegou em Downloads nas últimas 48 h ("os que eu
+/// baixei"). Antes saíam sempre as pastas padrão: uma pasta liberada à parte fazia o modelo
+/// inventar o caminho (achado em 17/12/2026).
+fn pastas_texto(liberadas: &[PathBuf]) -> String {
     let subpastas = |dir: &std::path::Path, limite: usize| -> Vec<(String, PathBuf)> {
         let mut subs: Vec<(String, PathBuf)> = fs::read_dir(dir).into_iter().flatten().flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
@@ -909,7 +911,7 @@ fn pastas_texto() -> String {
         subs.truncate(limite);
         subs
     };
-    let mut texto = hand::default_folders().iter().map(|folder| {
+    let mut texto = liberadas.iter().map(|folder| {
         let subs: Vec<String> = subpastas(folder, 30).into_iter().map(|(nome, caminho)| {
             let dentro: Vec<String> = subpastas(&caminho, 8).into_iter().map(|(n, _)| n).collect();
             if dentro.is_empty() { nome } else { format!("{nome} [{}]", dentro.join(", ")) }
@@ -931,7 +933,8 @@ pub(super) async fn planejar_tarefa(state: &Core, objetivo: &str, contexto: &str
     let model = models::choose(&state.models()?, Capability::Text, state.budget(&prefs), prefs.context_tokens, None)
         .map_err(|_| "Para operar o computador, prepare um modelo local em Configurações")?;
     let janelas = tauri::async_runtime::spawn_blocking(janelas_lista).await.unwrap_or_default();
-    let pastas = tauri::async_runtime::spawn_blocking(pastas_texto).await.unwrap_or_default();
+    let liberadas = allowed(state)?;
+    let pastas = tauri::async_runtime::spawn_blocking(move || pastas_texto(&liberadas)).await.unwrap_or_default();
     // A pasta dita pelo nome ("minha pasta de wallpapers animados"): o caminho real, achado aqui.
     let citada = hand::pasta_citada(objetivo).and_then(|nome| allowed(state).ok().and_then(|f| hand::pasta_com_subpasta(&format!("pasta {nome}"), &f)).map(|p| (nome, p)));
     let contexto = match citada {
@@ -1241,6 +1244,18 @@ pub async fn hand_abas_pelo_zen(state: tauri::State<'_, Core>, id: String, abas:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plano_recebe_as_pastas_liberadas_com_subpastas() {
+        let dir = std::env::temp_dir().join(format!("ayla-hand-pastas-{}", store::id()));
+        fs::create_dir_all(dir.join("liberada/sub/dentro")).unwrap();
+        fs::create_dir_all(dir.join("liberada/.oculta")).unwrap();
+        let texto = pastas_texto(&[dir.join("liberada")]);
+        assert!(texto.starts_with(&format!("{} (subpastas: sub [dentro])", dir.join("liberada").display())), "{texto}");
+        assert!(!texto.contains(".oculta"));
+        assert!(pastas_texto(&[]).is_empty() || pastas_texto(&[]).starts_with("\nBaixados"), "sem pastas liberadas, nenhuma inventada");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn contexto_da_conversa_para_o_proximo_pedido() {

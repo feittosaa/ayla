@@ -24,12 +24,14 @@ export type LockResult = string | void;
 /** Formulário de senha das pastas protegidas da Athena (num diálogo ou dentro de uma aba). */
 function LockForm({ mode, folder, file = false, git, recovery, onSubmit, onCancel, onForgot, autoFocus = true }: {
   mode: LockMode; folder: string; file?: boolean; git?: boolean; recovery?: boolean; autoFocus?: boolean;
-  onSubmit: (secret: string, next: string) => Promise<LockResult>; onCancel?: () => void; onForgot?: () => void;
+  onSubmit: (secret: string, next: string, rotate: boolean) => Promise<LockResult>; onCancel?: () => void; onForgot?: () => void;
 }) {
   const [secret, setSecret] = useState('');
   const [next, setNext] = useState('');
   const [repeat, setRepeat] = useState('');
   const [aware, setAware] = useState(false);
+  // Trocar também a chave dos dados: marcado por padrão quando há Git (a proteção antiga fica no histórico).
+  const [rotate, setRotate] = useState(Boolean(git));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const name = folder.slice(folder.lastIndexOf('/') + 1);
@@ -42,7 +44,7 @@ function LockForm({ mode, folder, file = false, git, recovery, onSubmit, onCance
     event.preventDefault();
     if (busy || !secret || problem) return;
     setBusy(true); setError('');
-    try { await onSubmit(secret, next); } catch (e) { setError(errorText(e)); setBusy(false); }
+    try { await onSubmit(secret, next, mode === 'password' && rotate); } catch (e) { setError(errorText(e)); setBusy(false); }
   }
   return <form className="lock-form" onSubmit={e => void submit(e)}>
     {mode === 'protect' && <>
@@ -65,6 +67,7 @@ function LockForm({ mode, folder, file = false, git, recovery, onSubmit, onCance
           <input type="password" autoFocus={autoFocus} autoComplete={mode === 'protect' ? 'new-password' : 'current-password'} value={secret} onChange={e => setSecret(e.target.value)} /></label>}
     {(mode === 'password' || mode === 'recover') && <label>Nova senha<input type="password" autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} /></label>}
     {choosing && <label>Repita a {mode === 'protect' ? '' : 'nova '}senha<input type="password" autoComplete="new-password" value={repeat} onChange={e => setRepeat(e.target.value)} /></label>}
+    {mode === 'password' && <label className="lock-aware"><input type="checkbox" checked={rotate} onChange={e => setRotate(e.target.checked)} /> Trocar também a chave dos dados (recomendado se a senha antiga vazou). Os arquivos são recifrados e a senha antiga deixa de abri-los{git ? '; versões que já estão no histórico do Git continuam abrindo com ela' : ''}.</label>}
     {mode === 'protect' && <label className="lock-aware"><input type="checkbox" checked={aware} onChange={e => setAware(e.target.checked)} /> Entendo que, sem a senha e sem a chave de recuperação, os arquivos não podem ser recuperados.</label>}
     {(error || (secret && problem)) && <p role="alert" className="lock-error">{error || problem}</p>}
     <div className="row-actions">
@@ -94,7 +97,7 @@ export function RecoveryCode({ code, onDone }: { code: string; onDone: () => voi
 
 export function LockDialog(props: {
   mode: LockMode; folder: string; file?: boolean; git?: boolean; recovery?: boolean;
-  onSubmit: (mode: LockMode, secret: string, next: string) => Promise<LockResult>; onClose: () => void;
+  onSubmit: (mode: LockMode, secret: string, next: string, rotate: boolean) => Promise<LockResult>; onClose: () => void;
 }) {
   const [mode, setMode] = useState(props.mode);
   const [code, setCode] = useState<string | null>(null);
@@ -106,7 +109,7 @@ export function LockDialog(props: {
       {code
         ? <RecoveryCode code={code} onDone={props.onClose} />
         : <LockForm key={mode} mode={mode} folder={props.folder} file={props.file} git={props.git} recovery={props.recovery} onCancel={props.onClose} onForgot={() => setMode('recover')}
-            onSubmit={async (secret, next) => { const result = await props.onSubmit(mode, secret, next); if (result) setCode(result); else props.onClose(); }} />}
+            onSubmit={async (secret, next, rotate) => { const result = await props.onSubmit(mode, secret, next, rotate); if (result) setCode(result); else props.onClose(); }} />}
     </div>
   </div>;
 }

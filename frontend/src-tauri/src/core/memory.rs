@@ -140,14 +140,21 @@ pub fn fuse(vector_hits: &[(String, f64)], text_hits: &[String], limit: usize) -
 }
 
 /// Bloco acrescentado ao prompt de sistema em respostas locais.
-pub fn context_block(facts: &[Fact]) -> Option<String> {
+/// Bloco das respostas locais. Memórias de um projeto diferente do atual vêm marcadas com o nome
+/// dele (`projeto` devolve o nome pelo id), para a resposta saber de onde cada uma é.
+pub fn context_block(facts: &[Fact], atual: Option<&str>, projeto: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     if facts.is_empty() {
         return None;
     }
-    let lines: Vec<String> = facts.iter().map(|f| format!("- {}", f.content)).collect();
+    let mut marcadas = false;
+    let lines: Vec<String> = facts.iter().map(|f| match f.project_id.as_deref().filter(|p| Some(*p) != atual).and_then(projeto) {
+        Some(nome) => { marcadas = true; format!("- [projeto {nome}] {}", f.content) }
+        None => format!("- {}", f.content),
+    }).collect();
     Some(format!(
-        "\n\nMemórias locais sobre o usuário (use apenas quando forem relevantes ao pedido; não as recite nem invente outras):\n{}",
-        lines.join("\n")
+        "\n\nMemórias locais sobre o usuário (use apenas quando forem relevantes ao pedido; não as recite nem invente outras):\n{}{}",
+        lines.join("\n"),
+        if marcadas { "\nAs marcadas com [projeto …] são daquele projeto: diga de qual projeto é quando usar uma delas e não as aplique a outro projeto, jogo ou sistema." } else { "" }
     ))
 }
 
@@ -395,7 +402,14 @@ mod tests {
         assert!(explicit_command("Ayla, lembre que eu odeio coentro"));
         assert!(explicit_command("Pode esquecer meu endereço"));
         assert!(!explicit_command("Você lembra do filme?"));
-        assert!(context_block(&[]).is_none());
-        assert!(context_block(&[fact("a", "O usuário é vegetariano.")]).unwrap().contains("- O usuário é vegetariano."));
+        let nome = |id: &str| (id == "p1").then(|| "Wilderfeast".to_string());
+        assert!(context_block(&[], None, &nome).is_none());
+        let geral = context_block(&[fact("a", "O usuário é vegetariano.")], None, &nome).unwrap();
+        assert!(geral.contains("- O usuário é vegetariano.") && !geral.contains("[projeto"));
+        let mut bart = fact("b", "Bart e Bor são personagens do usuário.");
+        bart.project_id = Some("p1".into());
+        let fora = context_block(&[bart.clone()], None, &nome).unwrap();
+        assert!(fora.contains("- [projeto Wilderfeast] Bart e Bor") && fora.contains("não as aplique a outro projeto"));
+        assert!(!context_block(&[bart], Some("p1"), &nome).unwrap().contains("[projeto"), "dentro do próprio projeto, sem marca");
     }
 }

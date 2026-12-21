@@ -3,7 +3,8 @@
 //!
 //! Formato, dentro da pasta protegida:
 //! - `.athena-lock.json`: parâmetros do Argon2id, sal e a chave dos dados cifrada com a chave
-//!   derivada da senha (trocar a senha não exige recifrar os arquivos);
+//!   derivada da senha (trocar só a senha não recifra os arquivos; `rotate_key` troca também a
+//!   chave e recifra tudo);
 //! - `<id>.athena`, um por arquivo ou subpasta: `AYLALCK1`, tamanho do cabeçalho (u32), cabeçalho
 //!   cifrado (caminho, tipo, data e tamanho, em JSON) e o conteúdo cifrado. Nomes e pastas também
 //!   ficam cifrados; no disco só aparecem identificadores aleatórios.
@@ -470,6 +471,67 @@ pub fn change_password(target: &Target, current: &str, new: &str) -> Result<(), 
     let (lock, body) = read_target(target)?;
     let key = unwrap(&main_key(&lock), current, MAGIC, "Senha incorreta")?;
     write_target(target, &new_lock(&key, new, lock.recovery, lock.global)?, &body)
+}
+
+/// Troca a senha **e** a chave dos dados: quem tinha a senha antiga (ou uma cópia antiga do
+/// `.athena-lock.json`, como no histórico do Git) não abre mais o que for gravado a partir daqui.
+/// Pasta: cada arquivo é recifrado com a chave nova e um identificador novo, ao lado do antigo, e
+/// conferido; só então a proteção é trocada (ponto único de virada) e os antigos são apagados. Antes
+/// da virada, uma falha deixa tudo como estava. A cópia para a chave de recuperação global é
+/// refeita; um item só com a recuperação antiga (própria) é recusado, para não perdê-la calado.
+/// Devolve a chave nova (a sessão aberta passa a usá-la).
+pub fn rotate_key(target: &Target, current: &str, new: &str) -> Result<Key, String> {
+    check_password(new)?;
+    let (lock, body) = read_target(target)?;
+    let old = unwrap(&main_key(&lock), current, MAGIC, "Senha incorreta")?;
+    if lock.recovery.is_some() && lock.global.is_none() {
+        return Err("Ative a chave de recuperação da Athena antes de trocar a chave deste item".into());
+    }
+    let key = Key(Zeroizing::new(random::<32>()?));
+    let global = match &lock.global {
+        Some(g) => {
+            let public: [u8; 32] = B64.decode(&g.public).ok().and_then(|b| b.try_into().ok()).ok_or("Proteção danificada")?;
+            Some(wrap_global(&public, &key)?)
+        }
+        None => None,
+    };
+    let novo = new_lock(&key, new, None, global)?;
+    match target {
+        Target::File(_) => {
+            let plain = Zeroizing::new(open(&old.0, FILE_MAGIC, &body).ok_or("Arquivo protegido danificado")?);
+            write_target(target, &novo, &seal(&key.0, FILE_MAGIC, &plain)?)?;
+        }
+        Target::Folder(dir) => {
+            let antigos = entries(dir, &old);
+            let mut feitos: Vec<PathBuf> = Vec::new();
+            let desfazer = |feitos: &[PathBuf]| for f in feitos { let _ = fs::remove_file(f); };
+            for entry in &antigos {
+                let corpo = if entry.kind == "file" {
+                    match read(dir, &old, &entry.path) { Ok((b, _)) => Zeroizing::new(b), Err(e) => { desfazer(&feitos); return Err(e); } }
+                } else { Zeroizing::new(Vec::new()) };
+                let id = hex(&random::<16>()?);
+                let mut copia = entry.clone();
+                copia.id = id.clone();
+                let arquivo = file_of(dir, &id);
+                let gravado = encode(&key, &id, &copia, &corpo).and_then(|bytes| write_atomic(&arquivo, &bytes));
+                feitos.push(arquivo);
+                // Confere a cópia antes de seguir.
+                let confere = gravado.and_then(|_| {
+                    let (lida, _) = read_header(&key, &file_of(dir, &id)).ok_or("Falha ao conferir a cópia cifrada")?;
+                    if lida.path != entry.path { return Err("Falha ao conferir a cópia cifrada".to_string()); }
+                    if entry.kind == "file" && read(dir, &key, &entry.path).map(|(b, _)| b.as_slice() == corpo.as_slice()) != Ok(true) {
+                        return Err("Falha ao conferir a cópia cifrada".into());
+                    }
+                    Ok(())
+                });
+                if let Err(e) = confere { desfazer(&feitos); return Err(e); }
+            }
+            // Virada: daqui em diante só a chave nova abre a pasta.
+            if let Err(e) = write_target(target, &novo, &[]) { desfazer(&feitos); return Err(e); }
+            for entry in &antigos { let _ = fs::remove_file(file_of(dir, &entry.id)); }
+        }
+    }
+    Ok(key)
 }
 
 // ---------- Chave de recuperação global ----------
@@ -980,6 +1042,90 @@ mod tests {
         assert!(!is_protected(&dir));
         assert!(fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".athena")));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn trocar_a_chave_recifra_tudo_e_o_lock_antigo_nao_abre_mais() {
+        let root = temp();
+        let dir = root.join("Cofre");
+        fs::create_dir_all(dir.join("Sub/Vazia")).unwrap();
+        fs::write(dir.join("A.md"), "segredo A").unwrap();
+        fs::write(dir.join("Sub/B.md"), "segredo B").unwrap();
+        let (code, public) = new_global().unwrap();
+        protect(&root, "Cofre", "senha antiga 1", &public).unwrap();
+        let target = Target::Folder(dir.clone());
+        // Cópia da proteção antiga, como a que fica no histórico do Git.
+        let lock_antigo = fs::read(dir.join(LOCK_FILE)).unwrap();
+        let chave_antiga = unlock(&target, "senha antiga 1").unwrap();
+        let ids_antigos: Vec<String> = entries(&dir, &chave_antiga).into_iter().map(|e| e.id).collect();
+
+        assert_eq!(rotate_key(&target, "senha errada", "senha nova 22").err().as_deref(), Some("Senha incorreta"));
+        assert!(rotate_key(&target, "senha antiga 1", "curta").is_err());
+        assert_eq!(entries(&dir, &chave_antiga).len(), 4, "recusas não mexem em nada");
+
+        let nova = rotate_key(&target, "senha antiga 1", "senha nova 22").unwrap();
+        let lista: Vec<(String, String)> = entries(&dir, &nova).into_iter().map(|e| (e.path, e.kind)).collect();
+        assert_eq!(lista, [("A.md".into(), "file".into()), ("Sub".into(), "folder".into()), ("Sub/B.md".into(), "file".into()), ("Sub/Vazia".into(), "folder".into())]);
+        assert_eq!(read(&dir, &nova, "Sub/B.md").unwrap().0, b"segredo B");
+        assert!(entries(&dir, &nova).iter().all(|e| !ids_antigos.contains(&e.id)), "identificadores novos");
+        let no_disco = fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "athena")).count();
+        assert_eq!(no_disco, 4, "os cifrados antigos saíram");
+        assert!(entries(&dir, &chave_antiga).is_empty(), "a chave antiga não abre os arquivos novos");
+        assert!(unlock(&target, "senha antiga 1").is_err());
+        assert_eq!(read(&dir, &unlock(&target, "senha nova 22").unwrap(), "A.md").unwrap().0, b"segredo A");
+        // O lock antigo (do histórico do Git) ainda decifra a chave antiga, mas ela não abre mais nada.
+        let velho = root.join("velho");
+        fs::create_dir_all(&velho).unwrap();
+        fs::write(velho.join(LOCK_FILE), &lock_antigo).unwrap();
+        let k = unlock(&Target::Folder(velho), "senha antiga 1").unwrap();
+        assert!(entries(&dir, &k).is_empty() && read(&dir, &k, "A.md").is_err());
+        // A recuperação global continua valendo com a chave nova.
+        let recuperada = recover(&target, &code, "senha depois 333").unwrap();
+        assert_eq!(read(&dir, &recuperada, "A.md").unwrap().0, b"segredo A");
+
+        // Arquivo protegido sozinho.
+        fs::write(root.join("Solo.md"), "só eu").unwrap();
+        protect_file(&root, "Solo.md", "senha antiga 1", &public).unwrap();
+        let solo = Target::File(root.join("Solo.md.athena"));
+        let k_antiga = unlock(&solo, "senha antiga 1").unwrap();
+        let k_nova = rotate_key(&solo, "senha antiga 1", "senha nova 22").unwrap();
+        assert_eq!(file_read(&solo, &k_nova).unwrap(), "só eu".as_bytes());
+        assert!(file_read(&solo, &k_antiga).is_err(), "a chave antiga não abre mais o arquivo");
+        assert_eq!(file_read(&solo, &recover(&solo, &code, "senha depois 333").unwrap()).unwrap(), "só eu".as_bytes());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn trocar_a_chave_recusa_item_so_com_a_recuperacao_antiga_e_desfaz_se_falhar() {
+        let root = temp();
+        let dir = root.join("Cofre");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("A.md"), "segredo").unwrap();
+        let (_, public) = new_global().unwrap();
+        protect(&root, "Cofre", "senha antiga 1", &public).unwrap();
+        let target = Target::Folder(dir.clone());
+        // Simula um item de versão antiga: só a recuperação própria, sem a global.
+        let (mut lock, body) = read_target(&target).unwrap();
+        let key = unlock(&target, "senha antiga 1").unwrap();
+        lock.recovery = Some(wrap("CODIGOANTIGO", &key, RECOVERY_AAD).unwrap());
+        lock.global = None;
+        write_target(&target, &lock, &body).unwrap();
+        assert!(rotate_key(&target, "senha antiga 1", "senha nova 22").err().unwrap().contains("recuperação"));
+        assert_eq!(read(&dir, &unlock(&target, "senha antiga 1").unwrap(), "A.md").unwrap().0, b"segredo", "nada mudou");
+        // Um arquivo cifrado danificado: a troca para antes da virada e não deixa cópias.
+        let (mut lock, body) = read_target(&target).unwrap();
+        lock.recovery = None;
+        write_target(&target, &lock, &body).unwrap();
+        let k = unlock(&target, "senha antiga 1").unwrap();
+        let id = entries(&dir, &k)[0].id.clone();
+        let mut raw = fs::read(file_of(&dir, &id)).unwrap();
+        let n = raw.len();
+        raw[n - 1] ^= 0xff;
+        fs::write(file_of(&dir, &id), &raw).unwrap();
+        assert!(rotate_key(&target, "senha antiga 1", "senha nova 22").is_err());
+        assert!(unlock(&target, "senha antiga 1").is_ok(), "a proteção antiga continua");
+        assert_eq!(fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "athena")).count(), 1, "sem cópias soltas");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

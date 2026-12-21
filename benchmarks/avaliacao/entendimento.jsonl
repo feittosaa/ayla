@@ -234,3 +234,7 @@
 {"id":"rpg-ideias-habilidades","mensagem":"queria ideias de habilidades novas pro Tobias que não sejam traços","esperado":{"ficha":false,"intencao":"conversa"}}
 {"id":"rpg-seguimento-armas","historico":[["user","me lembra quem é o Tobias"],["assistant","Tobias é um dos jogadores da sua campanha, um corsário."]],"mensagem":"e quais armas ele usa?","esperado":{"ficha":false,"consultar":true,"intencao":"conversa"}}
 {"id":"rpg-ficha-mudar","mensagem":"coloca mais 2 em golpear na ficha do Tobias","esperado":{"ficha":true,"intencao":"ficha"}}
+{"id":"mem-rpg-personagem","mensagem":"lembra que no meu RPG de Tormenta o meu personagem é o bardo Kael, um elfo de Tenebra.","esperado":{"intencao":"memoria"}}
+{"id":"mem-guarda-aniversario","mensagem":"guarda que meu aniversário é 3 de maio","esperado":{"intencao":"memoria"}}
+{"id":"mem-esquece","mensagem":"esquece que eu moro em Recife, me mudei","esperado":{"intencao":"memoria"}}
+{"id":"mem-nao-pergunta","mensagem":"você lembra qual é a capital da França?","esperado":{"intencao":"conversa"}}

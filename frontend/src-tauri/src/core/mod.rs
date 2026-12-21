@@ -45,12 +45,16 @@ pub mod design_ai;
 pub mod memory;
 pub mod policy;
 pub mod odin;
+mod odin_catalogos;
+mod odin_video;
+pub mod odin_pdf;
 pub mod shazam;
 pub mod musica;
 pub mod odin_resumo;
 pub mod odin_reversa;
 pub mod research;
 pub mod reminders;
+pub mod trechos;
 pub mod rotinas;
 pub mod preferences;
 

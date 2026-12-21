@@ -27,6 +27,8 @@ type Props = {
   active: boolean;
   compact?: boolean;
   quickOpening?: number | null;
+  /** Muda a cada entrada no projeto pelo menu: abre uma conversa nova. */
+  entering?: number | null;
   onOpenSource?: (source: ProjectSource) => void;
   onDeleted?: () => void;
   onOpenSettings?: (section: string) => void;
@@ -60,7 +62,7 @@ function readPinnedConversations(key: string): string[] {
   } catch { return []; }
 }
 
-export default function Space({ snapshot, refresh, project, active, compact = false, quickOpening, onDeleted, onOpenSettings, onOpenNote, onOpenSource, projects = [], onOpenProject, onNewProject, onBack, incoming }: Props) {
+export default function Space({ snapshot, refresh, project, active, compact = false, quickOpening, entering, onDeleted, onOpenSettings, onOpenNote, onOpenSource, projects = [], onOpenProject, onNewProject, onBack, incoming }: Props) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const menu = useContextMenu();
   // Cada conversa respondendo fica montada (oculta) para a resposta seguir enquanto outra é aberta.
@@ -75,7 +77,7 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
   const replaceConversation = useCallback((id: string, change: (c: Conversation) => Conversation | null) => {
     setSlots(prev => prev.map(s => s.conversation?.id === id ? { ...s, conversation: change(s.conversation) } : s));
   }, []);
-  const [view, setView] = useState<View>(project ? 'overview' : 'chat');
+  const [view, setView] = useState<View>('chat');
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 1000px)').matches);
   const [normalSidebar, setNormalSidebar] = useState(true);
   const [overlaySidebar, setOverlaySidebar] = useState(false);
@@ -188,7 +190,7 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
   // Bases de dados na barra (só no espaço geral): recolhidas ao abrir; clicar escolhe a base
   // para a próxima mensagem da conversa aberta.
   const [basesOpen, setBasesOpen] = useState(false); const [bases, setBases] = useState<Base[]>([]); const [keys, setKeys] = useState<KeyStatus | null>(null);
-  const [picked, setPicked] = useState<{ id: string; name: string }[]>([]);
+  const [picked, setPicked] = useState<{ id: string; name: string; local?: boolean }[]>([]);
   const [addingBase, setAddingBase] = useState(false); const [removingBase, setRemovingBase] = useState<string | null>(null);
   useEffect(() => {
     if (project) return;
@@ -238,6 +240,11 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
     // Só um pedido novo (`id`) abre outra conversa.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming]);
+  useEffect(() => {
+    if (entering != null) openConversation(null);
+    // Só uma entrada nova (`entering`) abre outra conversa.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entering]);
   function openConversation(item: Conversation | null) {
     if (item?.unread) markUnread(item.id, false);
     const open = item && slots.find(s => s.conversation?.id === item.id);
@@ -338,7 +345,7 @@ export default function Space({ snapshot, refresh, project, active, compact = fa
       <MemoryPanel snapshot={snapshot} refresh={refresh} project={project} />
     </div></main>}
     {project && view === 'files' && <ProjectFiles project={project} sources={<ProjectSources project={project.id} open={s => onOpenSource?.(s)} removed={id => setPicked(prev => prev.filter(s => s.id !== 'project-source:' + id))}
-      use={s => { const id = 'project-source:' + s.id; setPicked(prev => prev.some(x => x.id === id) ? prev : [...prev,{id, name:s.name}]); setView('chat'); }} />} onShowSidebar={sidebar ? undefined : () => setSidebar(true)} />}
+      use={s => { const id = 'project-source:' + s.id; setPicked(prev => prev.some(x => x.id === id) ? prev : [...prev,{id, name:s.name, local:s.kind !== 'folder'}]); setView('chat'); }} />} onShowSidebar={sidebar ? undefined : () => setSidebar(true)} />}
   </div>;
 }
 
@@ -401,7 +408,7 @@ function ProjectOverview({ project, conversations, refresh, onOpen, onDeleted, o
           <span>Apagar <b>{project.name}</b> com {project.conversations} {project.conversations === 1 ? 'conversa' : 'conversas'} e {project.memories} {project.memories === 1 ? 'memória' : 'memórias'}? Isso não pode ser desfeito; o backup em Configurações guarda uma cópia antes. As notas do projeto vão para a lixeira da Athena (Athena › .trash).</span>
           <div className="row-actions"><button className="danger-action" disabled={saving} onClick={() => void remove()}>Apagar de vez</button><button className="ghost-button" onClick={() => setConfirmDelete(false)}>Cancelar</button></div>
         </div> : <div className="group-row">
-          <span className="row-text"><span className="row-hint">Remove o projeto, as conversas, as memórias e os arquivos dele; as notas vão para a lixeira da Athena. As memórias gerais não são afetadas.</span></span>
+          <span className="row-text"><span className="row-hint">Remove o projeto, as conversas, as memórias e os arquivos dele. As pastas da Athena ligadas a ele continuam onde estão, e as memórias gerais não são afetadas.</span></span>
           <button onClick={() => setConfirmDelete(true)}>Apagar…</button>
         </div>}
       </div>

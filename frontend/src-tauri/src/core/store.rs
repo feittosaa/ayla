@@ -33,6 +33,9 @@ pub struct ProjectSource {
     pub root: String,
     pub path: String,
     pub name: String,
+    /// De onde vem a raiz (computador, cofre, projeto), só para a lista de escolha; não é salvo.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
 }
 
 pub struct Store {
@@ -71,21 +74,28 @@ pub struct Project {
     /// Cor de fundo: `None` automática, "none" sem cor, ou "#rrggbb".
     pub color: Option<String>,
 }
-/// Quais memórias uma operação enxerga: as do projeto e, opcionalmente, as gerais.
-/// Na conversa geral (`project: None`), só as gerais.
+/// Quais memórias uma operação enxerga: as do projeto, opcionalmente as gerais e, na conversa
+/// geral que se lembra de tudo, as de todos os projetos.
 #[derive(Clone, Copy, Debug)]
 pub struct Scope<'a> {
     pub project: Option<&'a str>,
     pub include_general: bool,
+    pub all_projects: bool,
 }
 impl<'a> Scope<'a> {
-    /// Respostas: o projeto vê também as memórias gerais.
+    /// O projeto vê as memórias dele e as gerais; a conversa geral, só as gerais.
     pub fn visible(project: Option<&'a str>) -> Self {
-        Self { project, include_general: true }
+        Self { project, include_general: true, all_projects: false }
+    }
+    /// Respostas neste computador (decisão do usuário, 16/12/2026): fora de um projeto, a Ayla se
+    /// lembra também do que é de cada projeto (marcado com o nome dele); dentro de um projeto,
+    /// as memórias de outro projeto não entram, para não misturar assuntos.
+    pub fn recall(project: Option<&'a str>) -> Self {
+        Self { project, include_general: true, all_projects: project.is_none() }
     }
     /// Extração e painel: só o escopo exato; o que se aprende no projeto fica nele.
     pub fn exact(project: Option<&'a str>) -> Self {
-        Self { project, include_general: false }
+        Self { project, include_general: false, all_projects: false }
     }
 }
 /// Lembrete agendado.
@@ -110,6 +120,8 @@ pub struct Reminder {
     pub days: i64,
     /// Período livre (folga, férias, descanso): pinta os dias no calendário.
     pub free: bool,
+    /// Urgente: cada aviso abre um modal grande na tela, que volta a cada início até o Feito.
+    pub urgent: bool,
 }
 /// Trecho de um arquivo guardado (Iris).
 #[derive(Clone, Debug, Serialize)]
@@ -124,9 +136,11 @@ pub struct Chunk {
 fn in_list(count: usize, first: usize) -> String {
     (first..first + count).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
 }
-const SCHEMA: u32 = 21;
+const SCHEMA: u32 = 22;
 const FACT_COLUMNS: &str = "id,content,kind,privacy,origin,conversation_id,created_at,updated_at,project_id";
-const SCOPE_FILTER: &str = "(project_id IS ?S1 OR (?S2 AND project_id IS NULL))";
+const SCOPE_FILTER: &str = "(project_id IS ?S1 OR (?S2 AND project_id IS NULL) OR (?S3 AND project_id IS NOT NULL))";
+/// Título de uma conversa encontrada fora do escopo atual: marcado com o projeto dela.
+const TITULO_NO_ESCOPO: &str = "CASE WHEN c.project_id IS NULL OR c.project_id IS ?S1 THEN c.title ELSE 'Projeto ' || p.name || ' › ' || c.title END";
 fn scoped(sql: &str) -> String {
     sql.replace("{scope}", SCOPE_FILTER)
 }
@@ -364,6 +378,16 @@ impl Store {
                 PRAGMA user_version=21;")?;
             tx.commit()?;
         }
+        // v22: lembrete urgente (pedido do usuário, 21/12/2026): modal grande na tela até marcar Feito.
+        // `urgent_pending` é a ocorrência que avisou e ainda espera o Feito; `urgent_snooze`, quando
+        // o modal volta depois de adiado.
+        if version < 22 {
+            let tx = conn.transaction()?;
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('reminders') WHERE name='urgent')", [], |r| r.get(0))?;
+            if !exists { tx.execute_batch("ALTER TABLE reminders ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0; ALTER TABLE reminders ADD COLUMN urgent_pending INTEGER; ALTER TABLE reminders ADD COLUMN urgent_snooze INTEGER;")?; }
+            tx.execute_batch("PRAGMA user_version=22;")?;
+            tx.commit()?;
+        }
         Ok(Self { conn })
     }
     /// v7 (Athena): índice das notas Markdown. O arquivo continua sendo a fonte de verdade; o
@@ -551,6 +575,10 @@ impl Store {
         )?;
         if changed == 0 { Err(rusqlite::Error::QueryReturnedNoRows) } else { Ok(()) }
     }
+    pub fn clear_project_folder(&self, id: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE projects SET folder=NULL WHERE id=?1", params![id])?;
+        Ok(())
+    }
     pub fn set_project_folder(&self, id: &str, folder: &str) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE projects SET folder=?2 WHERE id=?1", params![id, folder])?;
         Ok(())
@@ -574,7 +602,7 @@ impl Store {
     const PROJECT_SELECT: &'static str = "SELECT p.id,p.name,p.description,p.created_at,p.updated_at,(SELECT count(*) FROM conversations WHERE project_id=p.id),(SELECT count(*) FROM facts WHERE project_id=p.id),p.folder,p.icon,p.color FROM projects p";
     pub fn project_sources(&self, project: &str) -> rusqlite::Result<Vec<ProjectSource>> {
         self.conn.prepare("SELECT id,kind,root,path,name FROM project_sources WHERE project=? ORDER BY rowid")?
-            .query_map([project], |r| Ok(ProjectSource { id:r.get(0)?, kind:r.get(1)?, root:r.get(2)?, path:r.get(3)?, name:r.get(4)? }))?.collect()
+            .query_map([project], |r| Ok(ProjectSource { id:r.get(0)?, kind:r.get(1)?, root:r.get(2)?, path:r.get(3)?, name:r.get(4)?, origin:String::new() }))?.collect()
     }
     pub fn link_source(&self, project: &str, s: &ProjectSource) -> rusqlite::Result<()> {
         self.conn.execute("INSERT INTO project_sources(id,project,kind,root,path,name) VALUES(?,?,?,?,?,?) ON CONFLICT(project,kind,root,path) DO NOTHING",
@@ -1040,29 +1068,30 @@ impl Store {
     }
     /// Lembrete pedido na conversa: avisa em `due`, que também é o início da série.
     pub fn add_reminder(&self, text: &str, due: i64, repeat: &str, conversation: Option<&str>) -> rusqlite::Result<Reminder> {
-        let reminder = Reminder { id: id(), text: text.to_string(), due, repeat: repeat.to_string(), conversation_id: conversation.map(String::from), start: due, all_day: false, notify: true, fired: false, alerts: vec![0], days: 1, free: false };
+        let reminder = Reminder { id: id(), text: text.to_string(), due, repeat: repeat.to_string(), conversation_id: conversation.map(String::from), start: due, all_day: false, notify: true, fired: false, alerts: vec![0], days: 1, free: false, urgent: false };
         self.save_event(&reminder)?;
         Ok(reminder)
     }
     /// Cria ou substitui um item do calendário (mantém a data de criação e a conversa de origem).
     pub fn save_event(&self, item: &Reminder) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO reminders(id,text,due,repeat,created_at,conversation_id,start,all_day,notify,fired,alerts,days,free) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+            "INSERT INTO reminders(id,text,due,repeat,created_at,conversation_id,start,all_day,notify,fired,alerts,days,free,urgent) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
              ON CONFLICT(id) DO UPDATE SET text=excluded.text, due=excluded.due, repeat=excluded.repeat, start=excluded.start,
-               all_day=excluded.all_day, notify=excluded.notify, fired=excluded.fired, alerts=excluded.alerts, days=excluded.days, free=excluded.free",
+               all_day=excluded.all_day, notify=excluded.notify, fired=excluded.fired, alerts=excluded.alerts, days=excluded.days, free=excluded.free,
+               urgent=excluded.urgent, urgent_pending=CASE WHEN excluded.urgent THEN urgent_pending END, urgent_snooze=CASE WHEN excluded.urgent THEN urgent_snooze END",
             params![item.id, item.text, item.due, item.repeat, now(), item.conversation_id, item.start, item.all_day, !item.alerts.is_empty(), item.fired,
-                serde_json::to_string(&item.alerts).unwrap_or_else(|_| "[]".into()), item.days.max(1), item.free],
+                serde_json::to_string(&item.alerts).unwrap_or_else(|_| "[]".into()), item.days.max(1), item.free, item.urgent && !item.alerts.is_empty()],
         )?;
         Ok(())
     }
     fn read_reminders(&self, filter: &str, until: Option<i64>) -> rusqlite::Result<Vec<Reminder>> {
         self.conn
-            .prepare(&format!("SELECT id,text,due,repeat,conversation_id,COALESCE(start,due),all_day,notify,fired,alerts,days,free FROM reminders WHERE {filter} ORDER BY due, rowid"))?
+            .prepare(&format!("SELECT id,text,due,repeat,conversation_id,COALESCE(start,due),all_day,notify,fired,alerts,days,free,urgent FROM reminders WHERE {filter} ORDER BY due, rowid"))?
             .query_map([until], |r| Ok(Reminder {
                 id: r.get(0)?, text: r.get(1)?, due: r.get(2)?, repeat: r.get(3)?, conversation_id: r.get(4)?,
                 start: r.get(5)?, all_day: r.get(6)?, notify: r.get(7)?, fired: r.get(8)?,
                 alerts: r.get::<_, Option<String>>(9)?.and_then(|a| serde_json::from_str(&a).ok()).unwrap_or_default(),
-                days: r.get::<_, i64>(10)?.max(1), free: r.get(11)?,
+                days: r.get::<_, i64>(10)?.max(1), free: r.get(11)?, urgent: r.get(12)?,
             }))?
             .collect()
     }
@@ -1080,6 +1109,30 @@ impl Store {
     }
     pub fn reschedule_reminder(&self, id: &str, due: i64) -> rusqlite::Result<bool> {
         Ok(self.conn.execute("UPDATE reminders SET due=?2 WHERE id=?1", params![id, due])? > 0)
+    }
+    /// Urgente que avisou: a ocorrência fica à espera do Feito (o modal aparece já).
+    pub fn urgent_fired(&self, id: &str, occurrence: i64) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE reminders SET urgent_pending=?2, urgent_snooze=NULL WHERE id=?1 AND urgent=1", params![id, occurrence])? > 0)
+    }
+    /// Urgentes à espera do Feito: (lembrete, ocorrência). Com `now`, só os que não estão adiados.
+    /// Vem com a ocorrência e o fim do adiamento (se houve).
+    pub fn urgent_pending(&self, now: Option<i64>) -> rusqlite::Result<Vec<(Reminder, i64, Option<i64>)>> {
+        let list = self.read_reminders("urgent=1 AND urgent_pending IS NOT NULL AND (?1 IS NULL OR urgent_snooze IS NULL OR urgent_snooze<=?1)", now)?;
+        let mut out = Vec::new();
+        for item in list {
+            let (at, snooze) = self.conn.query_row("SELECT urgent_pending,urgent_snooze FROM reminders WHERE id=?1", [&item.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            out.push((item, at, snooze));
+        }
+        out.sort_by_key(|(_, at, _)| *at);
+        Ok(out)
+    }
+    /// Feito: encerra só a ocorrência que avisou (as repetições seguem).
+    pub fn urgent_done(&self, id: &str) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE reminders SET urgent_pending=NULL, urgent_snooze=NULL WHERE id=?1", [id])? > 0)
+    }
+    /// Adia o modal até `until` (segundos Unix); fechar a Ayla antes não o perde.
+    pub fn urgent_snooze(&self, id: &str, until: i64) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE reminders SET urgent_snooze=?2 WHERE id=?1 AND urgent_pending IS NOT NULL", params![id, until])? > 0)
     }
     pub fn delete_reminder(&self, id: &str) -> rusqlite::Result<bool> {
         Ok(self.conn.execute("DELETE FROM reminders WHERE id=?1", [id])? > 0)
@@ -1332,8 +1385,8 @@ impl Store {
     }
     pub fn vectors(&self, model: &str, scope: Scope) -> rusqlite::Result<Vec<(String, Vec<f32>)>> {
         self.conn
-            .prepare(&scoped("SELECT fact_id,vector FROM fact_vectors JOIN facts ON facts.id=fact_vectors.fact_id WHERE model_id=?1 AND {scope}").replace("?S1", "?2").replace("?S2", "?3"))?
-            .query_map(params![model, scope.project, scope.include_general], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+            .prepare(&scoped("SELECT fact_id,vector FROM fact_vectors JOIN facts ON facts.id=fact_vectors.fact_id WHERE model_id=?1 AND {scope}").replace("?S1", "?2").replace("?S2", "?3").replace("?S3", "?4"))?
+            .query_map(params![model, scope.project, scope.include_general, scope.all_projects], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?
             .filter_map(|row| match row {
                 Ok((id, raw)) => memory::decode(&raw).map(|v| Ok((id, v))),
                 Err(e) => Some(Err(e)),
@@ -1348,8 +1401,8 @@ impl Store {
     }
     pub fn search_text(&self, query: &str, limit: usize, scope: Scope) -> rusqlite::Result<Vec<String>> {
         self.conn
-            .prepare(&scoped("SELECT facts.id FROM facts_fts JOIN facts ON facts.rowid=facts_fts.rowid WHERE facts_fts MATCH ?1 AND {scope} ORDER BY bm25(facts_fts) LIMIT ?2").replace("?S1", "?3").replace("?S2", "?4"))?
-            .query_map(params![query, limit as i64, scope.project, scope.include_general], |r| r.get(0))?
+            .prepare(&scoped("SELECT facts.id FROM facts_fts JOIN facts ON facts.rowid=facts_fts.rowid WHERE facts_fts MATCH ?1 AND {scope} ORDER BY bm25(facts_fts) LIMIT ?2").replace("?S1", "?3").replace("?S2", "?4").replace("?S3", "?5"))?
+            .query_map(params![query, limit as i64, scope.project, scope.include_general, scope.all_projects], |r| r.get(0))?
             .collect()
     }
     /// Conversa com mensagens completas ainda não processadas pela extração.
@@ -1408,13 +1461,13 @@ impl Store {
     /// escopo visível, sem trocas privadas): (título, papel, trecho), das conversas mais parecidas.
     pub fn search_messages(&self, query: &str, scope: Scope, except: &str, limit: usize) -> rusqlite::Result<Vec<(String, String, String)>> {
         self.conn
-            .prepare(&scoped("SELECT c.title, m.role, snippet(messages_fts, 0, '', '', '…', 40) FROM messages_fts
-                JOIN messages m ON m.id=messages_fts.rowid JOIN conversations c ON c.id=m.conversation_id
+            .prepare(&scoped(&format!("SELECT {TITULO_NO_ESCOPO}, m.role, snippet(messages_fts, 0, '', '', '…', 40) FROM messages_fts
+                JOIN messages m ON m.id=messages_fts.rowid JOIN conversations c ON c.id=m.conversation_id LEFT JOIN projects p ON p.id=c.project_id
                 WHERE messages_fts MATCH ?1 AND c.id<>?4 AND m.complete=1 AND COALESCE(m.origin,'')<>'privado'
                     AND NOT EXISTS(SELECT 1 FROM messages a WHERE a.conversation_id=m.conversation_id AND a.parent_id=m.id AND a.origin='privado')
-                    AND {scope}
-                ORDER BY bm25(messages_fts) LIMIT ?5").replace("?S1", "?2").replace("?S2", "?3"))?
-            .query_map(params![query, scope.project, scope.include_general, except, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    AND {{scope}}
+                ORDER BY bm25(messages_fts) LIMIT ?5")).replace("?S1", "?2").replace("?S2", "?3").replace("?S3", "?6"))?
+            .query_map(params![query, scope.project, scope.include_general, except, limit as i64, scope.all_projects], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect()
     }
     pub fn save_summary(&self, conversation: &str, summary: &str, cursor: i64) -> rusqlite::Result<()> {
@@ -1438,9 +1491,9 @@ impl Store {
     /// sem ela mesma: (conversa, título, resumo, vetor).
     pub fn summary_vectors(&self, model: &str, scope: Scope, except: &str) -> rusqlite::Result<Vec<(String, String, String, Vec<f32>)>> {
         self.conn
-            .prepare(&scoped("SELECT c.id,c.title,s.summary,v.vector FROM summary_vectors v JOIN conversation_summaries s ON s.conversation_id=v.conversation_id
-                JOIN conversations c ON c.id=s.conversation_id WHERE v.model_id=?1 AND c.id<>?4 AND {scope}").replace("?S1", "?2").replace("?S2", "?3"))?
-            .query_map(params![model, scope.project, scope.include_general, except], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?)))?
+            .prepare(&scoped(&format!("SELECT c.id,{TITULO_NO_ESCOPO},s.summary,v.vector FROM summary_vectors v JOIN conversation_summaries s ON s.conversation_id=v.conversation_id
+                JOIN conversations c ON c.id=s.conversation_id LEFT JOIN projects p ON p.id=c.project_id WHERE v.model_id=?1 AND c.id<>?4 AND {{scope}}")).replace("?S1", "?2").replace("?S2", "?3").replace("?S3", "?5"))?
+            .query_map(params![model, scope.project, scope.include_general, except, scope.all_projects], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?)))?
             .filter_map(|row| match row {
                 Ok((id, title, summary, raw)) => memory::decode(&raw).map(|v| Ok((id, title, summary, v))),
                 Err(e) => Some(Err(e)),
@@ -1526,6 +1579,9 @@ mod tests {
         // Dentro do projeto: as dele e as gerais.
         let no_projeto: std::collections::BTreeSet<String> = db.search_messages(&q, Scope::visible(Some(&projeto.id)), "x", 8).unwrap().into_iter().map(|a| a.0).collect();
         assert!(no_projeto.contains("No projeto") && no_projeto.contains("Jardim vertical") && !no_projeto.contains("Segredo"));
+        // Respostas fora de projeto também acham as conversas dos projetos, com o nome do projeto.
+        let lembradas: std::collections::BTreeSet<String> = db.search_messages(&q, Scope::recall(None), &atual.id, 8).unwrap().into_iter().map(|a| a.0).collect();
+        assert!(lembradas.contains("Projeto P › No projeto") && lembradas.contains("Jardim vertical") && !lembradas.contains("Segredo"));
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1567,6 +1623,9 @@ mod tests {
         let mut dentro: Vec<String> = db.summary_vectors("m", Scope::visible(Some(&projeto.id)), "nenhuma").unwrap().into_iter().map(|r| r.1).collect();
         dentro.sort();
         assert_eq!(dentro, vec!["Mapa".to_string(), "RPG".to_string()]);
+        let mut lembradas: Vec<String> = db.summary_vectors("m", Scope::recall(None), "nenhuma").unwrap().into_iter().map(|r| r.1).collect();
+        lembradas.sort();
+        assert_eq!(lembradas, vec![format!("Projeto {} › Mapa", projeto.name), "RPG".to_string()], "fora do projeto, marcada com o nome dele");
         assert_eq!(db.summaries(None).unwrap().iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), vec!["RPG"]);
         assert!(db.forget_summary(&do_projeto.id).unwrap());
         assert!(db.summaries(Some(&projeto.id)).unwrap().is_empty());
@@ -1729,6 +1788,32 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
     #[test]
+    fn urgente_espera_o_feito_e_volta_depois_de_adiado() {
+        let path = std::env::temp_dir().join(format!("ayla-urgente-{}.db", id()));
+        let db = Store::open(&path).unwrap();
+        let item = Reminder { id: id(), text: "remédio".into(), due: 1_000, repeat: "daily".into(), conversation_id: None, start: 1_000, all_day: false, notify: true, fired: false, alerts: vec![0], days: 1, free: false, urgent: true };
+        db.save_event(&item).unwrap();
+        assert!(db.events().unwrap()[0].urgent);
+        assert!(db.urgent_pending(None).unwrap().is_empty(), "antes de avisar, nada no modal");
+        db.urgent_fired(&item.id, 1_000).unwrap();
+        assert_eq!(db.urgent_pending(Some(1_001)).unwrap()[0].1, 1_000);
+        db.urgent_snooze(&item.id, 2_000).unwrap();
+        assert!(db.urgent_pending(Some(1_500)).unwrap().is_empty(), "adiado some até a hora");
+        assert_eq!(db.urgent_pending(Some(2_000)).unwrap().len(), 1, "e volta depois");
+        assert_eq!(db.urgent_pending(None).unwrap().len(), 1, "continua à espera mesmo adiado");
+        db.urgent_done(&item.id).unwrap();
+        assert!(db.urgent_pending(None).unwrap().is_empty());
+        assert_eq!(db.events().unwrap()[0].repeat, "daily", "Feito encerra só a ocorrência");
+        db.urgent_fired(&item.id, 87_400).unwrap();
+        db.save_event(&Reminder { urgent: false, ..item.clone() }).unwrap();
+        assert!(db.urgent_pending(None).unwrap().is_empty(), "deixar de ser urgente tira do modal");
+        let plain = Reminder { id: id(), alerts: vec![], urgent: true, ..item.clone() };
+        db.save_event(&plain).unwrap();
+        assert!(!db.events().unwrap().iter().find(|r| r.id == plain.id).unwrap().urgent, "evento sem aviso não é urgente");
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+    #[test]
     fn lembretes_vencem_reagendam_e_saem() {
         let path = std::env::temp_dir().join(format!("ayla-lembretes-{}.db", id()));
         let db = Store::open(&path).unwrap();
@@ -1743,7 +1828,7 @@ mod tests {
         // Calendário: o único que avisou continua nos eventos; o evento sem aviso nunca avisa.
         let once = db.add_reminder("dentista", 3_000, "none", None).unwrap();
         assert!(db.mark_fired(&once.id).unwrap());
-        let quiet = Reminder { id: id(), text: "feriado".into(), due: 1_000, repeat: "yearly".into(), conversation_id: None, start: 1_000, all_day: true, notify: false, fired: false, alerts: vec![], days: 1, free: false };
+        let quiet = Reminder { id: id(), text: "feriado".into(), due: 1_000, repeat: "yearly".into(), conversation_id: None, start: 1_000, all_day: true, notify: false, fired: false, alerts: vec![], days: 1, free: false, urgent: false };
         db.save_event(&quiet).unwrap();
         assert_eq!(db.reminders(Some(10_000)).unwrap().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), Vec::<&str>::new());
         let all = db.events().unwrap();
@@ -1840,7 +1925,7 @@ mod tests {
         let path = root.join("ayla.db");
         {
             let db = Store::open(&path).unwrap();
-            db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free;
+            db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE reminders DROP COLUMN urgent; ALTER TABLE reminders DROP COLUMN urgent_pending; ALTER TABLE reminders DROP COLUMN urgent_snooze;
                 INSERT INTO reminders VALUES('r1','regar as plantas',5000,'daily',1,NULL); PRAGMA user_version=10;").unwrap();
         }
         let db = Store::open(&path).unwrap();
@@ -1859,7 +1944,7 @@ mod tests {
         let db = Store::open(&path).unwrap();
         let chat = db.create_conversation("teste", None).unwrap();
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0, "antes", "resposta antiga", true, &[], &[], None).unwrap();
-        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; PRAGMA user_version=8;").unwrap();
+        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE reminders DROP COLUMN urgent; ALTER TABLE reminders DROP COLUMN urgent_pending; ALTER TABLE reminders DROP COLUMN urgent_snooze; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; PRAGMA user_version=8;").unwrap();
         drop(db);
         let db = Store::open(&path).unwrap();
         assert!(std::fs::read_dir(root.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(&format!("ayla-antes-v{SCHEMA}-"))), "backup antes da migração");
@@ -1967,7 +2052,7 @@ mod tests {
         let db = Store::open(&path).unwrap();
         let chat = db.create_conversation("teste", None).unwrap();
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0,"a","b",true,&[],&[],None).unwrap();
-        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; ALTER TABLE messages DROP COLUMN origin; PRAGMA user_version=7;").unwrap();
+        db.conn.execute_batch("ALTER TABLE projects DROP COLUMN folder; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN color; DROP INDEX messages_parent; ALTER TABLE messages DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN files_from; ALTER TABLE conversations DROP COLUMN leaf_id; ALTER TABLE reminders DROP COLUMN alerts; ALTER TABLE reminders DROP COLUMN start; ALTER TABLE reminders DROP COLUMN all_day; ALTER TABLE reminders DROP COLUMN notify; ALTER TABLE reminders DROP COLUMN fired; ALTER TABLE reminders DROP COLUMN days; ALTER TABLE reminders DROP COLUMN free; ALTER TABLE reminders DROP COLUMN urgent; ALTER TABLE reminders DROP COLUMN urgent_pending; ALTER TABLE reminders DROP COLUMN urgent_snooze; ALTER TABLE metrics DROP COLUMN prompt_tokens; ALTER TABLE metrics DROP COLUMN cache_tokens; ALTER TABLE metrics DROP COLUMN prompt_ms; ALTER TABLE metrics DROP COLUMN decode_tokens; ALTER TABLE metrics DROP COLUMN decode_ms; ALTER TABLE messages DROP COLUMN extras; ALTER TABLE messages DROP COLUMN origin; PRAGMA user_version=7;").unwrap();
         drop(db);
         let db = Store::open(&path).unwrap();
         db.save_turn(&chat.id, db.placement(&chat.id, None, None).unwrap().0,"c","d",true,&[],&[],Some("cloud_search")).unwrap();
@@ -2078,6 +2163,10 @@ mod tests {
         assert_eq!(ids(Scope::visible(None)), vec![geral.clone()]);
         // Projeto: as dele e as gerais, nunca as de outro projeto.
         assert_eq!(ids(Scope::visible(Some(&tcc.id))), sorted(vec![solar.id.clone(), geral.clone()]));
+        // Respostas fora de projeto lembram de todos os projetos; dentro de um, nunca de outro.
+        assert_eq!(ids(Scope::recall(None)), sorted(vec![solar.id.clone(), caixa.id.clone(), geral.clone()]));
+        assert_eq!(ids(Scope::recall(Some(&tcc.id))), sorted(vec![solar.id.clone(), geral.clone()]));
+        assert_eq!(db.search_text("\"março\"", 5, Scope::recall(None)).unwrap(), vec![caixa.id.clone()]);
         // Extração e painel: só o escopo exato.
         assert_eq!(ids(Scope::exact(Some(&tcc.id))), vec![solar.id.clone()]);
         assert!(db.search_text("\"março\"", 5, Scope::visible(Some(&tcc.id))).unwrap().is_empty());

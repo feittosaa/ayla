@@ -19,6 +19,7 @@
 .calendar-chip { display: block; padding: var(--space-1) var(--space-5); border-radius: 4px; font-size: 12px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--ayla-hover); }
 .calendar-chip b { margin-right: var(--space-4); font-weight: 600; }
 .calendar-chip.reminder { background: var(--ayla-accent-ring); }
+.calendar-chip.urgent { box-shadow: inset 3px 0 0 var(--ayla-accent); font-weight: 600; }
 .calendar-chip.past { opacity: .55; }
 .calendar-more { font-size: 11px; color: var(--ayla-text-faint); padding-left: var(--space-4); }
 

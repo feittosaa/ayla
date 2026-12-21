@@ -9,7 +9,7 @@ import type { SyntaxNodeRef } from '@lezer/common';
 import { createRoot, type Root } from 'react-dom/client';
 import Markdown from './Markdown';
 import Diagram from './Diagram';
-import { Decoration, EditorView, keymap, placeholder, ViewPlugin, WidgetType, type ViewUpdate } from '@codemirror/view';
+import { Decoration, EditorView, drawSelection, keymap, placeholder, ViewPlugin, WidgetType, type ViewUpdate } from '@codemirror/view';
 import { IMAGE, imageWidth, isAttachment, mediaVersion, resizedImage } from '../services/Wiki';
 import { mediaUrl } from '../services/Media';
 
@@ -377,7 +377,7 @@ export default function AthenaEditor(props: Props) {
       parent: mount.current!,
       doc: initial.value,
       extensions: [
-        language, language.language.data.of({ closeBrackets: pairs }), closeBrackets(), plugin, drawn, history(), findField,
+        language, language.language.data.of({ closeBrackets: pairs }), closeBrackets(), plugin, drawn, history(), drawSelection(), findField,
         Prec.highest(keymap.of((['Enter', 'Tab', 'ArrowUp', 'ArrowDown'] as const).map(key => ({ key, run: () => options.current.onSuggestKey(key) })))),
         Prec.high(keymap.of([{ key: 'Enter', run: leavePair }])), lineCutKeys,
         keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap]),

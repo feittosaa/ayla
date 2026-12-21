@@ -90,9 +90,8 @@ impl Core {
         let store = Store::open(&root.join("ayla.db"))
             .map_err(|_| "Não foi possível abrir o banco da Ayla")?;
         clean_files(&root, &store);
-        // Projetos ficam em `athena/Projetos/<projeto>`, no repositório da Athena.
-        athena::register_projects_home(&root.join("athena"));
-        place_projects(&root, &store);
+        // Projetos sem pasta automática na Athena: as antigas vazias saem.
+        release_project_folders(&root, &store);
         // Conversas vazias (ex.: envio que falhou antes de salvar) não ficam na lista.
         let _ = store.delete_empty_conversations(None);
         Ok(Self {
@@ -224,13 +223,14 @@ impl Core {
         Ok(facts.into_iter().map(|f| { let score = hits.iter().find(|(i, _)| *i == f.id).map(|(_, s)| *s); (f, score) }).collect())
     }
     /// Memórias relevantes ao pedido, para respostas locais. Falhas não impedem a conversa.
-    /// Num projeto, entram as memórias dele e as gerais; nunca as de outro projeto.
+    /// Num projeto, entram as memórias dele e as gerais (nunca as de outro projeto); fora de projetos,
+    /// também as de todos os projetos, marcadas com o nome dele na resposta.
     pub(super) async fn recall(&self, prefs: &Preferences, text: &str, project: Option<&str>, cancel: &CancellationToken) -> Vec<Fact> {
         let Some(model) = self.memory_model(prefs) else { return Vec::new() };
         let result = async {
             self.backfill(prefs, &model, cancel).await?;
             let vector = self.runtime.embed(&model, prefs, &memory::query_text(text), cancel).await?;
-            self.search(&model.id, &vector, text, memory::RETRIEVAL_MIN, memory::CONTEXT_LIMIT, Scope::visible(project))
+            self.search(&model.id, &vector, text, memory::RETRIEVAL_MIN, memory::CONTEXT_LIMIT, Scope::recall(project))
         }
         .await;
         result.map(|items| items.into_iter().map(|(f, _)| f).collect()).unwrap_or_default()
@@ -248,7 +248,7 @@ impl Core {
                 for ((id, _), v) in pendentes.iter().zip(vetores) { let _ = db.set_summary_vector(id, &model.id, &v); }
             }
             let consulta = self.runtime.embed(&model, prefs, &memory::query_text(text), cancel).await?;
-            let todos = self.store.lock().map_err(|_| "Dados ocupados")?.summary_vectors(&model.id, Scope::visible(project), atual).map_err(|_| "Falha nos resumos")?;
+            let todos = self.store.lock().map_err(|_| "Dados ocupados")?.summary_vectors(&model.id, Scope::recall(project), atual).map_err(|_| "Falha nos resumos")?;
             let mut achados: Vec<(f64, String, String)> = todos.into_iter()
                 .filter_map(|(_, titulo, resumo, v)| memory::cosine(&consulta, &v).filter(|s| *s >= conversas::MINIMO).map(|s| (s, titulo, resumo))).collect();
             achados.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -256,8 +256,9 @@ impl Core {
         }.await;
         result.unwrap_or_default()
     }
-    /// Raízes da Athena: as notas da própria Athena, os cofres (ex.: do Obsidian) e os projetos da Ayla,
-    /// cada projeto com a própria pasta de notas.
+    /// Raízes da Athena: as notas da própria Athena e os cofres (ex.: do Obsidian). Projetos não têm
+    /// mais pasta própria (pedido do usuário, 17/12/2026): uma pasta da Athena entra num projeto
+    /// pela página dele, em Arquivos e fontes.
     pub(super) fn athena_roots(&self, prefs: &Preferences) -> Vec<AthenaRoot> {
         let mut out = vec![AthenaRoot { id: "ayla".into(), kind: "ayla", name: "Athena".into(), path: self.root.join("athena"), available: true }];
         for vault in prefs.vaults() {
@@ -265,13 +266,13 @@ impl Core {
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| vault.clone());
             out.push(AthenaRoot { id: format!("vault:{vault}"), kind: "vault", available: path.is_dir(), name, path });
         }
-        if let Ok(projects) = self.store.lock().map(|db| db.projects().unwrap_or_default()) {
-            for project in projects {
-                let path = project_dir(&self.root, &project);
-                out.push(AthenaRoot { id: project_root_id(&project.id), kind: "project", name: project.name, path, available: true });
-            }
-        }
         out
+    }
+    /// Projetos como grupos da Iris (arquivos enviados num projeto), sem pasta na Athena.
+    pub(super) fn project_media_roots(&self) -> Vec<AthenaRoot> {
+        self.store.lock().map(|db| db.projects().unwrap_or_default()).unwrap_or_default().into_iter()
+            .map(|project| AthenaRoot { id: project_root_id(&project.id), kind: "project", path: project_dir(&self.root, &project), name: project.name, available: true })
+            .collect()
     }
     /// Iris: imagens, vídeos e PDFs guardados na Ayla, com a origem (anexo enviado no chat,
     /// imagem gerada pelo chat ou adicionado direto em Arquivos) e a data em que entraram.
@@ -690,6 +691,10 @@ pub fn desktop_snapshot(state: tauri::State<'_, Core>) -> Result<Value, String> 
 }
 /// Instrução padrão da Ayla (não faz parte da personalidade editável).
 pub const OPTIONS_GUIDE: &str = "\n\nQuando o pedido aceitar mais de uma boa resposta (receitas, recomendações, ideias, soluções, caminhos, produtos), ofereça de 3 a 4 opções distintas, ordenadas da melhor para a pior segundo o seu próprio julgamento, e diga em uma frase por que cada uma funciona melhor ou pior. Se a pessoa pedir uma quantidade, respeite-a. Para perguntas com uma única resposta correta, responda direto.";
+/// Guia de formato: nota, resposta com trechos dos livros da pasta ou opções ordenadas.
+pub fn guia_da_resposta(writing_note: bool, com_trechos: bool) -> &'static str {
+    if writing_note { NOTE_WRITING } else if com_trechos { super::trechos::FORMATO } else { OPTIONS_GUIDE }
+}
 #[tauri::command]
 pub fn save_preferences(
     state: tauri::State<'_, Core>,
@@ -1160,8 +1165,7 @@ pub fn create_project(state: tauri::State<'_, Core>, name: String, description: 
     project_fields(&name, &description)?;
     let db = state.store.lock().map_err(|_| "Dados ocupados")?;
     let project = db.create_project(&name, &description).map_err(|_| "Não foi possível criar o projeto")?;
-    place_projects(&state.root, &db);
-    Ok(json!(db.project(&project.id).ok().flatten().unwrap_or(project)))
+    Ok(json!(project))
 }
 #[tauri::command]
 pub fn update_project(state: tauri::State<'_, Core>, id: String, name: String, description: String) -> Result<(), String> {
@@ -1364,11 +1368,11 @@ fn save_written_note<R: tauri::Runtime>(state: &Core, app: &tauri::AppHandle<R>,
     }
     let (root_id, dir, folder) = match based_on.and_then(|path| super::note_offer::place(state, &prefs, path, project.as_deref())) {
         Some((id, dir, relative)) => (id, dir, relative.rsplit_once('/').map(|(folder, _)| folder.to_string()).unwrap_or_default()),
-        None => {
-            let id = project.as_ref().map_or_else(|| "ayla".to_string(), |p| project_root_id(p));
-            let dir = state.athena_path(&prefs, &id)?;
-            (id, dir, String::new())
-        }
+        // Conversa de projeto: na pasta da Athena ligada a ele; senão, nas notas gerais.
+        None => match project.as_deref().and_then(|p| project_sources::pasta_das_notas(state, &prefs, p)) {
+            Some(lugar) => lugar,
+            None => ("ayla".to_string(), state.athena_path(&prefs, "ayla")?, String::new()),
+        },
     };
     let title = athena::heading_of(text).unwrap_or_else(|| quick_title(&request.message));
     let path = athena::create_in(&dir, &folder, &title, &content)?;
@@ -1482,7 +1486,7 @@ async fn smart_title<R: tauri::Runtime>(app: tauri::AppHandle<R>, conversation: 
 }
 
 /// Contexto do projeto no prompt local: nome e "sobre o projeto".
-fn project_block(project: &store::Project) -> String {
+pub(super) fn project_block(project: &store::Project) -> String {
     let mut block = format!("\n\nEsta conversa faz parte do projeto \"{}\".", project.name);
     if !project.description.trim().is_empty() {
         block.push_str(&format!(" Sobre o projeto: {}", project.description.trim()));
@@ -1530,16 +1534,33 @@ fn project_folder_name(base: &std::path::Path, name: &str, current: Option<&str>
 
 /// Projetos sem pasta na Athena (antigos, em `projetos-notas/<id>`, ou novos) passam a ter a sua
 /// em `athena/Projetos/`. A pasta antiga é movida inteira (notas, anexos e protegidos).
-fn place_projects(root: &std::path::Path, store: &Store) {
+/// Projetos não têm mais pasta automática na Athena (pedido do usuário, 17/12/2026). As antigas
+/// (`athena/Projetos/<projeto>`, ou `projetos-notas/<id>` de antes) saem se estiverem vazias; uma
+/// com conteúdo fica como pasta comum da Athena e passa a ser fonte do projeto (nada se perde).
+fn release_project_folders(root: &std::path::Path, store: &Store) {
     let base = root.join("athena").join(athena::PROJECTS_DIR);
-    for project in store.projects().unwrap_or_default().into_iter().filter(|p| p.folder.is_none()) {
-        if fs::create_dir_all(&base).is_err() { return; }
-        let folder = project_folder_name(&base, &project.name, None);
-        let (old, target) = (root.join("projetos-notas").join(&project.id), base.join(&folder));
-        let placed = if old.is_dir() { fs::rename(&old, &target).is_ok() } else { fs::create_dir_all(&target).is_ok() };
-        if placed { let _ = store.set_project_folder(&project.id, &folder); }
+    for project in store.projects().unwrap_or_default() {
+        let antiga = root.join("projetos-notas").join(&project.id);
+        let folder = match project.folder.clone() {
+            Some(folder) => folder,
+            // Formato bem antigo com notas: entra na Athena (vira pasta comum, ligada ao projeto).
+            None if antiga.is_dir() && fs::remove_dir(&antiga).is_err() => {
+                let nome = project_folder_name(&base, &project.name, None);
+                if fs::create_dir_all(&base).is_err() || fs::rename(&antiga, base.join(&nome)).is_err() { continue; }
+                nome
+            }
+            None => continue,
+        };
+        let dir = base.join(&folder);
+        if dir.is_dir() && fs::remove_dir(&dir).is_err() {
+            let path = format!("{}/{folder}", athena::PROJECTS_DIR);
+            let fonte = store::ProjectSource { id: store::id(), kind: "vault".into(), root: "ayla".into(), path: path.clone(), name: format!("Athena / {path}"), origin: String::new() };
+            if store.link_source(&project.id, &fonte).is_err() { continue; }
+        }
+        let _ = store.clear_project_folder(&project.id);
     }
-    // A pasta antiga sai só se ficou vazia.
+    // Só saem se ficaram vazias.
+    let _ = fs::remove_dir(&base);
     let _ = fs::remove_dir(root.join("projetos-notas"));
 }
 
@@ -1677,6 +1698,20 @@ pub(super) fn conversa_recente(state: &Core, conversation: Option<&str>, edit_of
     let Ok(db) = state.store.lock() else { return String::new() };
     let Ok((placement, _)) = db.placement(conversation, edit_of, regenerate) else { return String::new() };
     conversa_recente_em(&db, conversation, placement.parent)
+}
+
+/// Conversa recente para buscar nos documentos: a resposta anterior costuma terminar com as opções
+/// que a pessoa escolhe a seguir ("a ideia era um guerreiro"), então vai o começo e o fim dela.
+pub(super) fn conversa_para_busca(db: &store::Store, conversation: &str, parent: Option<i64>) -> String {
+    let turns = db.context(conversation, parent, 4, 100_000).unwrap_or_default();
+    turns.iter().filter_map(|m| {
+        let (papel, texto) = (m["role"].as_str()?, m["content"].as_str()?);
+        let chars: Vec<char> = texto.chars().collect();
+        let curto = if chars.len() <= 900 { texto.to_string() } else {
+            format!("{} […] {}", chars[..300].iter().collect::<String>(), chars[chars.len() - 600..].iter().collect::<String>())
+        };
+        Some(format!("{}: {curto}", if papel == "user" { "Pessoa" } else { "Ayla" }))
+    }).collect::<Vec<_>>().join("\n")
 }
 
 pub(super) fn conversa_recente_em(db: &store::Store, conversation: &str, parent: Option<i64>) -> String {
@@ -2172,7 +2207,17 @@ pub async fn chat<R: tauri::Runtime>(
     }
     let linked_sources = project_sources::selected(&state, &request.conversation, &request.bases)?;
     let project_context = !linked_sources.is_empty();
-    if project_context {
+    // Pastas com documentos (livros, manuais) no Automático: os trechos podem ir à nuvem depois de
+    // conferidos (decisão do usuário, 16/12/2026). As outras fontes do projeto ficam neste computador.
+    let documentos_na_nuvem = project_context && request.automatic && project_sources::so_documentos(&state, &linked_sources);
+    let forced_local = project_context && !documentos_na_nuvem;
+    // Sem fonte escolhida, as pastas de documentos do projeto entram sozinhas (também ao gerar de
+    // novo), sem mudar a rota: na nuvem escolhida à mão, que não lista os trechos na revisão, ficam de fora.
+    let doc_sources = if project_context { linked_sources.clone() } else {
+        let manual_cloud = !request.automatic && (request.request_cloud || state.prefs().is_ok_and(|p| p.usage_mode == UsageMode::CloudOnly));
+        if manual_cloud { Vec::new() } else { project_sources::automaticas(&state, &request.conversation) }
+    };
+    if forced_local {
         request.sensitivity = Sensitivity::Sensitive;
         request.automatic = false;
         request.request_cloud = false;
@@ -2195,7 +2240,7 @@ pub async fn chat<R: tauri::Runtime>(
     let mut recalled = 0usize;
     // O que fazer sai do entendimento do pedido, não de palavras (só sem modelo nenhum).
     // Os botões "Criar design" e "Usar o computador" já dizem a tarefa.
-    let (entendido, rota_entendida) = if project_context || request.hand || request.design { (None, None) } else {
+    let (entendido, rota_entendida) = if forced_local || request.hand || request.design { (None, None) } else {
         match state.prefs() { Ok(prefs) => entender_envio(&state, &prefs, &request, &events, &token).await, Err(_) => (None, None) }
     };
     let intencao: Option<String> = if request.hand { Some("computador".into()) } else if request.design { Some("design".into()) }
@@ -2392,7 +2437,7 @@ pub async fn chat<R: tauri::Runtime>(
         let finance={use tauri::Manager;let organ=app.state::<super::organs::Organ>();
             if organ.installed()&&(super::organs::finance_question(&request.message)||intencao.as_deref()==Some("financas")){Some(organ.finance().await)}else{None}};
         // Fichas são dados da Athena: ficam neste computador também na nuvem escolhida à mão.
-        let use_cloud=use_cloud&&!project_context&&finance.is_none()&&intencao.as_deref()!=Some("ficha");
+        let use_cloud=use_cloud&&!forced_local&&finance.is_none()&&intencao.as_deref()!=Some("ficha");
         if let Some(data)=&finance{let _=events.send(json!({"type":"routing","text":match data{Ok(_)=>"Moneta consultada · resposta neste computador".to_string(),Err(e)=>format!("Moneta indisponível: {e}")}}));}
         // Bases públicas curadas: o modelo local consulta a base instalada. No Automático a
         // resposta fica neste computador; a nuvem escolhida à mão ainda não recebe os dados.
@@ -2435,9 +2480,10 @@ pub async fn chat<R: tauri::Runtime>(
             if let Some(text)=prepared.text{texts.push((file.name.clone(),file.kind,text));}
             images.extend(prepared.images);
         }
-        if project_context {
-            project_sources::context(&state,&prefs,&linked_sources,&request.message,&token,&mut texts,&mut images).await?;
-            send_kept(&events,&extras,json!({"type":"sources","files":linked_sources.iter().map(|s| json!({"id":format!("project-source:{}",s.id),"name":s.name,"pages":[]})).collect::<Vec<_>>()}));
+        if !doc_sources.is_empty() {
+            let recente=state.store.lock().map(|db|conversa_para_busca(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+            let fontes=project_sources::context(&state,&prefs,&doc_sources,&request.message,&recente,use_cloud,project_context,&events,&token,&mut texts,&mut images).await?;
+            if !fontes.is_empty(){send_kept(&events,&extras,json!({"type":"sources","files":fontes}));}
         }
         images.truncate(files::MAX_IMAGES);
         // Entender o pedido (e a imagem): palavras-chave, se vale consultar os dados locais e do que se trata.
@@ -2517,14 +2563,16 @@ pub async fn chat<R: tauri::Runtime>(
         let content=with_images(&text,&images)?;
         // Memórias e o contexto do projeto só entram em respostas locais; à nuvem vai só a parte pública do perfil.
         let mut system=prefs.system_prompt().to_string();
+        let com_trechos=doc_sources.iter().any(|s|s.kind=="folder")&&!texts.is_empty();
         // A nota é uma entrega só: sem o formato de opções ordenadas das respostas comuns.
-        system.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
+        system.push_str(guia_da_resposta(writing_note,com_trechos));
         // Só o Hand age no computador (com cartão para aprovar); a conversa nunca diz que agiu.
         system.push_str(NO_ACTIONS);
+        if com_trechos&&!use_cloud{system.push_str(super::trechos::USAR);system.push_str(super::trechos::SEM_WEB);}
         if !use_cloud{
             // Perfil vivo: em toda resposta local (decisão do usuário, 11/12/2026).
             if let Some(bloco)=perfil::bloco_local(&perfil::ler(&state.root)){system.push_str(&bloco);}
-            system.push_str("\n\nVocê é o aplicativo Ayla, neste computador. Você vê a agenda da pessoa (calendário da Athena, com eventos, lembretes e avisos) quando ela pergunta, e cria lembretes com notificação do sistema quando a pessoa pede (\"me lembra daqui 10 minutos de beber água\", \"me avisa amanhã às 9h\") e notas na Athena (\"cria uma nota sobre…\", \"salva isso como nota\"). Nunca diga que não consegue criar lembretes ou notificações; se faltar o horário ou o assunto, peça o que falta nesse formato.");
+            system.push_str("\n\nVocê é o aplicativo Ayla, neste computador. Você vê a agenda da pessoa (calendário da Athena, com eventos, lembretes e avisos) quando ela pergunta, e cria lembretes com notificação do sistema quando a pessoa pede (\"me lembra daqui 10 minutos de beber água\", \"me avisa amanhã às 9h\") e notas na Athena (\"cria uma nota sobre…\", \"salva isso como nota\"). Nunca diga que não consegue criar lembretes ou notificações; se faltar o horário ou o assunto, peça o que falta nesse formato. Você também tem memória entre conversas, neste computador: guarda o que a pessoa pede para lembrar (\"lembra que…\") e esquece quando ela pede; nunca diga que não tem memória nem que não guarda o que ela conta.");
             let project = {
                 let db = state.store.lock().map_err(|_| "Dados ocupados")?;
                 db.conversation_project(&request.conversation).ok().flatten()
@@ -2535,13 +2583,15 @@ pub async fn chat<R: tauri::Runtime>(
             // (personagem com ficha, título, apelido, nome raro) também consulta.
             let ficha_do_pedido=if matches!(plan.intencao.as_str(),""|"conversa"|"nota")&&!plan.ficha{ficha_citada(&state,&prefs,&request.message)}else{None};
             let lookup=plan.consult||(matches!(plan.intencao.as_str(),""|"conversa"|"nota")&&!plan.ficha&&!plan.offline&&{
-                let recente=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+                let recente=state.store.lock().map(|db|conversa_para_busca(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
                 super::note_offer::cita_e_confirma(&state,&prefs,&request.message,&recente,ficha_do_pedido.as_deref(),project.as_ref().map(|p|p.id.as_str()),&token).await});
             let ficha_do_pedido=if lookup{ficha_do_pedido}else{None};
             let search_text=plan.query(&request.message).into_owned();
             let recent_for_notes=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
             // Memórias relevantes em toda resposta local, sem depender da consulta aos dados (decisão do usuário, 11/12/2026).
-            let facts=state.recall(&prefs,&format!("{} {}",request.message,plan.keywords.join(" ")),project.as_ref().map(|p|p.id.as_str()),&token).await;recalled=facts.len();if let Some(block)=memory::context_block(&facts){system.push_str(&block);}
+            let facts=state.recall(&prefs,&format!("{} {}",request.message,plan.keywords.join(" ")),project.as_ref().map(|p|p.id.as_str()),&token).await;recalled=facts.len();
+            let nomes:std::collections::HashMap<String,String>=state.store.lock().ok().and_then(|db|db.projects().ok()).unwrap_or_default().into_iter().map(|p|(p.id,p.name)).collect();
+            if let Some(block)=memory::context_block(&facts,project.as_ref().map(|p|p.id.as_str()),&|id|nomes.get(id).cloned()){system.push_str(&block);}
             // Conversas anteriores (resumos locais) quando o pedido consulta o que é da pessoa.
             if lookup{
                 let escopo=project.as_ref().map(|p|p.id.as_str());
@@ -2549,7 +2599,7 @@ pub async fn chat<R: tauri::Runtime>(
                 if let Some(b)=super::conversas::bloco(&passadas){system.push_str(&b);}
                 // Sem resumo parecido: procura por palavras em todo o histórico (conversas antigas sem resumo ainda).
                 else if let (Some(q),Ok(db))=(memory::fts_query(&format!("{} {}",request.message,plan.keywords.join(" "))),state.store.lock()){
-                    let achados=db.search_messages(&q,Scope::visible(escopo),&request.conversation,8).unwrap_or_default();
+                    let achados=db.search_messages(&q,Scope::recall(escopo),&request.conversation,8).unwrap_or_default();
                     if let Some(b)=super::conversas::bloco_trechos(&achados){system.push_str(&b);}
                 }
             }
@@ -2567,7 +2617,7 @@ pub async fn chat<R: tauri::Runtime>(
             }else if writing_note{
                 // Corrigir ou refazer uma nota citada: ela entra inteira. Só com o primeiro trecho, o
                 // modelo reescrevia o começo e parava ("recria o gancho 10.2 inteiro").
-                let recente=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+                let recente=state.store.lock().map(|db|conversa_para_busca(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
                 if let Some(citada)=state.nota_citada(&prefs,&request.message,&recente,project.as_ref().map(|p|p.id.as_str())).await{
                     let limite=selection.as_ref().map_or(super::note_offer::MAX_CHARS,|m|state.runtime.context_for(m,&prefs) as usize).max(super::note_offer::MAX_CHARS);
                     if let Ok(note)=super::note_offer::read_up_to(&state,&prefs,&citada.caminho,project.as_ref().map(|p|p.id.as_str()),limite){
@@ -2669,7 +2719,7 @@ pub async fn chat<R: tauri::Runtime>(
                 based_on=request.notes.iter().find(|p|!p.starts_with("ficha:")).cloned();
                 // Correção de uma nota citada e enviada: a pessoa escolhe depois (nota nova ou substituir).
                 if writing_note{
-                    let recente=state.store.lock().map(|db|conversa_recente_em(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
+                    let recente=state.store.lock().map(|db|conversa_para_busca(&db,&request.conversation,request.placement.parent)).unwrap_or_default();
                     if let Some(citada)=state.nota_citada(&prefs,&request.message,&recente,project.as_deref()).await{
                         if request.notes.contains(&citada.caminho){revisando=Some(citada.caminho);}
                     }
@@ -2703,8 +2753,15 @@ pub async fn chat<R: tauri::Runtime>(
             metric_model = cloud_model.clone();
             // Referências: só memórias públicas, iguais ao revisado e do escopo desta conversa.
             let mut instructions=if request.automatic { include_str!("persona.txt").trim() } else { prefs.system_prompt() }.to_owned();
-            instructions.push_str(if writing_note { NOTE_WRITING } else { OPTIONS_GUIDE });
+            instructions.push_str(guia_da_resposta(writing_note,com_trechos));
             for bloco in &bases_na_nuvem{instructions.push_str(bloco);}
+            // Nome e "sobre" do projeto, conferidos neste computador (pedido do usuário, 16/12/2026).
+            if let Some(bloco)=project_sources::projeto_para_nuvem(&state,&prefs,&request.conversation,&token).await{instructions.push_str(&bloco);}
+            // Trechos conferidos dos documentos da pasta do projeto (só eles chegam aqui na nuvem).
+            if com_trechos{
+                instructions.push_str(super::trechos::USAR);
+                for (nome,_,texto) in &texts{outgoing_message.push_str(&format!("\n\n[{nome}]\n{texto}"));}
+            }
             // Só a parte não sensível do perfil, conferida neste computador (decisão do usuário, 11/12/2026).
             if let Some(bloco)=perfil::bloco_nuvem(&perfil::ler(&state.root)){instructions.push_str(&bloco);}
             if !anonimo.trocas.is_empty(){instructions.push_str(super::anonimizar::USAR_MARCADORES);}
@@ -2754,7 +2811,13 @@ pub async fn chat<R: tauri::Runtime>(
                     Err(_) => { origin = Some("cloud"); let _ = events.send(json!({"type":"status","text":"Sem fontes diretas; respondendo pela nuvem…"})); }
                 }
             }
-            if !searched {
+            if !searched && com_trechos {
+                // Trechos dos livros da pasta: o que eles não trazem, a nuvem pode pesquisar na web,
+                // citando a fonte (pedido do usuário, 16/12/2026).
+                let regra=if cloud::web_opcional(api,&secret){super::trechos::COMPLEMENTAR_NA_WEB}else{super::trechos::SEM_WEB};
+                let outgoing=cloud::chat_request_web(api,&base,&secret,&cloud_model,effort,&format!("{instructions}{regra}"),&cloud_history,&outgoing_message)?;
+                cloud::stream(outgoing,api,&token,&mut relay).await?;
+            } else if !searched {
                 let outgoing=cloud::chat_request(api,&base,&secret,&cloud_model,effort,&instructions,&cloud_history,&outgoing_message)?;
                 cloud::stream(outgoing,api,&token,&mut relay).await?;
             }
@@ -3613,6 +3676,24 @@ pub async fn import_legacy(
 mod tests {
     use super::*;
 
+    #[test]
+    fn busca_nos_documentos_leva_o_fim_da_resposta_anterior() {
+        let root = std::env::temp_dir().join(format!("ayla-busca-conversa-{}", store::id()));
+        let core = Core::open(root.clone()).unwrap();
+        {
+            let db = core.store.lock().unwrap();
+            let c = db.create_conversation("Build", None).unwrap();
+            db.add_message(&c.id, "user", "build de roubo de vida?", true).unwrap();
+            db.add_message(&c.id, "assistant", &format!("Começo da resposta. {} Qual você quer: Vampiro Guerreiro (roubar vida corpo a corpo) ou Mago Vampírico?", "detalhes ".repeat(300)), true).unwrap();
+            let recente = conversa_para_busca(&db, &c.id, db.leaf(&c.id).unwrap());
+            assert!(recente.starts_with("Pessoa: build de roubo de vida?"));
+            assert!(recente.contains("Ayla: Começo da resposta.") && recente.contains("Vampiro Guerreiro (roubar vida corpo a corpo)"), "começo e fim da resposta");
+            assert!(recente.len() < 1500, "o meio longo fica de fora");
+        }
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 
     #[cfg(unix)]
     #[tokio::test]
@@ -3775,7 +3856,7 @@ mod tests {
         use super::super::note_offer::{confirmed, fingerprint, read, MAX_CHARS};
         let root = std::env::temp_dir().join(format!("ayla-notas-nuvem-{}", store::id()));
         let core = Core::open(root.clone()).unwrap();
-        let project = core.store.lock().unwrap().create_project("Mesa", "").unwrap();
+        core.store.lock().unwrap().create_project("Mesa", "").unwrap();
         let vault = root.join("rpg");
         let prefs = Preferences { athena_vaults: vec![vault.to_string_lossy().into_owned()], ..Preferences::default() };
         let write = |file: std::path::PathBuf, content: &str| { fs::create_dir_all(file.parent().unwrap()).unwrap(); fs::write(&file, content).unwrap(); file.to_string_lossy().into_owned() };
@@ -3783,16 +3864,12 @@ mod tests {
         let longa = write(vault.join("Longa.md"), &"á".repeat(MAX_CHARS + 50));
         let sensivel = write(vault.join("Contatos.md"), "Telefone do mestre: 11 98765-4321");
         let fora = write(root.join("solta/Gancho.md"), "fora da Athena");
-        let dir = project_dir(&root, &core.store.lock().unwrap().project(&project.id).unwrap().unwrap());
-        let do_projeto = write(dir.join("Plano.md"), "nota do projeto");
 
         let note = read(&core, &prefs, &gancho, None).unwrap();
         assert_eq!((note.title.as_str(), note.cut), ("Gancho 3", false));
         let note = read(&core, &prefs, &longa, None).unwrap();
         assert!(note.cut && note.text.chars().filter(|c| *c == 'á').count() == MAX_CHARS && note.text.contains("o meio da nota"));
         assert!(read(&core, &prefs, &fora, None).is_err(), "fora das raízes da Athena");
-        assert!(read(&core, &prefs, &do_projeto, None).is_err(), "nota de projeto fora da conversa dele");
-        assert!(read(&core, &prefs, &do_projeto, Some(&project.id)).is_ok());
         assert!(read(&core, &prefs, &vault.join("../solta/Gancho.md").to_string_lossy(), None).is_err());
 
         let cancel = CancellationToken::new();
@@ -4334,11 +4411,8 @@ mod tests {
         let first_root = project_root_id(&first.id);
         let second_root = project_root_id(&second.id);
         let empty_root = project_root_id(&empty.id);
-        let prefs = core.prefs().unwrap();
-        let project_dir = core.athena_path(&prefs, &first_root).unwrap();
-        let folder = athena::mkdir(&project_dir, "", "Mapas").unwrap();
+        // Projetos não têm pasta na Athena: entram na Iris só pelos arquivos enviados neles.
         let png = b"\x89PNG\r\n\x1a\n0000000000";
-        fs::write(project_dir.join(&folder).join("mapa.png"), png).unwrap();
         let add = |name: &str, project, kept| { let mut data = png.to_vec(); data.extend_from_slice(name.as_bytes());
             core.store_file(name, |dest| fs::write(dest, &data).map(|_| data.len() as u64).map_err(|e| e.to_string()), project, kept).unwrap() };
         // A conversa define o projeto mesmo quando o anexo foi preparado sem essa associação.
@@ -4349,14 +4423,13 @@ mod tests {
         let library = tauri::async_runtime::block_on(iris_library_for(&core)).unwrap();
         let roots = library["athenaRoots"].as_array().unwrap();
         let get_root = |id: &str| roots.iter().find(|root| root["id"] == id);
-        assert_eq!(get_root(&first_root).unwrap()["folders"], json!(["Mapas"]));
+        assert_eq!(get_root(&first_root).unwrap()["folders"], json!([]));
         assert_eq!(get_root(&second_root).unwrap()["folders"], json!([]));
         assert!(get_root(&empty_root).is_none());
         let items = library["items"].as_array().unwrap();
         let in_project: Vec<_> = items.iter().filter(|item| item["root"] == first_root).collect();
-        assert_eq!(in_project.len(), 2);
+        assert_eq!(in_project.len(), 1);
         assert!(in_project.iter().any(|item| item["source"] == "chat" && item["name"] == "chat.png"));
-        assert!(in_project.iter().any(|item| item["source"] == "athena" && item["path"] == "Mapas/mapa.png"));
         assert!(items.iter().any(|item| item["file"] == second_file.id && item["root"] == second_root));
         drop(core);
         fs::remove_dir_all(&root).unwrap();
@@ -4513,7 +4586,9 @@ mod tests {
                 }
             };
             let plano = match plano { Some(p) => p, None => super::super::understand::understand(&core, &model, &prefs, json!(mensagem), &recente, &token).await.unwrap_or_else(super::super::understand::Understanding::unknown) };
-            let oferta = super::super::note_offer::offer(&core, &prefs, mensagem, &recente, &plano, None, &[], &token).await;
+            // "projeto": nome de um projeto da cópia, para o caso rodar como numa conversa dele.
+            let projeto = caso["projeto"].as_str().and_then(|nome| core.store.lock().unwrap().projects().unwrap().into_iter().find(|p| p.name == nome).map(|p| p.id));
+            let oferta = super::super::note_offer::offer(&core, &prefs, mensagem, &recente, &plano, projeto.as_deref(), &[], &token).await;
             tempos.push(inicio.elapsed().as_millis());
             let (titulos, caminhos): (Vec<String>, Vec<String>) = match &oferta {
                 super::super::note_offer::Offer::Notes(n, _) => n.iter().map(|o| (o.title.clone(), o.path.clone())).unzip(),
@@ -5293,48 +5368,46 @@ mod tests {
     }
 
     #[test]
-    fn projetos_ficam_como_pastas_no_repositorio_da_athena() {
+    fn projetos_nao_tem_pasta_automatica_e_as_antigas_vazias_saem() {
         let root = std::env::temp_dir().join(format!("ayla-projetos-athena-{}", store::id()));
-        // Projeto antigo, com notas em `projetos-notas/<id>`.
-        let old = {
-            let db = Store::open(&{ fs::create_dir_all(&root).unwrap(); root.join("ayla.db") }).unwrap();
-            db.create_project("Wilderfeast: Mesa", "").unwrap()
-        };
-        fs::create_dir_all(root.join("projetos-notas").join(&old.id).join("NPCs")).unwrap();
-        fs::write(root.join("projetos-notas").join(&old.id).join("NPCs/Lua.md"), "Cozinheira.").unwrap();
         fs::create_dir_all(root.join("athena")).unwrap();
         fs::write(root.join("athena/Geral.md"), "Nota geral.").unwrap();
-        let core = Core::open(root.clone()).unwrap();
-        // Ao abrir, a pasta vai para `athena/Projetos/<nome>` (sem os caracteres proibidos).
-        let moved = core.store.lock().unwrap().project(&old.id).unwrap().unwrap();
-        assert_eq!(moved.folder.as_deref(), Some("Wilderfeast Mesa"));
-        assert_eq!(fs::read_to_string(root.join("athena/Projetos/Wilderfeast Mesa/NPCs/Lua.md")).unwrap(), "Cozinheira.");
-        assert!(!root.join("projetos-notas").exists());
-        let prefs = core.prefs().unwrap();
-        let roots = core.athena_roots(&prefs);
-        let project_root = roots.iter().find(|r| r.id == project_root_id(&old.id)).unwrap();
-        assert_eq!(project_root.path, root.join("athena/Projetos/Wilderfeast Mesa"));
-        // As notas gerais da Athena não incluem as dos projetos; o projeto vê as dele.
-        assert_eq!(athena::list(&root.join("athena")).iter().map(|n| n.path.clone()).collect::<Vec<_>>(), ["Geral.md"]);
-        assert!(athena::folders(&root.join("athena")).is_empty());
-        assert_eq!(athena::list(&project_root.path).iter().map(|n| n.path.clone()).collect::<Vec<_>>(), ["NPCs/Lua.md"]);
-        // Projeto novo ganha pasta; nome repetido vira "Nome 2".
-        let (novo, repetido) = {
-            let db = core.store.lock().unwrap();
-            let novo = db.create_project("Wilderfeast Mesa", "").unwrap();
-            place_projects(&root, &db);
-            (db.project(&novo.id).unwrap().unwrap(), db.create_project("TCC", "").unwrap())
+        // Três projetos antigos: pasta vazia, pasta com notas e o formato bem antigo com notas.
+        let (vazio, cheio, antigo) = {
+            let db = Store::open(&root.join("ayla.db")).unwrap();
+            let (a, b, c) = (db.create_project("Vazio", "").unwrap(), db.create_project("Mesa", "").unwrap(), db.create_project("Velho: TCC", "").unwrap());
+            db.set_project_folder(&a.id, "Vazio").unwrap();
+            db.set_project_folder(&b.id, "Mesa").unwrap();
+            (a, b, c)
         };
-        assert_eq!(novo.folder.as_deref(), Some("Wilderfeast Mesa 2"));
-        assert!(root.join("athena/Projetos/Wilderfeast Mesa 2").is_dir());
-        // Renomear leva a pasta junto (as notas continuam dentro).
-        place_projects(&root, &core.store.lock().unwrap());
-        fs::write(root.join("athena/Projetos/TCC/capitulo.md"), "Um.").unwrap();
-        project_update(&core, &repetido.id, "Monografia", "").unwrap();
-        let renamed = core.store.lock().unwrap().project(&repetido.id).unwrap().unwrap();
-        assert_eq!((renamed.name.as_str(), renamed.folder.as_deref()), ("Monografia", Some("Monografia")));
-        assert_eq!(fs::read_to_string(root.join("athena/Projetos/Monografia/capitulo.md")).unwrap(), "Um.");
-        assert!(!root.join("athena/Projetos/TCC").exists());
+        fs::create_dir_all(root.join("athena/Projetos/Vazio")).unwrap();
+        fs::create_dir_all(root.join("athena/Projetos/Mesa/NPCs")).unwrap();
+        fs::write(root.join("athena/Projetos/Mesa/NPCs/Lua.md"), "Cozinheira.").unwrap();
+        fs::create_dir_all(root.join("projetos-notas").join(&antigo.id)).unwrap();
+        fs::write(root.join("projetos-notas").join(&antigo.id).join("cap.md"), "Um.").unwrap();
+        let core = Core::open(root.clone()).unwrap();
+        assert!(!root.join("athena/Projetos/Vazio").exists(), "pasta vazia sai");
+        assert_eq!(fs::read_to_string(root.join("athena/Projetos/Mesa/NPCs/Lua.md")).unwrap(), "Cozinheira.", "com notas fica");
+        assert_eq!(fs::read_to_string(root.join("athena/Projetos/Velho TCC/cap.md")).unwrap(), "Um.", "formato antigo entra na Athena");
+        assert!(!root.join("projetos-notas").exists());
+        let db = core.store.lock().unwrap();
+        for p in [&vazio, &cheio, &antigo] { assert_eq!(db.project(&p.id).unwrap().unwrap().folder, None); }
+        let fontes = |id: &str| db.project_sources(id).unwrap().into_iter().map(|s| (s.kind, s.root, s.path)).collect::<Vec<_>>();
+        assert!(fontes(&vazio.id).is_empty());
+        assert_eq!(fontes(&cheio.id), [("vault".to_string(), "ayla".to_string(), "Projetos/Mesa".to_string())], "a pasta com notas vira fonte do projeto");
+        assert_eq!(fontes(&antigo.id), [("vault".to_string(), "ayla".to_string(), "Projetos/Velho TCC".to_string())]);
+        // Projeto novo não ganha pasta; a Athena não tem raiz de projeto e mostra a pasta como comum.
+        let novo = db.create_project("Novo", "").unwrap();
+        drop(db);
+        assert!(!root.join("athena/Projetos/Novo").exists());
+        let prefs = core.prefs().unwrap();
+        assert!(core.athena_roots(&prefs).iter().all(|r| r.kind != "project"));
+        let mut notas: Vec<String> = athena::list(&root.join("athena")).into_iter().map(|n| n.path).collect();
+        notas.sort();
+        assert_eq!(notas, ["Geral.md", "Projetos/Mesa/NPCs/Lua.md", "Projetos/Velho TCC/cap.md"]);
+        // Nota criada na conversa do projeto: na pasta ligada; sem pasta, nas notas gerais.
+        assert_eq!(project_sources::pasta_das_notas(&core, &prefs, &cheio.id).map(|(r, _, p)| (r, p)), Some(("ayla".into(), "Projetos/Mesa".into())));
+        assert_eq!(project_sources::pasta_das_notas(&core, &prefs, &novo.id), None);
         drop(core);
         let _ = fs::remove_dir_all(root);
     }

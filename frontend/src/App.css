@@ -451,6 +451,9 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .athena-visual-editor .cm-editor.cm-focused { outline: none; }
 .athena-visual-editor .cm-scroller { font: inherit; }
 .athena-visual-editor .cm-content { padding: 0 0 var(--space-24); caret-color: var(--ayla-text); }
+/* Cursor desenhado (o nativo de 1px some no texto): 2px na cor de destaque, como no editor do Pad. */
+.athena-visual-editor .cm-cursor, .diff-merge .cm-cursor { border-left: 2px solid var(--ayla-accent); }
+.athena-visual-editor .cm-selectionBackground, .athena-visual-editor .cm-focused .cm-selectionBackground { background: color-mix(in srgb, var(--ayla-accent) 30%, transparent) !important; }
 .athena-visual-editor .cm-line { padding: 0; }
 .athena-visual-editor .cm-placeholder { color: var(--ayla-text-faint); }
 .athena-visual-editor .athena-heading { font-size: 18px; font-weight: 700; }
@@ -555,8 +558,14 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .panel-files { border-bottom: 0; }
 .panel-files ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-2); }
 .panel-files li { display: flex; align-items: baseline; gap: var(--space-8); min-width: 0; }
-.panel-files li > span:last-child, .panel-files .link-button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 12.5px; }
-.panel-files li > span:last-child { color: var(--ayla-text-soft); }
+.panel-files li > span:last-child:not(.confirm-inline), .panel-files .link-button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 12.5px; }
+.panel-files li > span:last-child:not(.confirm-inline) { color: var(--ayla-text-soft); }
+.panel-files li:has(.confirm-inline) { flex-wrap: wrap; }
+.app-shell .panel-files .change-undo { margin: -3px 0 -3px auto; align-self: center; width: 22px; height: 22px; min-height: 0; padding: 0; opacity: 0; }
+.panel-files li:hover .change-undo, .panel-files .change-undo:focus-visible { opacity: 1; }
+.panel-files li > .confirm-inline { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: var(--space-6); padding: var(--space-4) 0 var(--space-6) var(--space-22); font-size: 12.5px; white-space: normal; }
+.panel-files li > .confirm-inline .confirm-question { flex-basis: 100%; color: var(--ayla-text-soft); }
+.app-shell .panel-files .confirm-inline button { min-height: 28px; padding: var(--space-2) var(--space-10); font-size: 12.5px; }
 .change-kind { flex: 0 0 14px; font-family: var(--ayla-font-mono); font-size: 11px; font-weight: 700; text-align: center; }
 .change.novo .change-kind { color: var(--ayla-change-added); } .change.modificado .change-kind { color: var(--ayla-change-modified); } .change.apagado .change-kind { color: var(--ayla-change-deleted); } .change.renomeado .change-kind { color: var(--ayla-change-renamed); } .change.conflito .change-kind { color: var(--ayla-change-conflict); }
 /* Janela estreita (meia tela): as laterais, com a largura que a pessoa arrastou, não espremem a nota. */
@@ -785,6 +794,7 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 
 /* Configurações › Aparência */
 .segmented.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.segmented.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .swatches { display: flex; flex-wrap: wrap; gap: var(--space-8); }
 .app-shell .swatch { position: relative; display: inline-flex; align-items: center; gap: var(--space-8); min-height: 36px; padding: var(--space-4); border: 2px solid transparent; border-radius: calc(12px * var(--ayla-round, 1)); background: transparent; color: var(--ayla-text-soft); font-size: 13px; cursor: pointer; }
 .app-shell .swatch.labeled { padding-right: var(--space-12); background: var(--ayla-control); }
@@ -1212,23 +1222,28 @@ fieldset.group-row > legend { padding: var(--space-16) 0 0; }
 .athena-diff .diff-head p { margin: 0 0 var(--space-14); color: var(--ayla-text-soft); font-size: 13px; }
 .diff-del { color: var(--ayla-change-deleted); font-weight: 600; } .diff-add { color: var(--ayla-change-added); font-weight: 600; }
 .diff-grid { font-family: var(--ayla-font-mono); font-size: 12.5px; line-height: 1.55; border: 1px solid var(--ayla-border); border-radius: calc(8px * var(--ayla-round, 1)); overflow: hidden; }
-.diff-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr); }
-.diff-titles { grid-template-columns: 1fr 1fr; background: var(--ayla-panel); border-bottom: 1px solid var(--ayla-border); font-family: var(--ayla-font-main, inherit); font-size: 12px; color: var(--ayla-text-soft); }
+.diff-titles { display: grid; grid-template-columns: 1fr 1fr; background: var(--ayla-panel); border-bottom: 1px solid var(--ayla-border); font-family: var(--ayla-font-main, inherit); font-size: 12px; color: var(--ayla-text-soft); }
 .diff-titles span { padding: var(--space-6) var(--space-12); } .diff-titles span + span { border-left: 1px solid var(--ayla-border); }
-.diff-n { padding: 0 var(--space-8); text-align: right; color: var(--ayla-text-faint); user-select: none; }
-.diff-text { padding: 0 var(--space-10); white-space: pre-wrap; overflow-wrap: anywhere; }
-/* Coluna "Agora" editável direto na comparação. */
-.diff-editable { cursor: text; }
-.diff-editable:hover, .diff-editable:focus-visible { outline: 1px solid var(--ayla-border); outline-offset: -1px; }
-.app-shell textarea.diff-edit { width: 100%; min-height: 0; margin: 0; border-radius: 0; border: 1px solid var(--ayla-accent); background: var(--ayla-control); color: var(--ayla-text); font: inherit; line-height: inherit; resize: vertical; }
-.diff-row > .diff-n:nth-child(3) { border-left: 1px solid var(--ayla-border); }
-.diff-text.empty { background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--ayla-border) 45%, transparent) 6px 7px); }
-.diff-row.removed > :is(:nth-child(1), :nth-child(2)), .diff-row.changed > :is(:nth-child(1), :nth-child(2)) { background: color-mix(in srgb, var(--ayla-change-deleted) 16%, transparent); }
-.diff-row.added > :is(:nth-child(3), :nth-child(4)), .diff-row.changed > :is(:nth-child(3), :nth-child(4)) { background: color-mix(in srgb, var(--ayla-change-added) 16%, transparent); }
-.diff-row.changed > :nth-child(2) mark { background: color-mix(in srgb, var(--ayla-change-deleted) 40%, transparent); color: inherit; border-radius: 2px; }
-.diff-row.changed > :nth-child(4) mark { background: color-mix(in srgb, var(--ayla-change-added) 40%, transparent); color: inherit; border-radius: 2px; }
-.diff-gap { display: block; width: 100%; padding: var(--space-3) var(--space-12); border: 0; border-block: 1px solid var(--ayla-border-soft); background: var(--ayla-panel); color: var(--ayla-text-soft); font-size: 12px; text-align: center; cursor: pointer; }
-.diff-gap:hover { background: var(--ayla-hover); color: var(--ayla-text); }
+/* Comparação editável (CodeMirror merge): esquerda só leitura, direita é a nota, sem blocos. */
+.diff-merge .cm-mergeView { overflow: visible; }
+.diff-merge .cm-mergeViewEditor + .cm-mergeViewEditor { border-left: 1px solid var(--ayla-border); }
+.diff-merge .cm-editor { color: var(--ayla-text); background: transparent; font: inherit; }
+.diff-merge .cm-editor.cm-focused { outline: none; }
+.diff-merge .cm-scroller { font: inherit; line-height: inherit; }
+.diff-merge .cm-content { caret-color: var(--ayla-text); padding: 0; }
+.diff-merge .cm-line { padding: 0 var(--space-10); }
+.diff-merge .cm-gutters { background: transparent; border: 0; color: var(--ayla-text-faint); }
+.diff-merge .cm-lineNumbers .cm-gutterElement { min-width: 32px; padding: 0 var(--space-8) 0 0; }
+.diff-merge .cm-merge-a .cm-changedLine, .diff-merge .cm-deletedChunk { background: color-mix(in srgb, var(--ayla-change-deleted) 16%, transparent); }
+.diff-merge .cm-merge-b .cm-changedLine { background: color-mix(in srgb, var(--ayla-change-added) 16%, transparent); }
+.diff-merge .cm-merge-a .cm-changedText { background: color-mix(in srgb, var(--ayla-change-deleted) 40%, transparent); border-radius: 2px; }
+.diff-merge .cm-merge-b .cm-changedText { background: color-mix(in srgb, var(--ayla-change-added) 40%, transparent); border-radius: 2px; }
+.diff-merge .cm-merge-a .cm-changedLineGutter { background: var(--ayla-change-deleted); }
+.diff-merge .cm-merge-b .cm-changedLineGutter { background: var(--ayla-change-added); }
+.diff-merge .cm-collapsedLines { background: var(--ayla-panel); color: var(--ayla-text-soft); font-family: var(--ayla-font-main, inherit); font-size: 12px; border-block: 1px solid var(--ayla-border-soft); }
+.diff-merge .cm-collapsedLines:hover { background: var(--ayla-hover); color: var(--ayla-text); }
+.diff-merge .cm-selectionBackground, .diff-merge .cm-focused .cm-selectionBackground { background: color-mix(in srgb, var(--ayla-accent) 30%, transparent) !important; }
+
 
 /* Resultado de base pública na revisão do envio manual à nuvem. */
 .route-ask-base { margin: var(--space-8) 0; }
