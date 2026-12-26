@@ -1,5 +1,5 @@
 //! Integração Linux. A janela e o WebView são os mesmos nos dois modos.
-use crate::core::{preferences::{hex_color, PreferenceStore}, services::Core};
+use crate::core::{hypr::{self, Janela}, preferences::{hex_color, PreferenceStore}, services::Core};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, path::{Path, PathBuf}, process::Command, sync::{Mutex, mpsc}};
@@ -505,24 +505,33 @@ pub fn window_places() -> Value {
     Value::Object(places)
 }
 
-/// Comandos do `hyprctl --batch` que devolvem a janela `address` ao lugar guardado.
-fn place_commands(place: &Value, client: &Value) -> Option<String> {
-    let address = client["address"].as_str()?;
-    let id = place["workspace"].as_i64()?;
+/// O que falta para a janela `client` voltar ao lugar guardado.
+fn place_actions(place: &Value, client: &Value) -> Option<Vec<Janela>> {
+    // Workspace especial: id negativo até a 0.54, `null` a partir da configuração em Lua.
+    let id = place["workspace"].as_i64().unwrap_or(-1);
     let workspace = if id > 0 { id.to_string() } else { format!("name:{}", place["workspace_name"].as_str()?) };
-    let mut commands = Vec::new();
-    if client["workspace"]["id"].as_i64() != Some(id) {
-        commands.push(format!("dispatch movetoworkspacesilent {workspace},address:{address}"));
+    let mut actions = Vec::new();
+    let same = if place["workspace"].is_null() { client["workspace"]["name"] == place["workspace_name"] } else { client["workspace"]["id"] == place["workspace"] };
+    if !same {
+        actions.push(Janela::Workspace(workspace));
     }
     let floating = place["floating"].as_bool().unwrap_or(false);
     if client["floating"].as_bool().unwrap_or(false) != floating {
-        commands.push(format!("dispatch togglefloating address:{address}"));
+        actions.push(Janela::Flutuar(floating));
     }
     if floating {
-        if let (Some(w), Some(h)) = (place["size"][0].as_i64(), place["size"][1].as_i64()) { commands.push(format!("dispatch resizewindowpixel exact {w} {h},address:{address}")); }
-        if let (Some(x), Some(y)) = (place["at"][0].as_i64(), place["at"][1].as_i64()) { commands.push(format!("dispatch movewindowpixel exact {x} {y},address:{address}")); }
+        if let (Some(w), Some(h)) = (place["size"][0].as_i64(), place["size"][1].as_i64()) { actions.push(Janela::Tamanho(w, h)); }
+        if let (Some(x), Some(y)) = (place["at"][0].as_i64(), place["at"][1].as_i64()) { actions.push(Janela::Posicao(x, y)); }
     }
-    (!commands.is_empty()).then(|| commands.join(" ; "))
+    (!actions.is_empty()).then_some(actions)
+}
+
+/// Aplica as ações à janela, na sintaxe da sessão.
+fn run_actions(address: &str, actions: &[Janela]) -> bool {
+    if hypr::sessao_em_lua() {
+        return hypr::eval(&actions.iter().map(|a| format!("hl.dispatch({})", a.lua(address))).collect::<Vec<_>>().join(" "));
+    }
+    hypr_batch(&actions.iter().map(|a| format!("dispatch {}", a.antigo(address))).collect::<Vec<_>>().join(" ; "))
 }
 
 /// Depois de reiniciar: espera cada janela guardada aparecer (até 20 s) e a devolve ao lugar.
@@ -536,7 +545,7 @@ pub fn restore_places(places: Value) {
             for client in clients.as_array().into_iter().flatten().filter(|c| c["pid"].as_u64() == Some(pid)) {
                 let Some(label) = window_label(client) else { continue };
                 if let Some(place) = pending.remove(label) {
-                    if let Some(commands) = place_commands(&place, client) { hypr_batch(&commands); }
+                    if let (Some(actions), Some(address)) = (place_actions(&place, client), client["address"].as_str()) { run_actions(address, &actions); }
                 }
             }
             if pending.is_empty() { break; }
@@ -582,7 +591,8 @@ fn panel_rules(monitor: &Value, radius: u8, sidebar_width: i64, sidebar_gap: u8)
     ])
 }
 
-fn configure_hypr_rules(selector: &str, rules: &[&str]) -> bool {
+fn configure_hypr_rules(key: &str, selector: &str, rules: &[&str]) -> bool {
+    if hypr::sessao_em_lua() { return hypr::eval(&hypr::regras_lua(key, selector, rules)); }
     let commands = std::iter::once("unset").chain(rules.iter().copied())
         .map(|rule| format!("keyword windowrule {rule}, {selector}"))
         .collect::<Vec<_>>().join("; ");
@@ -592,7 +602,7 @@ fn configure_hypr_rules(selector: &str, rules: &[&str]) -> bool {
 fn configure_hypr_panel(rules: &[String]) -> bool {
     let selector = format!("title:^({})$", panel_title());
     let rules: Vec<_> = rules.iter().map(String::as_str).collect();
-    configure_hypr_rules(&selector, &rules)
+    configure_hypr_rules("painel", &selector, &rules)
 }
 
 fn needs_tiling(clients: &Value, pid: u32) -> bool {
@@ -610,7 +620,7 @@ fn needs_tiling(clients: &Value, pid: u32) -> bool {
 pub fn clear_rules() {
     if is_hypr() {
         configure_hypr_panel(&[]);
-        configure_hypr_rules(NORMAL_SELECTOR, &[]);
+        configure_hypr_rules("normal", NORMAL_SELECTOR, &[]);
     }
 }
 
@@ -733,7 +743,7 @@ fn set_mode(app: &AppHandle, quick: bool) -> Result<(), String> {
     let tile = hypr && !quick && (previous
         || !window.is_visible().unwrap_or(false)
         || hypr_json("clients").is_some_and(|clients| needs_tiling(&clients, std::process::id())));
-    if tile && !configure_hypr_rules(NORMAL_SELECTOR, &["tile", "fullscreenstate 0 0"]) {
+    if tile && !configure_hypr_rules("normal", NORMAL_SELECTOR, &["tile", "fullscreenstate 0 0"]) {
         eprintln!("O Hyprland não aceitou as regras da janela normal da Ayla");
     }
 
@@ -929,11 +939,14 @@ mod tests {
         assert_eq!(window_label(&athena), Some("athena"));
         assert_eq!(window_label(&json!({"initialTitle":"Ayla · Visão rápida · 9"})), None, "o painel rápido fica de fora");
         let tiled = json!({"workspace":3,"workspace_name":"3","floating":false,"at":[0,0],"size":[10,10]});
-        assert_eq!(place_commands(&tiled, &athena).as_deref(), Some("dispatch movetoworkspacesilent 3,address:0xa"));
+        assert_eq!(place_actions(&tiled, &athena), Some(vec![Janela::Workspace("3".into())]));
         let floating = json!({"workspace":-98,"workspace_name":"special:notas","floating":true,"at":[100,200],"size":[800,600]});
-        assert_eq!(place_commands(&floating, &athena).as_deref(), Some("dispatch movetoworkspacesilent name:special:notas,address:0xa ; dispatch togglefloating address:0xa ; dispatch resizewindowpixel exact 800 600,address:0xa ; dispatch movewindowpixel exact 100 200,address:0xa"));
+        assert_eq!(place_actions(&floating, &athena), Some(vec![Janela::Workspace("name:special:notas".into()), Janela::Flutuar(true), Janela::Tamanho(800, 600), Janela::Posicao(100, 200)]));
+        let special = json!({"workspace":null,"workspace_name":"special:notas","floating":false});
+        assert_eq!(place_actions(&special, &athena), Some(vec![Janela::Workspace("name:special:notas".into())]), "Hyprland em Lua: especial sem id");
+        assert_eq!(place_actions(&special, &json!({"address":"0xa","workspace":{"id":null,"name":"special:notas"},"floating":false})), None);
         let same = json!({"workspace":1,"workspace_name":"1","floating":false});
-        assert_eq!(place_commands(&same, &athena), None, "já está no lugar");
+        assert_eq!(place_actions(&same, &athena), None, "já está no lugar");
     }
     #[test]
     fn positions_the_panel_on_the_focused_scaled_rotated_output() {

@@ -100,7 +100,9 @@ pub fn quiet_focus(background: bool) {
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() { return; }
     let hypr = |args: &[&str]| std::process::Command::new("hyprctl").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()
         .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    let current = |option: &str| hypr(&["-j", "getoption", option]).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["int"].as_i64()).map(|n| n.to_string());
+    let current = |option: &str| hypr(&["-j", "getoption", option]).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["int"].as_i64().or_else(|| v["bool"].as_bool().map(i64::from))).map(|n| n.to_string());
+    // Em Lua (0.55+) não há `keyword`: as duas opções são booleanas em `hl.config`.
+    let set = |option: &str, value: &str| { if super::hypr::sessao_em_lua() { super::hypr::eval(&super::hypr::opcao_lua(option, value, true)); } else { hypr(&["keyword", option, value]); } };
     let Ok(mut saved) = SAVED.lock() else { return };
     let mut wanted = vec![("cursor:no_warps", "1")];
     if background { wanted.push(("misc:focus_on_activate", "0")); }
@@ -109,7 +111,7 @@ pub fn quiet_focus(background: bool) {
             let Some(before) = current(option) else { continue };
             saved.push((option, before));
         }
-        hypr(&["keyword", option, value]);
+        set(option, value);
     }
     let me = LAST.fetch_add(1, Ordering::SeqCst) + 1;
     drop(saved);
@@ -119,6 +121,7 @@ pub fn quiet_focus(background: bool) {
         if LAST.load(Ordering::SeqCst) != me { return; }
         let Ok(mut saved) = SAVED.lock() else { return };
         for (option, value) in saved.drain(..) {
+            if super::hypr::sessao_em_lua() { super::hypr::eval(&super::hypr::opcao_lua(option, &value, true)); continue; }
             let _ = std::process::Command::new("hyprctl").args(["keyword", option, &value]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
         }
     });

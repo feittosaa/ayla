@@ -17,6 +17,10 @@ pub fn pasta_hypr() -> PathBuf {
 /// Com `AYLA_HYPR_DIR` (perfil de teste), nada de `hyprctl reload` na sessão de verdade.
 pub fn recarregar_hyprland() -> bool { std::env::var_os("AYLA_HYPR_DIR").is_none() }
 
+/// Arquivo de onde os atalhos são lidos. Com a configuração em Lua, eles ficam em `keybinds.conf`
+/// (mesma sintaxe), que o `hyprland.lua` registra; sem esse arquivo, a página fica indisponível.
+pub fn raiz(hypr: &Path) -> PathBuf { hypr.join(if super::hypr::em_lua(hypr) { "keybinds.conf" } else { "hyprland.conf" }) }
+
 pub fn arquivo_ayla(hypr: &Path) -> PathBuf { hypr.join("custom").join("ayla.conf") }
 
 /// Combinação de teclas: modificadores normalizados e a tecla como escrita.
@@ -192,7 +196,7 @@ pub fn ler_configuracao(hypr: &Path) -> Vec<Atalho> {
     let mut out: Vec<Atalho> = Vec::new();
     let mut vars: Vec<(String, String)> = Vec::new();
     let mut seen = HashSet::new();
-    let mut stack = vec![hypr.join("hyprland.conf")];
+    let mut stack = vec![raiz(hypr)];
     // Profundidade em ordem: cada `source` é lido no lugar em que aparece.
     fn ler(path: &Path, hypr: &Path, ayla: &Path, out: &mut Vec<Atalho>, vars: &mut Vec<(String, String)>, seen: &mut HashSet<PathBuf>, depth: usize) {
         if depth > 8 || !seen.insert(path.to_path_buf()) || path == ayla { return; }
@@ -449,6 +453,19 @@ mod tests {
         let g = ler_configuracao(&dir2);
         assert_eq!((g.len(), g[0].submapa.as_str(), g[0].combo.tecla.as_str()), (1, "", "1"));
         assert_eq!(list.iter().find(|a| a.combo.tecla == "B").unwrap().fonte, Fonte::Pessoal);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn configuracao_em_lua_le_os_atalhos_do_keybinds_conf() {
+        let dir = temp("lua");
+        fs::write(dir.join("hyprland.lua"), "require(\"hyprland.lib.binds\").carregar(\"keybinds.conf\")\n").unwrap();
+        fs::write(dir.join("hyprland.conf"), "bind = SUPER, Z, exec, antigo\n").unwrap();
+        assert!(!raiz(&dir).is_file(), "Lua sem keybinds.conf: indisponível");
+        fs::write(dir.join("keybinds.conf"), "source = custom/keybinds.conf\nbind = SUPER, B, exec, zen # Navegador\n").unwrap();
+        fs::write(dir.join("custom/keybinds.conf"), "bind = SUPER, C, killactive, # Fechar\n").unwrap();
+        let teclas: Vec<_> = ler_configuracao(&dir).into_iter().map(|a| a.combo.tecla).collect();
+        assert_eq!(teclas, vec!["C", "B"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

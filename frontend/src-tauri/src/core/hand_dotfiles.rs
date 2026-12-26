@@ -11,7 +11,7 @@ use std::process::Command;
 pub fn achar() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("AYLA_DOTFILES_DIR") { return topo(Path::new(&dir)); }
     let home = super::hand::home();
-    let hypr = std::fs::canonicalize(home.join(".config/hypr/hyprland.conf")).ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let hypr = ["hyprland.lua", "hyprland.conf"].iter().find_map(|f| std::fs::canonicalize(home.join(".config/hypr").join(f)).ok()).and_then(|p| p.parent().map(Path::to_path_buf));
     hypr.into_iter().chain([home.join("dotfiles"), home.join(".dotfiles")]).find_map(|d| topo(&d)).filter(|t| t != &home)
 }
 

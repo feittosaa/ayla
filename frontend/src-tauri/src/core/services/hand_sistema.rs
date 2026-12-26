@@ -172,7 +172,7 @@ fn mudancas_path(state: &Core) -> PathBuf { config(&dados(state)).join("atalhos.
 pub fn hand_atalhos(state: tauri::State<'_, Core>) -> Result<Value, String> {
     let hypr = atalhos::pasta_hypr();
     let lista = atalhos::lista(&hypr, &atalhos::carregar(&mudancas_path(&state)));
-    Ok(json!({"atalhos": lista, "hyprland": hypr.join("hyprland.conf").is_file(), "arquivo": atalhos::arquivo_ayla(&hypr)}))
+    Ok(json!({"atalhos": lista, "hyprland": atalhos::raiz(&hypr).is_file(), "arquivo": atalhos::arquivo_ayla(&hypr)}))
 }
 
 fn salvar_e_aplicar(state: &Core, mudancas: &Mudancas) -> Result<(), String> {

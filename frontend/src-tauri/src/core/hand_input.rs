@@ -2,6 +2,7 @@
 //! (teclado virtual do Wayland), cursor pelo `hyprctl dispatch movecursor`, cliques e rolagem pelo
 //! `ydotool` (com um `ydotoold` só da Ayla, socket privado, encerrado quando ela fecha) e janelas
 //! pelo `hyprctl`. Cada ação é pedida pela pessoa (página do Hand) ou aprovada por ela.
+use super::hypr::{self as sintaxe, Janela as AcaoJanela};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -22,7 +23,7 @@ pub struct Janela {
 fn hypr(args: &[&str]) -> Result<String, String> {
     let out = Command::new("hyprctl").args(args).output().map_err(|_| "O controle de janelas precisa do Hyprland (hyprctl)")?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() || text.starts_with("error") || text.contains("Invalid") { return Err(format!("O Hyprland recusou: {text}")); }
+    if !out.status.success() || text.starts_with("error") || text.starts_with("warning") || text.contains("Invalid") { return Err(format!("O Hyprland recusou: {text}")); }
     Ok(text)
 }
 
@@ -51,16 +52,24 @@ fn address_ok(address: &str) -> bool {
     address.starts_with("0x") && address.len() <= 20 && address[2..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Ação sobre uma janela, na sintaxe da sessão.
+fn agir(address: &str, acao: AcaoJanela) -> Result<(), String> {
+    if sintaxe::sessao_em_lua() { return hypr(&["dispatch", &acao.lua(address)]).map(|_| ()); }
+    let comando = acao.antigo(address);
+    let (nome, arg) = comando.split_once(' ').unwrap_or((&comando, ""));
+    hypr(&["dispatch", nome, arg]).map(|_| ())
+}
+
 /// Traz a janela para a frente (troca de workspace, se preciso).
 pub fn focar(address: &str) -> Result<(), String> {
     if !address_ok(address) { return Err("Janela inválida".into()); }
-    hypr(&["dispatch", "focuswindow", &format!("address:{address}")]).map(|_| ())
+    agir(address, AcaoJanela::Focar)
 }
 
 /// Fecha a janela (como o X dela; o programa pode perguntar antes de fechar).
 pub fn fechar(address: &str) -> Result<(), String> {
     if !address_ok(address) { return Err("Janela inválida".into()); }
-    hypr(&["dispatch", "closewindow", &format!("address:{address}")]).map(|_| ())
+    agir(address, AcaoJanela::Fechar)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -190,6 +199,7 @@ fn ydotool(dir: &Path, args: &[&str]) -> Result<(), String> {
 /// Leva o cursor ao ponto (coordenadas da área de trabalho inteira, como o Hyprland).
 pub fn mover(x: i64, y: i64) -> Result<(), String> {
     if !(-20_000..=20_000).contains(&x) || !(-20_000..=20_000).contains(&y) { return Err("Posição fora da tela".into()); }
+    if sintaxe::sessao_em_lua() { return hypr(&["dispatch", &format!("hl.dsp.cursor.move({{ x = {x}, y = {y} }})")]).map(|_| ()); }
     hypr(&["dispatch", "movecursor", &x.to_string(), &y.to_string()]).map(|_| ())
 }
 

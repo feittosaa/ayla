@@ -57,9 +57,11 @@ if not args.binary.is_file() or not args.icon.is_file():
 patches = []
 if args.quickshell:
     bar = config / "quickshell/ii/modules/bar/BarContent.qml"
-    hypr = config / "hypr/hyprland.conf"
+    # Com hyprland.lua, o Hyprland ignora o hyprland.conf (e a partir da 0.57 só lê o Lua).
+    hypr_lua = config / "hypr/hyprland.lua"
+    hypr = hypr_lua if hypr_lua.is_file() else config / "hypr/hyprland.conf"
     if not bar.is_file() or not hypr.is_file():
-        sys.exit("A opção --quickshell requer a barra horizontal do illogical-impulse e hyprland.conf. Para os outros desktops use ./install.sh.")
+        sys.exit("A opção --quickshell requer a barra horizontal do illogical-impulse e a configuração do Hyprland. Para os outros desktops use ./install.sh.")
     old = bar.read_text()
     marker = "            id: leftSectionRowLayout"
     button_marker = "// Ayla Quick View"
@@ -90,7 +92,27 @@ if args.quickshell:
     # gtk-launch trata argumentos como URIs. A entrada privativa já inclui --background.
     hook = "exec-once = gtk-launch dev.feit.ayla-login"
     shortcut = f"bindd = SUPER, A, Visão rápida da Ayla, exec, {shlex.quote(str(exe))} --quick"
-    missing = [line for line in (hook, shortcut) if line not in old.splitlines()]
+    if hypr == hypr_lua:
+        lua = lambda text: json.dumps(text, ensure_ascii=False)
+        # Os atalhos ficam em keybinds.conf quando o hyprland.lua os carrega de lá.
+        binds = config / "hypr/keybinds.conf"
+        if binds.is_file():
+            text = binds.read_text()
+            if shortcut not in text.splitlines():
+                patches.append((binds, text.rstrip("\n") + "\n\n# Ayla Quick View\n" + shortcut + "\n"))
+            shortcut = None
+        else:
+            shortcut = f'hl.bind("SUPER + A", hl.dsp.exec_cmd({lua(shlex.quote(str(exe)) + " --quick")}), {{ description = "Visão rápida da Ayla" }})'
+        hook = 'hl.on("hyprland.start", function() hl.exec_cmd("gtk-launch dev.feit.ayla-login") end)'
+        missing = [line for line in (hook, shortcut) if line and line not in old.splitlines()]
+        # Já iniciada por outra linha da pessoa (ex.: dentro de um bloco hyprland.start dela).
+        if 'gtk-launch dev.feit.ayla-login' in old:
+            missing = [line for line in missing if line != hook]
+        if missing:
+            patches.append((hypr, old.rstrip("\n") + "\n\n-- Ayla Quick View\n" + "\n".join(missing) + "\n"))
+        missing = []
+    else:
+        missing = [line for line in (hook, shortcut) if line not in old.splitlines()]
     if missing:
         patches.append((hypr, old.rstrip("\n") + "\n\n# Ayla Quick View\n" + "\n".join(missing) + "\n"))
 

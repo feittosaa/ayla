@@ -48,12 +48,24 @@ pub fn registrar_atalho(binario: &Path) -> Option<(String, String)> {
         .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or(json!([]));
     let taken = |mods: u64| binds.as_array().into_iter().flatten().any(|b| b["key"].as_str() == Some("Escape") && b["modmask"].as_u64() == Some(mods));
     let (mods, label) = if !taken(64) { ("SUPER", "Super+Esc") } else if !taken(65) { ("SUPER SHIFT", "Super+Shift+Esc") } else { return None };
-    let bind = format!("{mods},Escape,exec,{} --hand-parar", binario.display());
+    let comando = format!("{} --hand-parar", binario.display());
+    if super::hypr::sessao_em_lua() {
+        let bind = format!("hl.bind({}, hl.dsp.exec_cmd({}))", super::hypr::texto(&combo_lua(mods)), super::hypr::texto(&comando));
+        return super::hypr::eval(&bind).then(|| (mods.to_string(), label.to_string()));
+    }
+    let bind = format!("{mods},Escape,exec,{comando}");
     let ok = Command::new("hyprctl").args(["keyword", "bind", &bind]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "ok");
     ok.then(|| (mods.to_string(), label.to_string()))
 }
 
+/// "SUPER SHIFT" → "SUPER + SHIFT + Escape", como o `hl.bind` espera.
+fn combo_lua(mods: &str) -> String { format!("{} + Escape", mods.split_whitespace().collect::<Vec<_>>().join(" + ")) }
+
 pub fn tirar_atalho(mods: &str) {
+    if super::hypr::sessao_em_lua() {
+        super::hypr::eval(&format!("hl.unbind({})", super::hypr::texto(&combo_lua(mods))));
+        return;
+    }
     let _ = Command::new("hyprctl").args(["keyword", "unbind", &format!("{mods},Escape")]).output();
 }
 

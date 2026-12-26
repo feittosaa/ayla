@@ -20,6 +20,7 @@ pub mod fichas;
 pub mod feriados;
 pub mod ayla_config;
 pub mod hand;
+pub mod hypr;
 pub mod hand_input;
 pub mod hand_agent;
 pub mod hand_abas;
